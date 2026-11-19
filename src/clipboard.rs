@@ -219,6 +219,59 @@ struct RemoteFetch {
 /// copies made within this window of the lost request go unfetched.
 const STALE_REPLY_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How long a FormatDataRequest may go unanswered before macrdp warns that
+/// the client's clipboard looks stuck. Seen live (Windows App for macOS,
+/// 2026-11-19): the client stopped answering the server's connect-time
+/// request and from then on ignored every clipboard message — Mac copies
+/// never reached it — until the client app was restarted. The server can't
+/// recover a client in that state; the warning makes it visible in the
+/// default `info` log. Only a log line: the request itself is still
+/// governed by `STALE_REPLY_GRACE`.
+const REPLY_WARN_AFTER: Duration = Duration::from_secs(15);
+
+/// Set in [`MacCliprdrBackend::pending_reply`] once the watchdog has warned
+/// about that request, so a late answer can be logged as one.
+const REPLY_WARNED: u64 = 1 << 63;
+
+/// Waits `after`, then warns if request `seq` is still the unanswered one in
+/// `pending` (0 = nothing outstanding). Returns whether it warned.
+async fn reply_watchdog(
+    pending: Arc<std::sync::atomic::AtomicU64>,
+    seq: u64,
+    want: Want,
+    after: Duration,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    tokio::time::sleep(after).await;
+    if pending
+        .compare_exchange(
+            seq,
+            seq | REPLY_WARNED,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        )
+        .is_err()
+    {
+        return false;
+    }
+    warn!(
+        ?want,
+        waited_s = after.as_secs(),
+        "the RDP client hasn't answered a clipboard data request; if copy/paste \
+         between the Mac and the client has stopped, the client's clipboard is \
+         stuck and only restarting the RDP client app clears it (seen with \
+         Windows App for macOS, often with Handoff/Universal Clipboard on)"
+    );
+    true
+}
+
+/// Whether an advertise wave got no answer at all (no Format List Response,
+/// Ok or Fail) across every retry. A wave cut short (accepted, superseded,
+/// or a pasteboard change) proves nothing either way.
+fn advertise_unanswered(responses_at_start: u64, responses_now: u64, ran_to_end: bool) -> bool {
+    ran_to_end && responses_at_start == responses_now
+}
+
 /// How often the pasteboard poller samples `changeCount`, retry waits included.
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -409,6 +462,10 @@ struct AdvertiseState {
     /// its own `my_gen` and stops the moment they match — meaning "this
     /// wave's advertise was accepted, don't send another one."
     locked_gen: std::sync::atomic::AtomicU64,
+    /// Bumped on every Format List Response, Ok or Fail. A wave that sees
+    /// no change across all its retries got no answer at all, which is what
+    /// a client with a stuck clipboard looks like (see `REPLY_WARN_AFTER`).
+    responses: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Debug)]
@@ -670,11 +727,14 @@ async fn advertise_wave(
         }
         advertise_pasteboard(sender, paths, rich)
     };
+    // Read before the first send, so even an instant answer counts.
+    let responses_at_start = state.responses.load(Ordering::Relaxed);
     match attempt() {
         Advertised::SenderGone => return false,
         Advertised::NothingToSend => return true,
         Advertised::Sent => {}
     }
+    let mut ran_to_end = true;
     for delay in ADVERTISE_RETRY_DELAYS {
         let answer = wait_for_answer(
             delay,
@@ -684,22 +744,42 @@ async fn advertise_wave(
         )
         .await;
         match answer {
-            RetryWait::Changed => break,
+            RetryWait::Changed => {
+                ran_to_end = false;
+                break;
+            }
             RetryWait::Accepted => {
                 debug!(my_gen, "format list accepted; retry loop done");
+                ran_to_end = false;
                 break;
             }
             RetryWait::Elapsed => {}
         }
         if state.generation.load(Ordering::Relaxed) != my_gen {
             // Another wave (the connect-time one, or the poller's) took over.
+            ran_to_end = false;
             break;
         }
         match attempt() {
             Advertised::SenderGone => return false,
-            Advertised::NothingToSend => break,
+            Advertised::NothingToSend => {
+                ran_to_end = false;
+                break;
+            }
             Advertised::Sent => {}
         }
+    }
+    if advertise_unanswered(
+        responses_at_start,
+        state.responses.load(Ordering::Relaxed),
+        ran_to_end,
+    ) {
+        warn!(
+            attempts = ADVERTISE_RETRY_DELAYS.len() + 1,
+            "the RDP client answered none of our clipboard format lists, so this \
+             Mac copy didn't reach it; if that keeps happening, the client's \
+             clipboard is stuck and only restarting the RDP client app clears it"
+        );
     }
     true
 }
@@ -728,6 +808,8 @@ impl CliprdrBackendFactory for MacCliprdr {
             #[cfg(target_os = "macos")]
             session_end_cc: self.session_end_cc.clone(),
             advertise_state: self.advertise_state.clone(),
+            pending_reply: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            reply_seq: 0,
             #[cfg(target_os = "macos")]
             lazy_paste: self.lazy_paste,
             initial_advertise_pending: true,
@@ -783,6 +865,11 @@ struct MacCliprdrBackend {
     // Lets the `on_format_list_response` hook tell the poller's retry loop
     // that the current advertise wave was accepted, so it stops re-advertising.
     advertise_state: Arc<AdvertiseState>,
+    // The FormatDataRequest awaiting its answer, by sequence number (0 =
+    // none; `REPLY_WARNED` set once the watchdog warned). See
+    // `REPLY_WARN_AFTER`.
+    pending_reply: Arc<std::sync::atomic::AtomicU64>,
+    reply_seq: u64,
     // Routes on_remote_file_list to the lazy NSFilePresenter path when
     // true (the default; --no-lazy-paste flips it). See MacCliprdr::lazy_paste.
     #[cfg(target_os = "macos")]
@@ -898,6 +985,34 @@ impl MacCliprdrBackend {
         }
     }
 
+    /// Ask the client for one representation and arm the reply watchdog.
+    fn send_data_request(&mut self, want: Want) {
+        self.reply_seq = (self.reply_seq + 1) & !REPLY_WARNED;
+        let seq = self.reply_seq;
+        self.pending_reply
+            .store(seq, std::sync::atomic::Ordering::Relaxed);
+        self.push(ClipboardMessage::SendInitiatePaste(want.id()));
+        // No runtime in the synchronous unit tests; the server always has one.
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(reply_watchdog(
+                self.pending_reply.clone(),
+                seq,
+                want,
+                REPLY_WARN_AFTER,
+            ));
+        }
+    }
+
+    /// Note that the client answered the outstanding request.
+    fn reply_arrived(&self) {
+        let was = self
+            .pending_reply
+            .swap(0, std::sync::atomic::Ordering::Relaxed);
+        if was & REPLY_WARNED != 0 {
+            info!("the RDP client answered the overdue clipboard request after all");
+        }
+    }
+
     /// If this reply answers a superseded request, drop it and start the
     /// current copy's fetch. Returns whether the reply was consumed.
     fn discard_stale_reply(&mut self) -> bool {
@@ -918,7 +1033,7 @@ impl MacCliprdrBackend {
                 self.fetch.current = Some(want);
                 self.fetch.current_since = Some(std::time::Instant::now());
                 self.fetch.retried = false;
-                self.push(ClipboardMessage::SendInitiatePaste(want.id()));
+                self.send_data_request(want);
             }
             None => self.publish_fetched(),
         }
@@ -1301,6 +1416,9 @@ impl CliprdrBackend for MacCliprdrBackend {
         // accepted state is suppressed. Stamping with the *current*
         // generation matches what the retry loop checks against.
         use std::sync::atomic::Ordering;
+        self.advertise_state
+            .responses
+            .fetch_add(1, Ordering::Relaxed);
         if ok {
             let gen = self.advertise_state.generation.load(Ordering::Relaxed);
             self.advertise_state
@@ -1538,6 +1656,7 @@ impl CliprdrBackend for MacCliprdrBackend {
     }
 
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
+        self.reply_arrived();
         if self.discard_stale_reply() {
             return;
         }
@@ -1552,7 +1671,7 @@ impl CliprdrBackend for MacCliprdrBackend {
                 self.fetch.current = Some(w);
                 self.fetch.current_since = Some(std::time::Instant::now());
                 self.fetch.retried = true;
-                self.push(ClipboardMessage::SendInitiatePaste(w.id()));
+                self.send_data_request(w);
                 return;
             }
             // One representation failing (e.g. an app that advertises HTML
@@ -2229,6 +2348,54 @@ mod pb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A request the client never answers is warned about once the
+    /// watchdog's wait runs out (the 2026-11-19 Windows App wedge).
+    #[tokio::test(start_paused = true)]
+    async fn reply_watchdog_warns_when_the_request_stays_unanswered() {
+        let pending = Arc::new(std::sync::atomic::AtomicU64::new(7));
+        let warned = reply_watchdog(
+            pending.clone(),
+            7,
+            Want::Text(ClipboardFormatId::CF_UNICODETEXT),
+            REPLY_WARN_AFTER,
+        )
+        .await;
+        assert!(warned);
+        assert_eq!(
+            pending.load(std::sync::atomic::Ordering::Relaxed),
+            7 | REPLY_WARNED,
+            "a late answer must be able to tell it was warned about"
+        );
+    }
+
+    /// An answered request (pending cleared) or a newer one (pending moved
+    /// on) is not warned about.
+    #[tokio::test(start_paused = true)]
+    async fn reply_watchdog_stays_quiet_once_answered_or_superseded() {
+        let want = Want::Text(ClipboardFormatId::CF_UNICODETEXT);
+        for now_pending in [0, 8] {
+            let pending = Arc::new(std::sync::atomic::AtomicU64::new(now_pending));
+            assert!(!reply_watchdog(pending.clone(), 7, want, REPLY_WARN_AFTER).await);
+            assert_eq!(
+                pending.load(std::sync::atomic::Ordering::Relaxed),
+                now_pending
+            );
+        }
+    }
+
+    #[test]
+    fn advertise_unanswered_needs_a_full_wave_with_no_response() {
+        assert!(advertise_unanswered(3, 3, true));
+        assert!(
+            !advertise_unanswered(3, 4, true),
+            "a rejection is an answer"
+        );
+        assert!(
+            !advertise_unanswered(3, 3, false),
+            "a cut-short wave proves nothing"
+        );
+    }
     use std::io::Write;
 
     fn tmpfile(content: &[u8]) -> tempfile_path::TempPath {
@@ -2532,6 +2699,8 @@ mod tests {
             remote_write_cc: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             session_end_cc: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             advertise_state: Arc::new(AdvertiseState::default()),
+            pending_reply: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            reply_seq: 0,
             lazy_paste: true,
             initial_advertise_pending: true,
             connect_fetch_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -2617,6 +2786,26 @@ mod tests {
     /// announce (its pre-connection clipboard) actually drives — unlike
     /// `on_ready`, it must NOT be gated, since it's the mechanism that
     /// fetches that content in the first place.
+    /// Each data request arms `pending_reply` with a fresh sequence number,
+    /// and the client's answer clears it.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_data_request_is_pending_until_the_client_answers() {
+        use std::sync::atomic::Ordering;
+        let (mut backend, _rx) = test_backend();
+        backend.send_data_request(Want::Text(ClipboardFormatId::CF_UNICODETEXT));
+        let first = backend.pending_reply.load(Ordering::Relaxed);
+        assert_ne!(first, 0);
+        backend.send_data_request(Want::Text(ClipboardFormatId::CF_UNICODETEXT));
+        let second = backend.pending_reply.load(Ordering::Relaxed);
+        assert_ne!(
+            second, first,
+            "a new request must invalidate the old watchdog"
+        );
+        backend.on_format_data_response(FormatDataResponse::new_error());
+        assert_eq!(backend.pending_reply.load(Ordering::Relaxed), 0);
+    }
+
     #[test]
     #[cfg(target_os = "macos")]
     fn on_remote_copy_requests_the_announced_text_format() {
