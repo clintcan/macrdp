@@ -418,25 +418,17 @@ mod macos {
         if vd_in_place && panels_in_place {
             return Ok(false);
         }
-        let config = vd_display
-            .begin_configuration()
-            .map_err(|e| anyhow!("CGBeginDisplayConfiguration (re-aside): CGError {e}"))?;
-        vd_display
-            .configure_display_origin(&config, 0, 0)
-            .map_err(|e| anyhow!("CGConfigureDisplayOrigin(vd, 0, 0) (re-aside): CGError {e}"))?;
-        for (id, x, y) in want {
-            CGDisplay::new(id)
-                .configure_display_origin(&config, x, y)
-                .map_err(|e| {
-                    anyhow!("CGConfigureDisplayOrigin(physical {id}, {x}, {y}): CGError {e}")
-                })?;
-        }
-        // ForSession, like the install transactions it re-runs: an
-        // app-scoped origin never reaches the session store, and a later
-        // relayout re-derives the arrangement from that store.
-        vd_display
-            .complete_configuration(&config, CGConfigureOption::ConfigureForSession)
-            .map_err(|e| anyhow!("CGCompleteDisplayConfiguration (re-aside): CGError {e}"))?;
+        // In a helper process, like every arrangement made after a re-mode: a
+        // configuration made in macrdp's own process freezes its view of the
+        // display. Doing this in-process (live 2026-11-28) left macrdp reading
+        // the virtual display at the size it had then, so the next resize that
+        // worked (system_profiler showed the new mode) looked failed to it.
+        // For the session, like the install transactions it re-runs: an
+        // app-scoped one would end with the helper.
+        let mut origins = vec![(vd, 0, 0)];
+        origins.extend(want);
+        arrange_displays_for_session(&origins)
+            .context("re-placing the hidden panels for the new width")?;
         Ok(true)
     }
 
