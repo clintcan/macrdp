@@ -385,6 +385,61 @@ mod macos {
         Ok(())
     }
 
+    /// Moves `physicals` back to where `aside_origins` puts them for the
+    /// virtual display's CURRENT width, with the virtual display at (0,0).
+    /// For a live re-mode: install placed the panels for the width at connect,
+    /// and a client that shrinks the virtual display below a centred panel's
+    /// width would leave that panel covering both top corners (or beside the
+    /// virtual display, taking a Dock edge). Returns whether anything moved;
+    /// with every display already in place it opens no transaction, since a
+    /// reconfiguration resets the capture-primary gamma blanking.
+    fn reposition_physicals_aside(vd: u32, physicals: &[u32]) -> Result<bool> {
+        if physicals.is_empty() {
+            return Ok(false);
+        }
+        let vd_display = CGDisplay::new(vd);
+        let vd_bounds = vd_display.bounds();
+        let sizes: Vec<(u32, i32, i32)> = physicals
+            .iter()
+            .map(|&id| {
+                let s = CGDisplay::new(id).bounds().size;
+                (id, s.width.round() as i32, s.height.round() as i32)
+            })
+            .collect();
+        let want = super::aside_origins(vd_bounds.size.width.round() as i32, &sizes);
+        let vd_in_place = (
+            vd_bounds.origin.x.round() as i32,
+            vd_bounds.origin.y.round() as i32,
+        ) == (0, 0);
+        let panels_in_place = want.iter().all(|&(id, x, y)| {
+            let o = CGDisplay::new(id).bounds().origin;
+            (o.x.round() as i32, o.y.round() as i32) == (x, y)
+        });
+        if vd_in_place && panels_in_place {
+            return Ok(false);
+        }
+        let config = vd_display
+            .begin_configuration()
+            .map_err(|e| anyhow!("CGBeginDisplayConfiguration (re-aside): CGError {e}"))?;
+        vd_display
+            .configure_display_origin(&config, 0, 0)
+            .map_err(|e| anyhow!("CGConfigureDisplayOrigin(vd, 0, 0) (re-aside): CGError {e}"))?;
+        for (id, x, y) in want {
+            CGDisplay::new(id)
+                .configure_display_origin(&config, x, y)
+                .map_err(|e| {
+                    anyhow!("CGConfigureDisplayOrigin(physical {id}, {x}, {y}): CGError {e}")
+                })?;
+        }
+        // ForSession, like the install transactions it re-runs: an
+        // app-scoped origin never reaches the session store, and a later
+        // relayout re-derives the arrangement from that store.
+        vd_display
+            .complete_configuration(&config, CGConfigureOption::ConfigureForSession)
+            .map_err(|e| anyhow!("CGCompleteDisplayConfiguration (re-aside): CGError {e}"))?;
+        Ok(true)
+    }
+
     /// Set true by `DetachedPrimary::drop` when its re-enable transaction is
     /// exhausted (the panel is left disabled). On macOS 26.x the CGS app-scoped
     /// display *disable* is not reversible in-process — only the process exiting
@@ -1874,6 +1929,15 @@ mod macos {
             }
             failed
         }
+
+        /// Re-places the captured panels for the virtual display's current
+        /// width after a live re-mode (see `reposition_physicals_aside`).
+        /// Call before `reassert_blanking`: a move is a reconfiguration, which
+        /// resets the gamma.
+        pub fn reposition_aside(&self) -> Result<bool> {
+            let ids: Vec<u32> = self.captured.iter().map(|(id, _)| *id).collect();
+            reposition_physicals_aside(super::current_id(self.virtual_id), &ids)
+        }
     }
 
     impl Drop for CapturedPrimary {
@@ -2004,6 +2068,10 @@ mod macos {
         /// shows the desktop again between sessions. Empty on hardware where
         /// the vd extends rather than mirrors.
         broke_mirror: Vec<u32>,
+        /// Physical displays `install` moved aside of the vd (the
+        /// mirror-break displace, or the vd-as-main arrangement), which a live
+        /// re-mode re-places for the new width. Empty when nothing was moved.
+        aside: Vec<u32>,
     }
 
     /// Whether `--shield-primary` should keep the PHYSICAL panel as the system
@@ -2521,12 +2589,26 @@ mod macos {
                 });
             }
 
+            // What install moved aside: every active shielded panel when the vd
+            // was made main, else only the panels the displace moved.
+            let aside: Vec<u32> = if !keep_physical_main {
+                targets
+                    .iter()
+                    .map(|(id, _)| *id)
+                    .filter(|id| CGDisplay::new(*id).is_active())
+                    .collect()
+            } else if displaced {
+                broke_mirror.clone()
+            } else {
+                Vec::new()
+            };
             Ok(Self {
                 virtual_id: virtual_display_id,
                 virtual_old_origin,
                 shielded: targets,
                 moved_arrangement: !keep_physical_main,
                 broke_mirror,
+                aside,
             })
         }
 
@@ -2557,6 +2639,14 @@ mod macos {
                 }
             });
             0
+        }
+
+        /// Re-places the panels `install` moved aside for the virtual
+        /// display's current width after a live re-mode (see
+        /// `reposition_physicals_aside`). A no-op in the default
+        /// keep-physical-main mode on hardware where nothing was displaced.
+        pub fn reposition_aside(&self) -> Result<bool> {
+            reposition_physicals_aside(super::current_id(self.virtual_id), &self.aside)
         }
     }
 
@@ -2753,6 +2843,9 @@ mod stub {
         pub fn reassert_blanking(&self) -> usize {
             0
         }
+        pub fn reposition_aside(&self) -> Result<bool> {
+            Ok(false)
+        }
     }
 
     pub struct ShieldedPrimary;
@@ -2763,6 +2856,9 @@ mod stub {
         }
         pub fn reassert_blanking(&self) -> usize {
             0
+        }
+        pub fn reposition_aside(&self) -> Result<bool> {
+            Ok(false)
         }
     }
 }
