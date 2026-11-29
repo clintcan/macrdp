@@ -1592,7 +1592,7 @@ mod macos {
                 for &vk in &released.1 {
                     self.post_ctrl_as_cmd(vk, false);
                 }
-                // A posted Num Lock press was in `held_keys`; the state stays.
+                // The Num Lock key's press is forgotten; the state stays.
                 self.num_lock.forget_key();
                 self.keypad_keys.clear();
             }
@@ -1674,10 +1674,15 @@ mod macos {
 
         fn key(&mut self, scancode: u8, extended: bool, down: bool) {
             self.num_lock.note_scancode(scancode, extended, down);
-            if scancode == SCANCODE_NUM_LOCK && !extended && !self.num_lock.key(down) {
+            // On Windows the Num Lock key only toggles Num Lock, so it posts
+            // nothing to the Mac; Pause (Left Ctrl + 0x45) does not toggle it.
+            if scancode == SCANCODE_NUM_LOCK && !extended {
+                let num_lock_key = self.num_lock.key(down);
                 trace!(
                     down,
-                    "scancode 0x45 not posted (Pause, or a release without a posted press)"
+                    num_lock_key,
+                    on = self.num_lock.is_on(),
+                    "scancode 0x45: Num Lock state only, nothing posted"
                 );
                 return;
             }

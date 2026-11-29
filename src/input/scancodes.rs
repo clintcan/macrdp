@@ -108,7 +108,6 @@ const fn build_scancode_normal() -> [u16; 256] {
     t[0x42] = 0x64; // F8
     t[0x43] = 0x65; // F9
     t[0x44] = 0x6D; // F10
-    t[0x45] = 0x47; // Num Lock → kVK_ANSI_KeypadClear (Clear sits there on a Mac keypad)
     t[0x47] = 0x59; // numpad 7
     t[0x48] = 0x5B; // numpad 8
     t[0x49] = 0x5C; // numpad 9
@@ -261,8 +260,8 @@ mod tests {
         assert_eq!(keypad_navigation_vk(0x37), None); // * stays
         assert_eq!(keypad_navigation_vk(0x1E), None); // A
 
-        // Num Lock itself is posted as keypad Clear.
-        assert_eq!(scancode_to_cgkeycode(0x45, false), Some(0x47));
+        // Num Lock itself posts nothing: on Windows it only toggles Num Lock.
+        assert_eq!(scancode_to_cgkeycode(0x45, false), None);
     }
 
     #[test]
