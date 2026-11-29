@@ -18,7 +18,7 @@ const SCANCODE_LEFT_CTRL: u8 = 0x1D;
 #[derive(Debug)]
 pub(super) struct NumLock {
     on: bool,
-    /// A Num Lock key-down was posted and its key-up was not.
+    /// The Num Lock key is down (its press toggled the state).
     key_down: bool,
     /// The client's Left Ctrl (scancode 0x1D, not extended) is down.
     left_ctrl: bool,
@@ -49,17 +49,17 @@ impl NumLock {
     }
 
     /// Scancode 0x45 (not extended), pressed or released. A Num Lock press
-    /// toggles the state. Returns whether to post the event (as Num Lock): a
-    /// release is posted only after a posted press.
+    /// toggles the state. Returns whether the event belongs to the Num Lock
+    /// key: false for Pause and for a release without a press. Nothing is
+    /// posted to the Mac either way.
     ///
     /// mstsc and FreeRDP send Pause as Left Ctrl with KBDFLAGS_EXTENDED1, then
     /// 0x45 (MS-RDPBCGR 2.2.8.1.1.3.1.1.1). The server library passes on only
     /// the extended flag, so Pause looks like Ctrl+Num Lock, which Windows
-    /// also reads as Pause. Pause is not posted (macOS has no Pause key) and
-    /// does not toggle Num Lock.
+    /// also reads as Pause. Pause does not toggle Num Lock.
     ///
     /// A held key repeats its key-down (typematic) until the key-up: only the
-    /// first press toggles, as on Windows; a repeat is posted as a repeat.
+    /// first press toggles, as on Windows.
     pub(super) fn key(&mut self, pressed: bool) -> bool {
         if !pressed {
             return std::mem::take(&mut self.key_down);
@@ -81,9 +81,8 @@ impl NumLock {
         self.left_ctrl = false;
     }
 
-    /// The posted Num Lock press was released by other means (connection
-    /// end): no key-up is due any more, and no client key is down. The state
-    /// stays.
+    /// The connection ended: the Num Lock key and Left Ctrl are no longer
+    /// down. The state stays.
     pub(super) fn forget_key(&mut self) {
         self.key_down = false;
         self.left_ctrl = false;
@@ -148,7 +147,7 @@ mod tests {
         assert!(n.key(true));
         assert!(!n.is_on());
         for _ in 0..5 {
-            assert!(n.key(true), "a repeat is posted (the key is down)");
+            assert!(n.key(true), "a repeat belongs to the held key");
             assert!(!n.is_on(), "a repeat does not toggle");
         }
         assert!(n.key(false));
@@ -158,12 +157,12 @@ mod tests {
     }
 
     #[test]
-    fn a_release_without_a_posted_press_is_not_posted() {
+    fn a_release_without_a_press_is_not_num_lock() {
         let mut n = NumLock::default();
         assert!(!n.key(false));
         assert!(n.key(true));
         n.forget_key();
-        assert!(!n.key(false), "the connection end already released it");
+        assert!(!n.key(false), "the connection end forgot the press");
         assert!(!n.is_on(), "the state stays");
     }
 
@@ -172,7 +171,7 @@ mod tests {
     fn pause_is_not_num_lock() {
         let mut n = NumLock::default();
         n.note_scancode(0x1D, false, true);
-        assert!(!n.key(true), "Pause is not posted");
+        assert!(!n.key(true), "Pause is not the Num Lock key");
         n.note_scancode(0x1D, false, false);
         assert!(!n.key(false));
         assert!(n.is_on(), "Pause does not toggle Num Lock");
