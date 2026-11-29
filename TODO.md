@@ -7,21 +7,18 @@ then delete; promote a parked item to *In flight* when work actually starts.
 
 ## In flight (needs an action)
 
-- [ ] **#323 (antonmos, merged 2026-11-28): hidden panels above the virtual display in the Blank
-  modes.** Try a `--shield-primary` (or `--capture-primary`) session: a right-side Dock appears at
-  the remote screen's right edge, all four hot corners work. Follow-up from the review: after a live
-  resize `reanchor_as_main` re-pins only the virtual display, so a client that shrinks it below the
-  panel's width leaves the centred panel covering both top corners; re-run
-  `configure_physicals_aside` after the re-mode. Unverified: an auto-hidden menu bar.
+- [ ] **Blank modes (#323, #328 merged): try a `--shield-primary` session** — a right-side Dock appears
+  at the remote screen's right edge, all four hot corners work, and both stay so after the client
+  resizes the window. Unverified: an auto-hidden menu bar.
 
-- [ ] **Since v0.12.0 (2026-11-28):** merged #317 (rophy: held keys released when a connection
-  ends) and #321 (rophy: Windows French/British layouts for Windows clients, Mac British kept for
-  Mac clients) and #324 (controller: five settings sections, Start/Stop/Restart in the window),
-  then the user manual (`docs/user-manual.md`, screenshots via `macrdptray --render-screenshots`).
-  Open:
-  #318 (rophy: waits for his rebase onto #317, clear `keycode_keys` in `release_all`); #323
-  (antonmos: hidden panels above the virtual display; to review, CI needs approval). For the next
-  release (#323 and #330, the clipboard short-answer fix, merged too). Fork-PR CI approval: filter on `conclusion == "action_required"`, not `--status`.
+- [ ] **Next release (all PRs merged 2026-11-30, none open):** rophy #317 #318 #321 #326 #327 #329
+  (held keys released on disconnect, layout key-ups, Windows French/British layouts, Num Lock, no
+  silence sent while nothing plays), antonmos #323 #328 (hidden panels above the virtual display,
+  re-placed after a resize), #324 (controller: five sections, Start/Stop/Restart), #325 (user
+  manual), #330 (clipboard short answers). #329 changes audio on every session (live-checked on
+  mstsc + AAC + lossy UDP); worth a few days on the mini before releasing, and it may fix the
+  lost-sound-after-idle watch item below. Check the notary profile before building
+  (`notarytool history --keychain-profile macrdp-notary`).
 
 - [ ] **Controller: Display captions are cut off with "…" (2026-11-28).** In the Display section's
   grouped form (its Picker rows make the form lay rows out single-line), long captions truncate.
