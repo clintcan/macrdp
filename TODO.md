@@ -14,9 +14,6 @@ then delete; promote a parked item to *In flight* when work actually starts.
   panel's width leaves the centred panel covering both top corners; re-run
   `configure_physicals_aside` after the re-mode. Unverified: an auto-hidden menu bar.
 
-- [ ] **Clipboard short-answer fix: PR #330** (live-verified 2026-11-30: a 267 MB and a 191 KB file
-  pasted from mstsc, SHA-256 identical). Merge when CI is green.
-
 - [ ] **Since v0.12.0 (2026-11-28):** merged #317 (rophy: held keys released when a connection
   ends) and #321 (rophy: Windows French/British layouts for Windows clients, Mac British kept for
   Mac clients) and #324 (controller: five settings sections, Start/Stop/Restart in the window),
@@ -24,7 +21,7 @@ then delete; promote a parked item to *In flight* when work actually starts.
   Open:
   #318 (rophy: waits for his rebase onto #317, clear `keycode_keys` in `release_all`); #323
   (antonmos: hidden panels above the virtual display; to review, CI needs approval). For the next
-  release (#323 merged too). Fork-PR CI approval: filter on `conclusion == "action_required"`, not `--status`.
+  release (#323 and #330, the clipboard short-answer fix, merged too). Fork-PR CI approval: filter on `conclusion == "action_required"`, not `--status`.
 
 - [ ] **Controller: Display captions are cut off with "…" (2026-11-28).** In the Display section's
   grouped form (its Picker rows make the form lay rows out single-line), long captions truncate.
