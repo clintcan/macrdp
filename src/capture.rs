@@ -1397,6 +1397,41 @@ impl CaptureDisplay {
                             tracing::warn!(error = ?e, "re-anchoring the vd as main after re-mode failed");
                         }
                     }
+                    // Re-place the hidden panels for the new width. Install put
+                    // them above the vd for the width at connect; a vd that
+                    // shrank below a centred panel's width would leave that panel
+                    // over both top corners, killing those hot corners. Runs in
+                    // keep-physical-main shield mode too (the mirror-break
+                    // displace moved the panel there), and before the re-blank
+                    // below because a move is a reconfiguration, which resets
+                    // the capture-primary gamma.
+                    let repositioned = [
+                        self.captured_primary.as_ref().and_then(|c| {
+                            c.lock()
+                                .expect("captured_primary poisoned")
+                                .as_ref()
+                                .map(|g| g.reposition_aside())
+                        }),
+                        self.shielded_primary.as_ref().and_then(|s| {
+                            s.lock()
+                                .expect("shielded_primary poisoned")
+                                .as_ref()
+                                .map(|g| g.reposition_aside())
+                        }),
+                    ];
+                    for r in repositioned.into_iter().flatten() {
+                        match r {
+                            Ok(true) => tracing::info!(
+                                vd_width = vd.size_pts().0,
+                                "re-placed the hidden panels above the vd for its new width"
+                            ),
+                            Ok(false) => {}
+                            Err(e) => tracing::warn!(
+                                error = ?e,
+                                "re-placing the hidden panels after re-mode failed"
+                            ),
+                        }
+                    }
                     // 0. Re-assert the --capture-primary gamma blanking. The
                     //    re-mode (applySettings) and the re-anchor above are
                     //    display reconfigurations, and macOS RESETS the physical
