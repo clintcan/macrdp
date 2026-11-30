@@ -7,6 +7,20 @@ then delete; promote a parked item to *In flight* when work actually starts.
 
 ## In flight (needs an action)
 
+- [ ] **LaunchAgent ProcessType (PR #331):** the agent ran as a launchd daemon, so its timers fired
+  70-113 ms late (probe, 2026-11-30). The mini runs Interactive since then (plist edited by hand;
+  backup `~/com.clintcan.macrdp.plist.bak`). Merge when green; the next release carries it.
+- [ ] **VideoToolbox RealTime A/B (branch `perf/vt-realtime-ab`, not pushed):** `MACRDP_VT_REALTIME=0`
+  + a hand-run benchmark (`vt_realtime_ab`). On an M5: off halves encode latency on a quiet Mac
+  (3024x1898 typing p50 23.8 -> 11.8 ms) but is 4x worse with every core busy (p99 22 -> 86 ms,
+  7x the skipped frames), so the default stays on. Re-run the quiet case with the load settled,
+  and in the installed agent now that it's Interactive, before deciding about a PR.
+- [ ] **Adaptive bitrate: "IDR backoff… under congestion" on a 1 ms LAN** (7 in a short mstsc
+  session on the mini, 2026-11-30). Look at what trips it there.
+- [ ] **SferaDev's fast-connect idea (`4597af89` in his fork, private survey):** our own version of
+  overlapping the capture start with the EGFX handshake; ties in with the slow two-monitor connect
+  below.
+
 - [ ] **Watch: a wrong first two-monitor picture (seen once 2026-11-30 on the mini, not reproduced).**
   mstsc with two monitors: the desktop showed small, centred across both screens (blank left of the
   primary, blank right of the secondary); a reconnect was fine and repeats couldn't reproduce it.
