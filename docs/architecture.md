@@ -293,6 +293,30 @@ src/audin/        Microphone redirection (MS-RDPEAI) — presents the CLIENT's m
                   The protocol state machine is the vendored ironrdp-server's
                   src/audin.rs, to be replaced by upstream's ironrdp-rdpeai at the next
                   IronRDP version bump.
+src/login_window/ Login-window mode (--login-window, off unless set): serves the
+  mod.rs          macOS login screen from a root LaunchAgent limited to the
+  console.rs      LoginWindow session (packaging/install-loginwindow.sh). mod.rs
+  listener.rs     forces the settings (everything but display, cursor and input
+  credential.rs   off; --skip-auth and non-root refused), reads loginwindow.env
+  capture_gate.rs and loginwindow.cred, and binds the wildcard address.
+  input.rs        console.rs watches the console user (a user counts only after
+  hid/            a steady streak) and listener.rs owns the pre-bound listener,
+                  the bind retry and the run-once hand-off exit (every
+                  connection reset, then exit 0) taken on a login or SIGTERM.
+                  capture_gate.rs keeps the port closed while screen capture is
+                  refused. input.rs picks the input handler: posted CGEvents
+                  never reach the login window, so hid/ turns RDP input into
+                  HID reports for the macrdp-vhid helper
+                  (packaging/macrdp-vhid, C++ on the Karabiner DriverKit
+                  client), run from /Library/PrivilegedHelperTools. hid/helper.rs
+                  supervises it: a bounded queue whose epoch lets a reset skip
+                  input queued before it, held state re-sent after an overflow
+                  or a not-ready edge, and, for a protocol 2 helper, SIGUSR1 at
+                  a disconnect (skip queued input up to a flush-end message) and
+                  SIGTERM at the hand-off, so input typed before a disconnect
+                  or a login never plays afterwards. The pointer is warped to
+                  each position; buttons, wheel and keys go through the virtual
+                  devices. Normal mode never builds any of it.
 audioplugin/      "macrdp Microphone" — a CoreAudio AudioServerPlugIn (C, no Xcode,
   macrdp_mic.c    no entitlement) that coreaudiod loads from /Library/Audio/Plug-Ins/
   macrdp_mic_ring.h HAL. It opens the ring READ-ONLY (private read position),

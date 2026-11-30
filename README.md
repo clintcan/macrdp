@@ -145,6 +145,19 @@ packaging/install-launchagent.sh                      # load LaunchAgent (label 
 
 Feature toggles, bind address, and extra flags live in `~/Library/Application Support/macrdp/config.env` — outside the bundle, so edits never disturb the signature or TCC grants. The full packaging guide (Developer-ID signing, notarization, the DMG, the controller app, icons, TCC notes): **[packaging/README.md](packaging/README.md)**.
 
+## Signing in at the login window
+
+To reach the Mac after a log out or a reboot (FileVault off), install login-window mode: a root LaunchAgent serves the macOS login screen, keyboard and mouse go through the Karabiner virtual HID driver, and after you sign in the client reconnects to your own macrdp.
+
+```bash
+sudo packaging/install-loginwindow.sh target/release/macrdp \
+    packaging/macrdp-vhid/build/macrdp-vhid ~/Library/Application\ Support/macrdp
+```
+
+Setup in order (driver, build, Screen Recording, first connect) and uninstall: **[docs/login-window.md](docs/login-window.md)**.
+
+Accepted risk: the login-window server listens on every interface as root, even when your own macrdp is loopback-only, and loopback connections (an SSH tunnel, say) skip the connection guard's rate limit, as in a user session. The installer warns when your `config.env` BIND is missing or loopback-only.
+
 ## Release artifacts
 
 Pushing a `v*` tag runs the [release workflow](.github/workflows/release.yml), which builds on an Apple-Silicon runner and attaches these to a draft GitHub Release (Apple Silicon / `aarch64-apple-darwin` only):

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchDaemon template. __LABEL__ and __DAEMON__ are substituted by
+  install-loginwindow.sh and the result is written to
+  /Library/LaunchDaemons/<label>.plist (label = $BUNDLE_PREFIX.macrdp.vhid-daemon).
+
+  Keeps the Karabiner-DriverKit-VirtualHIDDevice daemon running from boot, so
+  the virtual keyboard and mouse that macrdp-vhid drives exist at the login
+  window. The driver package installs the daemon but no job that starts it.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>__LABEL__</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>__DAEMON__</string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+</dict>
+</plist>

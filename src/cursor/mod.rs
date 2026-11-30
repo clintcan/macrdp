@@ -29,6 +29,22 @@ mod private_api;
 
 use ironrdp_server::DisplayUpdate;
 
+/// Set by `--login-window`: CGEventSource calls can block for about a minute
+/// at the logged-out login window, so the cursor never creates one there.
+/// Position updates, which need it, are off in that mode anyway.
+static EVENT_SOURCE_DISABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Never create a CGEventSource for cursor polling (login-window mode).
+pub fn disable_event_source() {
+    EVENT_SOURCE_DISABLED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(target_os = "macos")]
+fn event_source_disabled() -> bool {
+    EVENT_SOURCE_DISABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct CursorState {
     #[cfg(target_os = "macos")]
     inner: macos::Inner,
@@ -108,7 +124,8 @@ mod macos {
     use super::{moves, private_api};
 
     pub struct Inner {
-        source: CGEventSource,
+        /// `None` only in login-window mode (`disable_event_source`).
+        source: Option<CGEventSource>,
         last_hash: u64,
         position: moves::PositionPoll,
         desktop_size: crate::capture::SharedDesktopSize,
@@ -129,8 +146,14 @@ mod macos {
             display_id: u32,
             cursor_scale: f64,
         ) -> Result<Self> {
-            let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
-                .map_err(|_| anyhow!("CGEventSource::new failed"))?;
+            let source = if super::event_source_disabled() {
+                None
+            } else {
+                Some(
+                    CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+                        .map_err(|_| anyhow!("CGEventSource::new failed"))?,
+                )
+            };
             // Guard against a zero/negative/NaN ratio (missing backing size,
             // virtual display, etc.) — fall back to 1.0 (pass-through).
             let cursor_scale = if cursor_scale.is_finite() && cursor_scale > 0.0 {
@@ -172,7 +195,10 @@ mod macos {
         /// position that the client's input caused would make the cursor jump
         /// back, so those are not sent (`moves::PositionPoll::decide`).
         fn poll_position(&mut self, out: &mut Vec<DisplayUpdate>) {
-            let Ok(ev) = CGEvent::new(self.source.clone()) else {
+            let Some(source) = &self.source else {
+                return;
+            };
+            let Ok(ev) = CGEvent::new(source.clone()) else {
                 return;
             };
             let pt = ev.location();

@@ -177,6 +177,31 @@ pub fn init(filter: EnvFilter, log_dir_override: Option<&Path>, audit_file: Opti
     tracing::info!(audit_file = ?audit_file, "JSON audit stream enabled (macrdp::audit)");
 }
 
+/// One rotating file `dir/<base>` with the `EnvFilter` global, for
+/// `--login-window` (`/Library/Logs/macrdp/loginwindow.log`). Same rotation
+/// knobs as `macrdp.log`; falls back to stdout if the file can't be opened.
+pub fn init_file(filter: EnvFilter, dir: &Path, base: &str) {
+    let max_bytes = env_u64("MACRDP_LOG_MAX_BYTES", DEFAULT_MAX_BYTES);
+    let max_files = env_usize("MACRDP_LOG_MAX_FILES", DEFAULT_MAX_FILES);
+    let writer = std::fs::create_dir_all(dir)
+        .and_then(|()| RotatingWriter::with_base(dir, base.to_string(), max_bytes, max_files));
+    match writer {
+        Ok(writer) => {
+            tracing_subscriber::fmt()
+                .with_writer(writer)
+                .with_ansi(false)
+                .with_env_filter(filter)
+                .init();
+            install_panic_hook();
+            tracing::info!(dir = ?dir, "logging to rotating file ({base})");
+        }
+        Err(err) => {
+            eprintln!("macrdp: cannot open log file {base} in {dir:?}: {err}; logging to stdout");
+            tracing_subscriber::fmt().with_env_filter(filter).init();
+        }
+    }
+}
+
 /// Resolve the main-sink directory (see [`init`]): explicit `--log-dir` wins,
 /// else a file when headless (stdout not a TTY), else stdout (interactive).
 fn resolve_main_dir(log_dir_override: Option<&Path>) -> Option<PathBuf> {

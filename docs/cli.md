@@ -24,6 +24,57 @@ Useful CLI flags (see `src/main.rs::Args` for the full set):
                           #   Config key PASSWORD_FILE (turns the USE_KEYCHAIN default off;
                           #   an explicit USE_KEYCHAIN=1 with it is an error)
 --skip-auth               # bypass PAM (also skips password validation)
+--login-window            # serve the macOS login window, so a Mac can be logged
+                          #   into over RDP after a reboot or a log out (see
+                          #   docs/login-window.md). Run as root by a global
+                          #   LaunchAgent with LimitLoadToSessionType=LoginWindow
+                          #   (packaging/install-loginwindow.sh). With no --config
+                          #   it reads /Library/Application Support/macrdp/
+                          #   loginwindow.env (same keys as config.env);
+                          #   cert.pem/key.pem come from that folder (made there if
+                          #   missing; TLS_CERT/TLS_KEY are ignored). The RDP login
+                          #   NLA checks comes from loginwindow.cred there: two
+                          #   lines, username then password, read like
+                          #   --password-file (root-owned, mode 600 or 400, no
+                          #   ACL); never the Keychain or PAM. Binds the wildcard
+                          #   address, port 3389 unless BIND names another. Turns
+                          #   off everything but display, cursor and input
+                          #   (clipboard, audio, all redirection, UDP, virtual
+                          #   display and headless modes, lock/auto-unlock, stats,
+                          #   HUD, --enable-mac-pointer-moves) and logs each one it
+                          #   turned off. ENABLE_H264 stays a choice. Refuses
+                          #   --skip-auth and non-root. Waits without opening the
+                          #   port while screen capture is refused, logging the
+                          #   Screen Recording fix. A busy port is retried 30 s
+                          #   (120 s within 5 min of boot), then it exits 0; it also
+                          #   exits 0 if a user owns the console at start, and when
+                          #   a user logs in (console poll every 500 ms, or
+                          #   launchd's SIGTERM) after resetting every connection
+                          #   (TCP RST, no disconnect PDU, so clients reconnect to
+                          #   the user's macrdp). Logs to
+                          #   /Library/Logs/macrdp/loginwindow.log. Blank recovery
+                          #   defaults off here (the link RTT reads as unknown);
+                          #   BLANK_RECOVERY=1 turns it on. The Mac doesn't
+                          #   idle-sleep while it runs (caffeinate -ims; the display
+                          #   may sleep, unlike a user session's -dimsu; a click or
+                          #   key press wakes it, a pointer warp may not). Keyboard
+                          #   and mouse go through the macrdp-vhid helper (always
+                          #   /Library/PrivilegedHelperTools/macrdp-vhid, not a
+                          #   setting; restarted with backoff, 0.5 s doubling to
+                          #   30 s, if it exits) and the
+                          #   Karabiner virtual HID devices, never CGEvents: the
+                          #   pointer warps to each position, and buttons and the
+                          #   wheel go through HID. The helper's own log lines
+                          #   (counts only) go to macrdp's stderr. Held keys and
+                          #   buttons are released when a connection ends and
+                          #   before the hand-off exit; input still queued for the
+                          #   helper is dropped at both points (SIGUSR1 at a
+                          #   disconnect, SIGTERM at the hand-off, protocol 2
+                          #   helpers only). While the helper can't run or its
+                          #   devices aren't ready, input is dropped (view only)
+                          #   and that is logged; when it can't reach the
+                          #   Karabiner daemon, an error names the daemon job.
+                          #   Config key: LOGIN_WINDOW=1.
 --width  / --height       # override autodetected display size. With --virtual-display
                           #   (VD_WIDTH/VD_HEIGHT) the display's starting size; with
                           #   client-resolution auto-adopt on (the default) it starts

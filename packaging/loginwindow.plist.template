@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Login-window LaunchAgent template. __LABEL__, __BIN__ and __DAEMON_LABEL__
+  are substituted by install-loginwindow.sh and the result is written to
+  /Library/LaunchAgents/<label>.plist (label = $BUNDLE_PREFIX.macrdp.loginwindow).
+  __DAEMON_LABEL__ is the Karabiner daemon job's label
+  ($BUNDLE_PREFIX.macrdp.vhid-daemon), which macrdp names in its error when
+  the daemon can't be reached.
+
+  A global LaunchAgent with no UserName runs as root in the login window's
+  session. LimitLoadToSessionType = LoginWindow means launchd starts it only
+  while nobody is logged in and ends it when a user logs in, at which point the
+  user's own macrdp agent takes over the port. macrdp reads its settings from
+  /Library/Application Support/macrdp/loginwindow.env itself.
+
+  ProgramArguments[0] is the signed macrdp Mach-O, never a script (see the
+  Background Task Management note in docs/macos-gotchas.md).
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>__LABEL__</string>
+
+    <key>LimitLoadToSessionType</key>
+    <array>
+        <string>LoginWindow</string>
+    </array>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>__BIN__</string>
+        <string>--login-window</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>MACRDP_VHID_DAEMON_LABEL</key>
+        <string>__DAEMON_LABEL__</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- Restart after a crash, but not after a clean exit: exit 0 means the
+         port is held by another macrdp, or a user owns the console. -->
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+
+    <!-- macrdp writes its own log to /Library/Logs/macrdp/loginwindow.log.
+         This file catches what it prints before that is set up, and the
+         macrdp-vhid helper's log lines. -->
+    <key>StandardErrorPath</key>
+    <string>/Library/Logs/macrdp/loginwindow.err.log</string>
+</dict>
+</plist>

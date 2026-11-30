@@ -1979,7 +1979,8 @@ impl Gfx {
         // drop → reconnect → blank → drop loop on a truly-stuck client.
         let blank_recovery_enabled = match std::env::var("MACRDP_BLANK_RECOVERY") {
             Ok(v) => !(v == "0" || v.eq_ignore_ascii_case("false")),
-            Err(_) => true,
+            // Login-window mode defaults it off (no link RTT there).
+            Err(_) => !crate::login_window::blank_recovery_default_off(),
         };
         // These two RTT knobs allow an explicit 0 (= "disable"), unlike env_u32
         // whose zero-filter falls back to the default.

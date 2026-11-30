@@ -39,6 +39,7 @@ mod keyboard_layout;
 mod last_size;
 mod lock_activity;
 mod logging;
+mod login_window;
 mod main_display;
 mod monitor_layout;
 mod multi_monitor;
@@ -942,6 +943,21 @@ struct Args {
     #[arg(long)]
     config: Option<PathBuf>,
 
+    /// Serve the macOS login window: the mode a root LaunchAgent limited to
+    /// the LoginWindow session runs (see src/login_window/). Reads
+    /// /Library/Application Support/macrdp/loginwindow.env when no --config
+    /// is given, takes the RDP login from loginwindow.cred there, binds the
+    /// wildcard address (port 3389 unless BIND names another), turns off
+    /// everything but display, cursor and input, refuses --skip-auth, and
+    /// exits 0 when a user logs in. Must run as root. Config: LOGIN_WINDOW=1.
+    #[arg(long = "login-window")]
+    login_window: bool,
+
+    /// BIND / --bind was given (not clap's default), so login-window mode
+    /// keeps its port. Set after parsing, never a flag.
+    #[arg(skip)]
+    bind_set: bool,
+
     /// EXPERIMENTAL research spike (not a real feature): instantiate a user-space
     /// USB host controller via IOUSBHostControllerInterface to prove the
     /// generic-USB-redirection route works, print GO/NO-GO, then exit. Requires a
@@ -954,12 +970,15 @@ struct Args {
 /// Prevent macOS from going to sleep, dimming/sleeping the display, idle-
 /// locking, or spinning down disks while macrdp is running. `caffeinate
 /// -w PID` exits automatically when the supplied PID exits, so there's
-/// nothing to clean up on shutdown.
+/// nothing to clean up on shutdown. Login-window mode keeps the system and
+/// disks awake but lets the display sleep (`-ims`): nobody sits at the login
+/// window, and a client's click or key press wakes it (a pointer move alone
+/// is a cursor warp, which may not).
 #[cfg(target_os = "macos")]
-fn prevent_sleep() {
+fn prevent_sleep(login_window: bool) {
     let pid = std::process::id().to_string();
     let res = std::process::Command::new("caffeinate")
-        .args(["-dimsu", "-w", &pid])
+        .args([caffeinate_flags(login_window), "-w", &pid])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -967,6 +986,16 @@ fn prevent_sleep() {
     match res {
         Ok(child) => info!(caffeinate_pid = child.id(), "preventing sleep / auto-lock"),
         Err(e) => warn!("could not spawn caffeinate to prevent sleep: {e}"),
+    }
+}
+
+/// The caffeinate assertions: the stock `-dimsu`, or `-ims` (display may
+/// sleep) in login-window mode.
+fn caffeinate_flags(login_window: bool) -> &'static str {
+    if login_window {
+        "-ims"
+    } else {
+        "-dimsu"
     }
 }
 
@@ -2841,6 +2870,9 @@ fn args_from_config(path: &Path) -> Result<Args> {
     if on("AUTO_UNLOCK", false) {
         argv.push("--auto-unlock".into());
     }
+    if on("LOGIN_WINDOW", false) {
+        argv.push("--login-window".into());
+    }
     if !on("RICH_CLIPBOARD", true) {
         argv.push("--no-rich-clipboard".into());
     }
@@ -3116,8 +3148,23 @@ fn args_from_config(path: &Path) -> Result<Args> {
 
     // Re-parse through clap so every value is validated exactly as a CLI arg
     // would be (SocketAddr, numeric ranges, mutually-exclusive checks).
-    Args::try_parse_from(&argv)
-        .with_context(|| format!("config file {} produced invalid settings", path.display()))
+    let bind_set = cfg.get("BIND").is_some_and(|b| !b.is_empty());
+    let mut args = Args::try_parse_from(&argv)
+        .with_context(|| format!("config file {} produced invalid settings", path.display()))?;
+    args.bind_set = bind_set;
+    Ok(args)
+}
+
+/// Whether a command line names `--bind` (as `--bind V` or `--bind=V`).
+fn argv_names_bind<I, S>(argv: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    argv.into_iter().any(|arg| {
+        let arg = arg.as_ref();
+        arg == "--bind" || arg.starts_with("--bind=")
+    })
 }
 
 /// Log a startup credential failure once and write the auth-status file the
@@ -3175,6 +3222,16 @@ fn spawn_autodetect_ticker(
 
 async fn async_main() -> Result<()> {
     let mut args = Args::parse();
+    args.bind_set = argv_names_bind(std::env::args().skip(1));
+    // --login-window: refuse --skip-auth before a config file could hide it,
+    // and read the mode's own config file by default.
+    let login_window_cli = args.login_window;
+    if login_window_cli {
+        login_window::refuse_skip_auth(&args)?;
+        if args.config.is_none() {
+            args.config = login_window::default_config();
+        }
+    }
     // Where the auth-status file goes for the controller (#266): beside the
     // config file when there is one, else the default config directory.
     let status_dir: Option<PathBuf> = args
@@ -3186,12 +3243,13 @@ async fn async_main() -> Result<()> {
     // sole source of truth — rebuild Args from it.
     if let Some(cfg_path) = args.config.clone() {
         args = args_from_config(&cfg_path)?;
+        args.login_window |= login_window_cli;
     }
 
     // Research spike (Phase-1b USB-redirection go/no-go): run the UserHCI probe
     // and exit before any server/auth/capture setup. Requires the signed+
     // provisioned entitled build; see src/usb_redirect/.
-    if args.usb_spike {
+    if args.usb_spike && !args.login_window {
         std::process::exit(usb_redirect::run_spike());
     }
 
@@ -3224,22 +3282,44 @@ async fn async_main() -> Result<()> {
             None
         }
     });
-    logging::init(filter, args.log_dir.as_deref(), audit_file.as_deref());
+    if args.login_window {
+        logging::init_file(
+            filter,
+            Path::new(login_window::LOG_DIR),
+            login_window::LOG_FILE,
+        );
+    } else {
+        logging::init(filter, args.log_dir.as_deref(), audit_file.as_deref());
+    }
     info!(version = version::version(), "macrdp starting");
     for w in &log_notices {
         warn!("{w}");
     }
+
+    // --login-window: forced settings, console check, RDP credential and the
+    // listener, before anything else runs. None: a user owns the console or
+    // the port stayed busy, so exit 0 (launchd leaves the job stopped).
+    let (login_window_listener, mut login_window_cred) = if args.login_window {
+        match login_window::begin(&mut args).await? {
+            Some(started) => (Some(started.listener), Some(started.credential)),
+            None => return Ok(()),
+        }
+    } else {
+        (None, None)
+    };
 
     // Sweep leftovers from a PRIOR macrdp that died uncleanly (SIGKILL / panic /
     // power-loss skip Drop AND the signal handler, stranding NFS mounts + paste
     // temp dirs). Dead-pid-gated so it's safe with another instance live; on a
     // detached thread so a stale `umount` can never delay startup.
     #[cfg(target_os = "macos")]
-    std::thread::spawn(|| {
-        rdpdr::reap_stale();
-        file_promise::reap_stale();
-        file_promise_lazy::reap_stale();
-    });
+    if !args.login_window {
+        std::thread::spawn(|| {
+            rdpdr::reap_stale();
+            file_promise::reap_stale();
+            file_promise_lazy::reap_stale();
+        });
+    }
 
     // Arm the health-check watchdog on the long-lived, launchd-watched process
     // so a hung-but-alive runtime — which KeepAlive can't tell from a healthy
@@ -3420,9 +3500,16 @@ async fn async_main() -> Result<()> {
     let cleanup_detach = detached_primary.clone();
     let cleanup_capture = captured_primary.clone();
     let cleanup_shield = shielded_primary.clone();
+    let login_window_mode = args.login_window;
     tokio::spawn(async move {
         shutdown_signal().await;
         info!("shutdown signal received — exiting");
+        // --login-window: launchd sends SIGTERM right after a user logs in.
+        // Reset every connection (no disconnect PDU, so the client reconnects
+        // to the user's macrdp) and exit; nothing below applies to the mode.
+        if login_window_mode {
+            login_window::listener::reset_all_and_exit();
+        }
         if let Some(ovr) = cleanup_detach.lock().expect("detach mutex poisoned").take() {
             drop(ovr); // re-enables the built-in display
         }
@@ -3461,11 +3548,19 @@ async fn async_main() -> Result<()> {
     // wrong password costs nothing but the check itself. Under launchd a failure
     // does not exit: KeepAlive would restart it every ~10 s, each restart another
     // failed check against the Mac account. See src/auth_status.rs.
-    let username = args
-        .username
-        .clone()
-        .or_else(|| std::env::var("USER").ok())
-        .ok_or_else(|| anyhow!("no username: pass --username or set $USER"))?;
+    // --login-window: the RDP login from loginwindow.cred, never the Keychain
+    // or PAM (src/login_window/credential.rs).
+    let username = match &login_window_cred {
+        Some(cred) => cred.username.clone(),
+        None => args
+            .username
+            .clone()
+            .or_else(|| std::env::var("USER").ok())
+            .ok_or_else(|| anyhow!("no username: pass --username or set $USER"))?,
+    };
+    let mut login_window_password = login_window_cred
+        .as_mut()
+        .map(|cred| std::mem::take(&mut cred.password));
     // Only the Keychain and a password file can change while we wait; the
     // terminal prompt and --password are one-shot, so they never wait.
     let pollable = args.keychain || args.password_file.is_some();
@@ -3481,6 +3576,9 @@ async fn async_main() -> Result<()> {
     let mut rejected: Option<Zeroizing<String>> = None;
     let mut reported: Option<auth_status::Failure> = None;
     let password: Zeroizing<String> = loop {
+        if let Some(pw) = login_window_password.take() {
+            break pw;
+        }
         let read: Result<Zeroizing<String>> = if args.keychain {
             read_password_from_keychain(&username)
         } else if let Some(path) = args.password_file.as_deref() {
@@ -3569,10 +3667,12 @@ async fn async_main() -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         if !args.allow_sleep {
-            prevent_sleep();
+            prevent_sleep(args.login_window);
         }
         ensure_screen_recording_access();
-        if !ensure_accessibility_access() {
+        if args.login_window {
+            info!("login-window mode never posts CGEvents, so it skips that permission check");
+        } else if !ensure_accessibility_access() {
             warn!(
                 "Accessibility permission NOT granted. macrdp will appear in \
                  System Settings → Privacy & Security → Accessibility. Enable \
@@ -4043,7 +4143,9 @@ async fn async_main() -> Result<()> {
     // Event-driven frontmost-app tracking (catches activations AX polling
     // misses). Feeds the Ctrl→Cmd terminal suppression AND the app switcher's
     // MRU, so it's armed regardless of --map-ctrl-to-cmd.
-    crate::input::init_focus_observer();
+    if !args.login_window {
+        crate::input::init_focus_observer();
+    }
 
     // App-switcher HUD overlay helper (macOS-only). Tell it which display to
     // center on (the captured one) and spawn it; it idles until a Cmd+Tab. Held
@@ -4215,38 +4317,56 @@ async fn async_main() -> Result<()> {
     // Shared cell the server fills with the connecting client's keyboard-layout
     // id, for auto-detecting a non-US layout when --keyboard-layout isn't given.
     let keyboard_layout_klid: crate::input::SharedKeyboardLayout = Default::default();
-    let input_handler = MacInputHandler::new(
-        desktop_size.clone(),
-        capture_display_id,
-        click_signal,
-        args.keyboard_layout.clone(),
-        Some(keyboard_layout_klid.clone()),
-    )?
-    .with_active_monitors(active_monitors.clone());
-    let release_handle = input_handler.release_handle();
-    let cliprdr: Box<dyn ironrdp_server::CliprdrServerFactory> = {
-        #[cfg(target_os = "macos")]
-        {
-            Box::new(clipboard::MacCliprdr::new(
-                !args.no_lazy_paste,
-                !args.no_rich_clipboard,
-            ))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Box::new(clipboard::MacCliprdr::new())
-        }
+    // --login-window never builds the CGEvent handler: input goes through the
+    // macrdp-vhid helper's virtual HID devices (src/login_window/input.rs).
+    let mut hid_release = None;
+    let (input_handler, release_handle) = if args.login_window {
+        let (handler, release) = login_window::input::build(desktop_size.clone());
+        hid_release = Some(release);
+        (handler, None)
+    } else {
+        let handler = MacInputHandler::new(
+            desktop_size.clone(),
+            capture_display_id,
+            click_signal,
+            args.keyboard_layout.clone(),
+            Some(keyboard_layout_klid.clone()),
+        )?
+        .with_active_monitors(active_monitors.clone());
+        let release_handle = handler.release_handle();
+        (
+            login_window::input::InputSelect::Full(handler),
+            Some(release_handle),
+        )
     };
-    let sound: Box<dyn ironrdp_server::SoundServerFactory> = Box::new(audio::MacRdpsnd::new(
-        Some(display_suppressed.clone()),
-        !args.no_mute_on_minimize,
-        args.enable_aac,
-        args.aac_bitrate,
-        // Bind audio to the same display the video captures so --detach-primary
-        // / --capture-primary (which disable/capture the physical panel) don't
-        // kill the audio stream's content source.
-        capture_display_id,
-    ));
+    // --login-window: no clipboard and no audio (neither is even constructed).
+    let cliprdr: Option<Box<dyn ironrdp_server::CliprdrServerFactory>> =
+        (!args.login_window).then(|| -> Box<dyn ironrdp_server::CliprdrServerFactory> {
+            #[cfg(target_os = "macos")]
+            {
+                Box::new(clipboard::MacCliprdr::new(
+                    !args.no_lazy_paste,
+                    !args.no_rich_clipboard,
+                ))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                Box::new(clipboard::MacCliprdr::new())
+            }
+        });
+    let sound: Option<Box<dyn ironrdp_server::SoundServerFactory>> =
+        (!args.login_window).then(|| -> Box<dyn ironrdp_server::SoundServerFactory> {
+            Box::new(audio::MacRdpsnd::new(
+                Some(display_suppressed.clone()),
+                !args.no_mute_on_minimize,
+                args.enable_aac,
+                args.aac_bitrate,
+                // Bind audio to the same display the video captures so --detach-primary
+                // / --capture-primary (which disable/capture the physical panel) don't
+                // kill the audio stream's content source.
+                capture_display_id,
+            ))
+        });
 
     // with_hybrid advertises HYBRID | HYBRID_EX so clients run CredSSP/NLA
     // over TLS. ironrdp_acceptor's accept_credssp reads our set_credentials
@@ -4320,13 +4440,21 @@ async fn async_main() -> Result<()> {
     if let Some(activity) = &lock_activity {
         hooks.push(Box::new(lock_activity::ActivityHook(Arc::clone(activity))));
     }
-    hooks.push(Box::new(conn_hooks::KeyboardLayoutHook(
-        keyboard_layout_klid,
-    )));
-    hooks.push(Box::new(conn_hooks::InputResetHook(
-        input::modifier_reset_handle(),
-    )));
-    hooks.push(Box::new(conn_hooks::InputReleaseHook(release_handle)));
+    // (All three are for the CGEvent handler, which --login-window doesn't build.)
+    if let Some(release_handle) = release_handle {
+        hooks.push(Box::new(conn_hooks::KeyboardLayoutHook(
+            keyboard_layout_klid,
+        )));
+        hooks.push(Box::new(conn_hooks::InputResetHook(
+            input::modifier_reset_handle(),
+        )));
+        hooks.push(Box::new(conn_hooks::InputReleaseHook(release_handle)));
+    }
+    // --login-window: release what the virtual HID devices hold when a
+    // connection ends.
+    if let Some(release) = hid_release {
+        hooks.push(Box::new(login_window::input::HidReleaseHook(release)));
+    }
     hooks.push(Box::new(conn_hooks::AdoptResetHook(suppress_next_adopt)));
     // `--virtual-display-hidpi=auto` sizes the virtual display from the
     // desktop scale factor the connecting client announces.
@@ -4403,8 +4531,8 @@ async fn async_main() -> Result<()> {
         .with_hybrid(tls, spki_der)
         .with_input_handler(input_handler)
         .with_display_handler(display)
-        .with_cliprdr_factory(Some(cliprdr))
-        .with_sound_factory(Some(sound))
+        .with_cliprdr_factory(cliprdr)
+        .with_sound_factory(sound)
         .with_rdpdr_drive_factory(rdpdr_factory)
         .with_urbdrc_factory(usb_factory)
         .with_camera_factory(camera_factory)
@@ -4585,14 +4713,27 @@ async fn async_main() -> Result<()> {
         domain: None,
     }));
 
-    info!(
-        addr = %args.bind,
-        user = %username,
-        "macrdp listening — connect with: mstsc / xfreerdp at port {} as {}",
-        args.bind.port(),
-        username,
-    );
-    Ok(server.run().await?)
+    if args.login_window {
+        // No username: this log is readable by every local account.
+        info!(
+            addr = %args.bind,
+            "macrdp listening at the login window — connect at port {} with the RDP login \
+             in loginwindow.cred",
+            args.bind.port(),
+        );
+    } else {
+        info!(
+            addr = %args.bind,
+            user = %username,
+            "macrdp listening — connect with: mstsc / xfreerdp at port {} as {}",
+            args.bind.port(),
+            username,
+        );
+    }
+    match login_window_listener {
+        Some(bound) => login_window::serve(&mut server, bound).await,
+        None => Ok(server.run().await?),
+    }
 }
 
 /// Resolves when the process receives SIGINT (Ctrl-C) or, on Unix, SIGTERM.
@@ -4838,6 +4979,44 @@ mod config_tests {
         let p = write_temp("rs0", "REVERSE_SCROLL=0\n");
         assert!(!args_from_config(&p).unwrap().reverse_scroll);
         fs::remove_file(&p).ok();
+    }
+
+    #[test]
+    fn login_window_config_bridge() {
+        let path = write_temp("lw1", "LOGIN_WINDOW=1\nENABLE_H264=1\n");
+        let args = args_from_config(&path).unwrap();
+        assert!(args.login_window && args.enable_h264);
+        fs::remove_file(&path).ok();
+        let path = write_temp("lw0", "ENABLE_H264=1\n");
+        assert!(!args_from_config(&path).unwrap().login_window);
+        fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn bind_set_follows_the_config() {
+        let path = write_temp("bs0", "LOGIN_WINDOW=1\n");
+        assert!(!args_from_config(&path).unwrap().bind_set);
+        fs::remove_file(&path).ok();
+        // BIND equal to clap's default still counts as given.
+        let path = write_temp("bs1", "LOGIN_WINDOW=1\nBIND=127.0.0.1:3390\n");
+        assert!(args_from_config(&path).unwrap().bind_set);
+        fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn caffeinate_lets_the_display_sleep_only_at_the_login_window() {
+        assert_eq!(caffeinate_flags(false), "-dimsu");
+        assert_eq!(caffeinate_flags(true), "-ims");
+    }
+
+    #[test]
+    fn vhid_helper_is_not_a_setting() {
+        // VHID_HELPER was removed: a leftover line changes nothing, and the
+        // flag no longer parses.
+        let path = write_temp("vh1", "LOGIN_WINDOW=1\nVHID_HELPER=\"/opt/a vhid\"\n");
+        assert!(args_from_config(&path).unwrap().login_window);
+        fs::remove_file(&path).ok();
+        assert!(Args::try_parse_from(["macrdp", "--vhid-helper", "/opt/a"]).is_err());
     }
 
     #[test]
