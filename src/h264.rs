@@ -60,8 +60,11 @@ use ironrdp_egfx::pdu::{
     CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitiesV10Flags, CapabilitiesV81Flags,
     CapabilitySet, PixelFormat,
 };
-use ironrdp_egfx::server::{GraphicsPipelineHandler, GraphicsPipelineServer, QoeMetrics, Surface};
+use ironrdp_egfx::server::{
+    GraphicsPipelineHandler, GraphicsPipelineServer, MixedTilePayload, QoeMetrics, Surface,
+};
 use ironrdp_pdu::gcc::{Monitor, MonitorFlags};
+use ironrdp_pdu::geometry::ExclusiveRectangle;
 use ironrdp_server::{
     EgfxServerMessage, GfxContext, GfxDvcBridge, GfxServerFactory, GfxServerHandle, ServerEvent,
     ServerEventSender,
@@ -70,7 +73,7 @@ use ironrdp_svc::ChannelFlags;
 use tokio::sync::mpsc;
 use tracing::{debug, info, trace, warn};
 
-use crate::refine::{self, Refine, Regions};
+use crate::refine::{self, Refine, RefineGate, Regions};
 use crate::videotoolbox::{EncodedFrame, Encoder};
 
 /// Minimum spacing between "trickle" frames let through the EGFX-on-UDP
@@ -3084,6 +3087,205 @@ impl Gfx {
         Ok(true)
     }
 
+    /// When the capture loop should call [`Self::refine_step`] (None: no
+    /// refinement to do). While encoded frames are still on their way, the
+    /// loop checks every `poll` (their shipping sets the quiet time). Nothing
+    /// is due on the lossy UDP tunnel: the pending tiles wait there.
+    pub fn refine_due(&self, poll: Duration) -> Option<Instant> {
+        if !self.lossless_text || self.egfx_on_lossy.load(Ordering::Relaxed) {
+            return None;
+        }
+        let guard = self.ctx.lock().unwrap();
+        let ctx = guard
+            .as_ref()
+            .filter(|c| c.is_ready && self.tracks_tiles(c))?;
+        let due = ctx.refine.lock().unwrap().due();
+        let in_pipeline =
+            ctx.submitted.load(Ordering::Relaxed) > ctx.shipped.load(Ordering::Relaxed);
+        match (due, in_pipeline) {
+            (Some(d), _) => Some(d),
+            (None, true) => Some(Instant::now() + poll),
+            (None, false) => None,
+        }
+    }
+
+    /// The screen is quiet: send the tiles that the client shows from H.264
+    /// and that have few colors (text, UI) again with ClearCodec (lossless).
+    ///
+    /// `frame` is the last frame given to `submit_bgra_tiles` (`dims` pixels,
+    /// `stride` bytes per row); it is used only when that frame was encoded,
+    /// so it is the picture the client has. The tiles go in chunks of about
+    /// `refine::REFINE_CHUNK_BYTES`, one at a time (the next after the client
+    /// acknowledged the last one), so that a new H.264 frame waits behind one
+    /// chunk at most.
+    pub fn refine_step(&self, frame: &[u8], stride: usize, dims: (u16, u16), color_share: usize) {
+        if !self.lossless_text || self.egfx_on_lossy.load(Ordering::Relaxed) {
+            return;
+        }
+        let now = Instant::now();
+        let Some((
+            refine,
+            handle,
+            surface_id,
+            ready,
+            pipeline_empty,
+            h264_in_flight,
+            epoch,
+            acks_suspended,
+        )) = ({
+            let guard = self.ctx.lock().unwrap();
+            guard
+                .as_ref()
+                .filter(|ctx| self.tracks_tiles(ctx))
+                .map(|ctx| {
+                    let ready = ctx.is_ready && ctx.encoder.is_some() && ctx.dims == dims;
+                    // `>=`: frames of a replaced encoder can still count as
+                    // shipped after the counters were reset.
+                    let pipeline_empty = ctx.shipped.load(Ordering::Relaxed)
+                        >= ctx.submitted.load(Ordering::Relaxed);
+                    // H.264 frames sent and not acknowledged (refinement
+                    // frames are in neither id), 0 when the client does not
+                    // acknowledge.
+                    let h264_in_flight = if ctx.egfx_acks_seen && !ctx.acks_suspended {
+                        let lag = ctx
+                            .last_shipped_frame_id
+                            .load(Ordering::Relaxed)
+                            .saturating_sub(ctx.last_acked_frame_id.load(Ordering::Relaxed));
+                        u32::try_from(lag).unwrap_or(u32::MAX)
+                    } else {
+                        0
+                    };
+                    (
+                        ctx.refine.clone(),
+                        ctx.server_handle.clone(),
+                        ctx.surface_id,
+                        ready,
+                        pipeline_empty,
+                        h264_in_flight,
+                        ctx.epoch,
+                        ctx.acks_suspended,
+                    )
+                })
+        })
+        else {
+            return;
+        };
+        let Some(surface_id) = surface_id.filter(|_| ready) else {
+            refine.lock().unwrap().give_up();
+            return;
+        };
+        let (mut pending, first_seq) = {
+            let mut r = refine.lock().unwrap();
+            if r.due().is_none_or(|d| d > now) {
+                return;
+            }
+            if acks_suspended {
+                // The client suspended acknowledgements: none comes for the
+                // last chunk, so do not wait for it (1 s per chunk otherwise).
+                r.on_ack(0, true);
+            }
+            match r.gate(true, pipeline_empty, h264_in_flight, now) {
+                RefineGate::Go => {}
+                RefineGate::Wait => {
+                    r.poll_later(now);
+                    return;
+                }
+                RefineGate::Idle => return,
+                RefineGate::GiveUp => {
+                    r.give_up();
+                    return;
+                }
+            }
+            let need = stride * usize::from(dims.1).saturating_sub(1) + usize::from(dims.0) * 4;
+            if frame.len() < need || stride < usize::from(dims.0) * 4 {
+                r.give_up();
+                return;
+            }
+            (r.take_pending(), r.next_seq())
+        };
+        // ClearCodec encoding takes some milliseconds: outside the lock (the
+        // frame-ack handler takes it).
+        let chunk = refine::take_refine_chunk(&mut pending, frame, stride, color_share);
+        refine
+            .lock()
+            .unwrap()
+            .return_pending(&pending, Instant::now());
+        let encode_ms = now.elapsed().as_secs_f64() * 1000.0;
+        if chunk.tiles.is_empty() {
+            trace!(
+                tiles = chunk.total,
+                "Refine: no text-like tile in this chunk"
+            );
+            return;
+        }
+        let mut tiles = chunk.tiles;
+        refine::stamp_clear_seq(&mut tiles, first_seq);
+        let count = tiles.len();
+        let bytes: usize = tiles.iter().map(|(_, d)| d.len()).sum();
+        let payload: Vec<MixedTilePayload> = tiles
+            .into_iter()
+            .map(|(r, bitmap_data)| MixedTilePayload::ClearCodec {
+                destination: ExclusiveRectangle {
+                    left: r.x,
+                    top: r.y,
+                    right: r.x + r.w,
+                    bottom: r.y + r.h,
+                },
+                bitmap_data,
+            })
+            .collect();
+        // Queue the frame and send it at once. The server stays locked until
+        // it is sent: no other EGFX frame can go out between.
+        let mut server = handle.lock().unwrap();
+        let ts_ms = u32::try_from(epoch.elapsed().as_millis() % u128::from(u32::MAX)).unwrap_or(0);
+        let queued = server.channel_id().and_then(|channel_id| {
+            server
+                .send_mixed_frame(surface_id, payload, ts_ms)
+                .map(|frame_id| (channel_id, frame_id))
+        });
+        let Some((channel_id, frame_id)) = queued else {
+            drop(server);
+            debug!("Refine: the pipeline did not take the frame");
+            refine.lock().unwrap().give_up();
+            return;
+        };
+        refine
+            .lock()
+            .unwrap()
+            .on_chunk_queued(frame_id, count, Instant::now());
+        let msgs = server.drain_output();
+        let wire: usize = msgs.iter().map(|m| m.size()).sum();
+        let sent = encode_dvc_messages(channel_id, msgs, ChannelFlags::SHOW_PROTOCOL)
+            .map_err(|e| anyhow!("encode_dvc_messages failed: {e}"))
+            .and_then(|messages| {
+                let sender = self
+                    .sender
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or_else(|| anyhow!("server-event sender not set"))?;
+                sender
+                    .send(ServerEvent::Egfx(EgfxServerMessage::SendMessages {
+                        messages,
+                    }))
+                    .map_err(|_| anyhow!("ServerEvent send failed"))
+            });
+        drop(server);
+        match sent {
+            Ok(()) => debug!(
+                frame_id,
+                tiles = chunk.total,
+                lossless = chunk.picked,
+                rects = count,
+                bytes,
+                wire,
+                encode_ms = format!("{encode_ms:.1}"),
+                "Refine: sent lossless tiles"
+            ),
+            Err(e) => warn!(error = ?e, "Refine: frame not sent"),
+        }
+    }
+
     /// Congestion-responsive controller (P1 bitrate AIMD + P2a IDR backoff). Called
     /// once per capture from `submit_bgra` while holding the ctx lock; rate-limited to
     /// one step per `adaptive_interval`. Detects congestion from the client's frame-ack
@@ -4390,12 +4592,21 @@ impl GraphicsPipelineHandler for GfxHandler {
         if let Some(ctx) = self.ctx.lock().unwrap().as_mut() {
             ctx.last_ack_at = Instant::now();
             ctx.acks_suspended = queue_depth == 0xFFFF_FFFF;
+            // Lossless text refinement: an ack frees the next chunk.
+            let refine_frame = {
+                let mut r = ctx.refine.lock().unwrap();
+                r.on_ack(frame_id, ctx.acks_suspended);
+                r.is_refine_frame(frame_id)
+            };
             // Record decode progress for the UDP frame-ack-lag backpressure gate.
             // The client sends FrameAcknowledge after it DECODES a frame, so this
             // is the floor of its decode backlog. Only advance on a real ack (not
             // the suspend sentinel), and mark that we've seen at least one ack so
-            // `submit_bgra` doesn't false-drop during cold start.
-            if !ctx.acks_suspended {
+            // `submit_bgra` doesn't false-drop during cold start. An ack of a
+            // lossless refinement frame does not count: it is not H.264 decode
+            // progress (the blank detector and the resync drain read it so),
+            // and the frame has no ship time for the RTT sample.
+            if !ctx.acks_suspended && !refine_frame {
                 ctx.last_acked_frame_id
                     .store(u64::from(frame_id), Ordering::Relaxed);
                 ctx.egfx_acks_seen = true;
@@ -4475,6 +4686,11 @@ impl GraphicsPipelineHandler for GfxHandler {
     fn on_qoe_metrics(&mut self, metrics: QoeMetrics) {
         trace!(?metrics, "EGFX on_qoe_metrics");
         if let Some(ctx) = self.ctx.lock().unwrap().as_mut() {
+            // A lossless refinement frame has no H.264 to decode: its report
+            // says nothing about the blank presentation the detector looks for.
+            if ctx.refine.lock().unwrap().is_refine_frame(metrics.frame_id) {
+                return;
+            }
             let was = ctx.qoe;
             ctx.qoe.record(metrics.time_diff_dr);
             if metrics.time_diff_dr > 0 {

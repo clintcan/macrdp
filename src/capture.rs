@@ -2319,6 +2319,9 @@ pub(crate) mod macos {
         /// surface of SCK's pool, which is why the stream's queue depth is
         /// one above SCK's default (see `SCK_QUEUE_DEPTH`).
         last_frame: Option<CVPixelBuffer>,
+        /// Color limit for the lossless text refinement (see
+        /// `crate::refine::color_share`): looser when SCK scales the picture.
+        refine_color_share: usize,
         /// A frame captured while the EGFX pipeline was still being negotiated
         /// is waiting in `last_frame` to be re-sent over H.264 once it comes up
         /// (see `promote_frame_to_egfx`).
@@ -2503,6 +2506,39 @@ pub(crate) mod macos {
     }
 
     impl ScreenCaptureUpdates {
+        /// When the lossless text refinement wants to run (see
+        /// `Gfx::refine_due`). Never in NV12 mode (the refinement needs the
+        /// BGRA picture) or without a kept frame.
+        fn refine_due(&self) -> Option<Instant> {
+            if self.nv12 || self.last_frame.is_none() {
+                return None;
+            }
+            self.gfx
+                .as_ref()
+                .and_then(|g| g.refine_due(self.frame_interval))
+        }
+
+        /// Run one lossless text refinement step on the kept last frame (see
+        /// `Gfx::refine_step`).
+        fn refine_step(&self) {
+            let (Some(gfx), Some(pb)) = (self.gfx.as_ref(), self.last_frame.as_ref()) else {
+                return;
+            };
+            let Ok(guard) = pb.lock(CVPixelBufferLockFlags::READ_ONLY) else {
+                return;
+            };
+            let (Ok(w), Ok(h)) = (u16::try_from(guard.width()), u16::try_from(guard.height()))
+            else {
+                return;
+            };
+            gfx.refine_step(
+                guard.as_slice(),
+                guard.bytes_per_row(),
+                (w, h),
+                self.refine_color_share,
+            );
+        }
+
         /// The SCK stream sent no frame for one interval while a frame is held
         /// for the EGFX negotiation (`held_frame`): submit it to EGFX if EGFX
         /// is ready now, keep holding it while the hold lasts, or send it as a
@@ -2652,6 +2688,12 @@ pub(crate) mod macos {
                 stretch,
             );
             desktop_size.set_letterbox(letterbox);
+            let refine_color_share =
+                crate::refine::color_share(crate::refine::capture_pixel_scale(
+                    (width, height),
+                    (backing_w, backing_h),
+                    letterbox,
+                ));
             if force_full_frame {
                 tracing::warn!(
                     requested_w = width,
@@ -2790,6 +2832,7 @@ pub(crate) mod macos {
                 flush_frames,
                 flush_remaining: 0,
                 last_frame: None,
+                refine_color_share,
                 egfx_pending_frame: false,
                 started_at: Instant::now(),
                 nv12,
@@ -3315,6 +3358,21 @@ pub(crate) mod macos {
                                         }
                                     }
                                 }
+                            }
+                            continue;
+                        }
+                    }
+                } else if let Some(at) = self.refine_due() {
+                    // Lossless text refinement waits for a quiet screen: it
+                    // runs only when none of the above is pending (they come
+                    // first). The wait still ends at the cursor-poll interval.
+                    let now = Instant::now();
+                    let wait = at.saturating_duration_since(now).min(CURSOR_POLL_INTERVAL);
+                    match tokio::time::timeout(wait, self.stream.next()).await {
+                        Ok(sample) => sample,
+                        Err(_) => {
+                            if Instant::now() >= at {
+                                self.refine_step();
                             }
                             continue;
                         }
