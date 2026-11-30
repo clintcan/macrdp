@@ -27,11 +27,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Status
 
 Functional v0 — daily-driver usable on a trusted LAN and over the internet
-(VPN/ZeroTier). **Latest release: v0.12.0** (security: concurrent takeover candidates #307 (fork div 37,
-upstream #2535), UDP SYN reflection capped #308, authenticated connections refunded by the rate
-limit #311, host-named certificate #310; quicker first connect #303; HiDPI with multi-monitor #305;
-`--main-display-while-connected` #304; camera back in the DMG #319/#320; v0.11.2: USB redirection
-fixed, #300).
+(VPN/ZeroTier). **Latest release: v0.13.0** (LaunchAgent runs Interactive, not as a daemon:
+timers were 70-113 ms late, #331/#335/#339; fast connect #337 + follow-ups #338 (audio rebind, EGFX
+re-advertise recreates surfaces, start-up backoff); simpler controller #324 + user manual #325;
+rophy's keyboard/audio fixes #317-#329; antonmos's Blank-mode panels #323/#328; v0.12.0: security
+fixes #307/#308/#311/#310).
 **Per-release detail — what shipped, what was verified live, the war stories — lives in
 `docs/release-history.md`; read it before reasoning about when/why something changed.**
 Release cuts update that file, the README Status (replace the **Latest** line and push the

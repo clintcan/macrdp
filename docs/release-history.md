@@ -4,6 +4,40 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v0.13.0 — Snappier sessions, a faster first connect, a simpler controller
+
+macrdp now runs as an interactive app instead of a background daemon, so its timers fire on time. The first connect after a restart shows the desktop about 2 s sooner. The controller has a simpler settings window and a user manual. Plus a round of keyboard, audio, clipboard and display fixes.
+
+- **The server ran as a background daemon (#331, #335, #339).** Without a `ProcessType`, launchd started macrdp's LaunchAgent as a daemon, and macOS then ran its timers late. A 33 ms wait woke 70 ms late on an M5 and 113 ms late on an M1, against 4–8 ms now. That covered every timer: the frames that push the last keystroke through mstsc's buffer, the cursor poll, audio and bitrate. A server started from a terminal never showed it. The controller updates an older install's plist itself and keeps its environment variables; launchd uses the new one from the next login, or from the controller's Start or Restart. Found by SferaDev; the fix and the testing are ours.
+- **A faster first connect (#337, #338).** The display setup (re-sizing and arranging the virtual displays, starting capture) now runs alongside the connection's handshake instead of before it. On a two-monitor mstsc connect, the video channel is ready at about 1.4 s instead of 7 s, and the desktop appears at about 5 s instead of 7.5 s. `MACRDP_FAST_CONNECT=0` restores the old order. Testing it found and fixed three problems:
+  - audio that started during the setup could stay silent for the whole session;
+  - mstsc restarting its graphics handshake mid-session left the desktop black (an older bug that fast connect made more likely);
+  - the start-up keyframes were read as congestion on a fast link.
+- **A simpler controller (#324) and a user manual (#325).** The settings window has five sections, with Start, Stop and Restart in it. [docs/user-manual.md](user-manual.md) covers install, connecting, every setting (with screenshots) and troubleshooting.
+- **Keyboard fixes, thanks @rophy (#317, #318, #321, #326, #327).**
+  - Held keys are released when a connection ends.
+  - Ctrl+key and translated characters no longer leave a key down under a non-US layout.
+  - A Windows client's French or British layout types the Windows layout.
+  - Num Lock follows the client, and the keypad navigates when it's off.
+- **No audio sent while nothing plays, thanks @rophy (#329).** An idle session with sound enabled no longer streams about 180 KB/s of silence.
+- **Blank mode keeps the Dock and hot corners, thanks @antonmos (#323, #328).** Hidden panels now go above the virtual display, so a right-side Dock and all four hot corners work, also after a resize.
+- **Fixed: zeros in a pasted file (#330).** A client may answer a file-chunk request with fewer bytes than asked; the rest of the chunk was left as zeros. macrdp now asks again for the remainder.
+- **Dependency update: `curve25519-dalek` 5.1.0 (RUSTSEC-2026-0620).** The advisory concerns only its AVX-512 backend on x86, which macrdp never enables (it builds for Apple Silicon with default settings), so no release was exposed.
+- **Diagnostics (#333, #336).** A keyframe-backoff episode logs what caused it. `MACRDP_VT_REALTIME=0` turns off VideoToolbox's real-time mode, with a benchmark; it stays on by default, since turning it off was faster on an idle Mac but far worse on a busy one.
+
+**Verified before release**
+
+- CI green on Linux and macOS (fmt, clippy, all tests, `cargo deny`, the IronRDP pin guard).
+- Live on the Mac mini, which ran each change as it landed: about 15 two-monitor mstsc connects (Windows 11), with YouTube for sound and the timing measurements above; Windows App for macOS at 2× (Retina) and FreeRDP 3.26, with live resizes, from a MacBook Pro; the controller's plist update on a real install; a 267 MB file paste from mstsc (byte-identical).
+- **No 48-hour soak for this release.** The mini ran these builds for about a day.
+
+**Known issues**
+
+- The black-desktop fix (recreating the surfaces after mstsc restarts its graphics handshake) is unit-tested but hasn't been seen live since the fix; the trigger didn't recur during testing.
+- mstsc with **Smart sizing** on can squeeze a multi-monitor session into one monitor's width; turn Smart sizing off (see the manual).
+- Multi-monitor: the Detach and Blank modes and Windows App for macOS are untested with several monitors.
+- A cursor hidden with macOS's hidden flag (Firefox's full-screen video) still shows on the client.
+
 ## v0.12.0 — Security fixes, a quicker first connect, HiDPI with multi-monitor
 
 Four security fixes found in a review of macrdp's network-facing code, a quicker first connect after a restart, HiDPI in multi-monitor sessions, an option to put the Dock and menu bar on the remote screen, and the camera back in the DMG.
