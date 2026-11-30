@@ -27,6 +27,13 @@
         <string>__HOME__/Library/Application Support/macrdp/config.env</string>
     </array>
 
+    <!-- Without a ProcessType, launchd starts the agent as a background daemon
+         (`launchctl print` shows `spawn type = daemon`), whose threads macOS caps
+         below the QoS macrdp asks for and whose timers it coalesces. The agent is
+         what the remote user is looking at, like an app. -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
+
     <key>RunAtLoad</key>
     <true/>
 

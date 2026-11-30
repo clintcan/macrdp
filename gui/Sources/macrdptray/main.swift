@@ -61,7 +61,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             self?.refreshGlyph()
         }
-        // After the status item is up, so the welcome's "Show Menu" can open it.
+        // Bring an installed agent's plist up to date (e.g. add ProcessType).
+        // No reload: that would end a connected session. launchd reads the new
+        // plist at the next login, or at the next Start/Restart.
+        if FileManager.default.fileExists(atPath: plistURL.path),
+           let serverApp = locateServerApp() {
+            installLaunchAgent(serverApp: serverApp)
+        }
+                // After the status item is up, so the welcome's "Show Menu" can open it.
         DispatchQueue.main.async { [weak self] in
             self?.showFirstLaunchWelcomeIfNeeded()
         }
@@ -219,7 +226,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         ensureConfigExists()
         let firstInstall = !FileManager.default.fileExists(atPath: plistURL.path)
-        if firstInstall { installLaunchAgent(serverApp: serverApp) }
+        // An older plist (e.g. one without ProcessType) is brought up to date
+        // here, where the user asked for a (re)start anyway.
+        if installLaunchAgent(serverApp: serverApp) && !firstInstall {
+            reloadAgent()
+        }
         ensureLoaded()
         _ = run("/bin/launchctl", ["kickstart", "-k", service])
         refreshGlyph()
@@ -268,7 +279,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return 1
         }
         ensureConfigExists()
-        installLaunchAgent(serverApp: serverApp)
+        if installLaunchAgent(serverApp: serverApp) { reloadAgent() }
         ensureLoaded()
         _ = run("/bin/launchctl", ["kickstart", "-k", service])
         print("installed: \(plistURL.path) -> \(serverApp.path)")
@@ -296,33 +307,54 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Write + register the LaunchAgent plist pointing at the located server's
-    /// SIGNED binary, run directly with `--config` (the binary reads config.env
+    /// Write the LaunchAgent plist pointing at the located server's SIGNED
+    /// binary, run directly with `--config` (the binary reads config.env
     /// itself). Mirrors packaging/install-launchagent.sh, in-process. Launching
     /// the signed Mach-O — not an unsigned wrapper script — gives macOS
     /// Background Task Management a stable identity to approve once.
-    func installLaunchAgent(serverApp: URL) {
+    ///
+    /// Writes only when the plist on disk differs, and returns whether it did.
+    /// launchd keeps using the copy it loaded until the agent is loaded again,
+    /// so a caller that wants the change now must reload (`reloadAgent`).
+    @discardableResult
+    func installLaunchAgent(serverApp: URL) -> Bool {
         let bin = serverApp.appendingPathComponent("Contents/MacOS/macrdp").path
         let dict: [String: Any] = [
             "Label": label,
             "ProgramArguments": [bin, "--config", configURL.path],
             "RunAtLoad": true,
             "KeepAlive": true,
+            // Without a ProcessType, launchd starts the agent as a background
+            // daemon (`launchctl print` shows `spawn type = daemon`), whose
+            // threads macOS caps below the QoS macrdp asks for and whose timers
+            // it coalesces. Interactive: the agent is what the remote user is
+            // looking at, like an app.
+            "ProcessType": "Interactive",
             // No StandardOutPath: the server writes + rotates macrdp.log itself
             // (a second writer would corrupt it / strand launchd on a rotated
             // inode). StandardErrorPath keeps panics + pre-logging stderr.
             "StandardErrorPath": errLogURL.path,
             "EnvironmentVariables": ["RUST_LOG": "info"],
         ]
+        if let old = NSDictionary(contentsOf: plistURL), old.isEqual(to: dict) {
+            return false
+        }
         let fm = FileManager.default
         try? fm.createDirectory(at: plistURL.deletingLastPathComponent(),
                                 withIntermediateDirectories: true)
         try? fm.createDirectory(at: logURL.deletingLastPathComponent(),
                                 withIntermediateDirectories: true)
-        if let data = try? PropertyListSerialization.data(fromPropertyList: dict,
-                                                          format: .xml, options: 0) {
-            try? data.write(to: plistURL)
-        }
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: dict,
+                                                             format: .xml, options: 0),
+              (try? data.write(to: plistURL)) != nil else { return false }
+        return true
+    }
+
+    /// Load the agent again so launchd reads the plist on disk; a kickstart
+    /// would restart it with the copy it already has.
+    func reloadAgent() {
+        if agentState().loaded { _ = run("/bin/launchctl", ["bootout", service]) }
+        ensureLoaded()
     }
 
     // MARK: - Keychain password onboarding
