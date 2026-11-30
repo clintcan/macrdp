@@ -2270,7 +2270,6 @@ impl Gfx {
     }
 
     /// Turn the lossless text refinement on or off (see `crate::refine`).
-    #[allow(dead_code)] // not wired to an option yet
     pub fn with_lossless_text(mut self, on: bool) -> Self {
         self.lossless_text = on;
         self

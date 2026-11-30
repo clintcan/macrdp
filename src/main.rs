@@ -623,6 +623,15 @@ struct Args {
     #[arg(long)]
     capture_nv12: bool,
 
+    /// Do not send text losslessly (only with --enable-h264). By default each
+    /// H.264 frame updates only the 32-px tiles that changed, and 200 ms after
+    /// the last frame the changed tiles with few colors (text, UI) are sent
+    /// again with ClearCodec, which is lossless: H.264 (4:2:0) blurs colored
+    /// text. Not done with --capture-nv12, with several monitors, or while
+    /// EGFX is on the lossy UDP tunnel. Config: LOSSLESS_TEXT=0.
+    #[arg(long = "no-lossless-text", action = clap::ArgAction::SetTrue)]
+    no_lossless_text: bool,
+
     /// Disable lazy Windows→Mac file paste. Lazy paste is ON by default:
     /// temp files are pre-sized but empty when the Windows copy lands,
     /// and bytes stream only when the user actually pastes in Finder
@@ -2864,6 +2873,9 @@ fn args_from_config(path: &Path) -> Result<Args> {
     if on("CAPTURE_NV12", false) {
         argv.push("--capture-nv12".into());
     }
+    if !on("LOSSLESS_TEXT", true) {
+        argv.push("--no-lossless-text".into());
+    }
     if on("MAP_CTRL_TO_CMD", false) {
         argv.push("--map-ctrl-to-cmd".into());
     }
@@ -4032,6 +4044,24 @@ async fn async_main() -> Result<()> {
         }
     }
 
+    // Lossless text refinement (src/refine.rs): H.264 only, and not with NV12
+    // capture (the picture is 4:2:0 already).
+    let lossless_text = args.enable_h264 && !args.no_lossless_text && !args.capture_nv12;
+    let lossless_why = if lossless_text {
+        "text and UI tiles are sent again with ClearCodec when the screen is quiet \
+         (single-monitor sessions; --no-lossless-text turns it off)"
+    } else if !args.enable_h264 {
+        "needs --enable-h264"
+    } else if args.no_lossless_text {
+        "--no-lossless-text"
+    } else {
+        "--capture-nv12 delivers 4:2:0 pictures"
+    };
+    info!(
+        on = lossless_text,
+        "lossless text refinement: {lossless_why}"
+    );
+
     crate::input::set_unminimize_on_switch(args.unminimize_on_switch);
     crate::input::set_alt_tab_switch(args.alt_tab_switch);
     crate::input::set_alt_backtick_switch(args.alt_backtick_switch);
@@ -4128,6 +4158,7 @@ async fn async_main() -> Result<()> {
             link_rtt_ms.clone(),
         )
         .with_session_layout(session_layout.clone())
+        .with_lossless_text(lossless_text)
     });
 
     // On-change keyframes are off by default; --keyframe-on-change opts in.
@@ -4870,6 +4901,23 @@ mod config_tests {
         let p = write_temp("mm0", "VIRTUAL_DISPLAY=1\n");
         assert!(!args_from_config(&p).unwrap().multi_monitor);
         fs::remove_file(&p).ok();
+    }
+
+    #[test]
+    fn lossless_text_is_on_unless_the_config_turns_it_off() {
+        for (name, body, off) in [
+            ("lt-unset", "ENABLE_H264=1\n", false),
+            ("lt-1", "LOSSLESS_TEXT=1\n", false),
+            ("lt-0", "LOSSLESS_TEXT=0\n", true),
+        ] {
+            let p = write_temp(name, body);
+            assert_eq!(
+                args_from_config(&p).unwrap().no_lossless_text,
+                off,
+                "{body}"
+            );
+            fs::remove_file(&p).ok();
+        }
     }
 
     #[test]
