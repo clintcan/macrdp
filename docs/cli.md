@@ -321,6 +321,12 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   conversion or copy (14.3 → 3.3 ms CPU/frame at 3456x2168).
                           #   Frames sent as legacy bitmaps are converted back to BGRA.
                           #   Config key: CAPTURE_NV12.
+--no-lossless-text        # Do not send text losslessly (default ON, --enable-h264
+                          #   only): each H.264 frame updates only the changed 32-px
+                          #   tiles, and 200 ms after the screen stops changing, the
+                          #   changed tiles with few colors (text, UI) go again as
+                          #   ClearCodec (lossless). Single-monitor sessions; not with
+                          #   --capture-nv12. Config key: LOSSLESS_TEXT=0.
 --enable-aac              # Compress RDPSND audio as AAC-LC (WAVE_FORMAT_AAC_MS)
                           #   instead of raw PCM; ~11x less bandwidth. PCM fallback is
                           #   automatic for clients without AAC decode. Adds ~40-50 ms

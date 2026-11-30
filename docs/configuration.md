@@ -139,6 +139,15 @@ packaging side, see [../packaging/README.md](../packaging/README.md).
                           mstsc's presentation buffer (default 4; only with
                           --enable-h264). Stops the last keystroke before a pause
                           lagging until the next keyframe. 0 disables. See [video.md](video.md).
+--no-lossless-text        Do not send text losslessly (default ON; only with
+                          --enable-h264). Each H.264 frame updates only the
+                          32-pixel tiles that changed, and 200 ms after the screen
+                          stops changing the changed tiles with few colors (text,
+                          UI) are sent again with ClearCodec, which is lossless:
+                          H.264 4:2:0 blurs colored text. Costs a burst of data and
+                          some CPU after each change. Single-monitor sessions only;
+                          off with --capture-nv12. Config: LOSSLESS_TEXT=0.
+                          See [video.md](video.md).
 --enable-aac              Compress system audio as AAC-LC over RDPSND
                           (WAVE_FORMAT_AAC_MS) instead of raw PCM — ~11x less
                           audio bandwidth. Clients that don't decode AAC fall
