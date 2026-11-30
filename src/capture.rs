@@ -2921,7 +2921,9 @@ pub(crate) mod macos {
     }
 
     /// Hand one captured frame to the H.264 pipeline: the buffer itself in NV12
-    /// mode, its locked BGRA bytes otherwise. Same return contract as
+    /// mode, its locked BGRA bytes otherwise. A flush re-submits the last
+    /// frame, so no tile changed (lossless text refinement, see
+    /// `crate::refine`). Same return contract as
     /// [`crate::h264::Gfx::submit_bgra`].
     fn submit_to_gfx(
         gfx: &crate::h264::Gfx,
@@ -2936,11 +2938,70 @@ pub(crate) mod macos {
         let guard = pixel_buffer
             .lock(CVPixelBufferLockFlags::READ_ONLY)
             .map_err(|e| anyhow!("CVPixelBuffer::lock OSStatus {e}"))?;
+        if flush {
+            if let (Ok(w), Ok(h)) = (u16::try_from(guard.width()), u16::try_from(guard.height())) {
+                let same = crate::refine::TileGrid::new(u32::from(w), u32::from(h));
+                return gfx.submit_bgra_tiles(
+                    guard.as_slice(),
+                    guard.bytes_per_row(),
+                    (w, h),
+                    Some(&same),
+                    request_keyframe,
+                    flush,
+                );
+            }
+        }
         gfx.submit_bgra(
             guard.as_slice(),
             guard.bytes_per_row(),
             request_keyframe,
             flush,
+        )
+    }
+
+    /// Hand a captured BGRA frame to the H.264 pipeline with the tiles in
+    /// which it differs from `prev`, the frame given before (lossless text
+    /// refinement; see `crate::refine::diff_frames`). Both buffers are read in
+    /// place. Tiles set in `skip` are not compared. A `prev` of another size
+    /// or stride counts as all changed. Same return contract as
+    /// [`crate::h264::Gfx::submit_bgra`].
+    fn submit_changed_tiles(
+        gfx: &crate::h264::Gfx,
+        pixel_buffer: &CVPixelBuffer,
+        prev: Option<&CVPixelBuffer>,
+        skip: &crate::refine::TileGrid,
+        request_keyframe: bool,
+    ) -> Result<bool> {
+        let guard = pixel_buffer
+            .lock(CVPixelBufferLockFlags::READ_ONLY)
+            .map_err(|e| anyhow!("CVPixelBuffer::lock OSStatus {e}"))?;
+        let w = u16::try_from(guard.width()).context("pixel buffer width > u16")?;
+        let h = u16::try_from(guard.height()).context("pixel buffer height > u16")?;
+        let stride = guard.bytes_per_row();
+        let changed = {
+            let prev = prev
+                .and_then(|pb| pb.lock(CVPixelBufferLockFlags::READ_ONLY).ok())
+                .filter(|p| {
+                    p.width() == guard.width()
+                        && p.height() == guard.height()
+                        && p.bytes_per_row() == stride
+                });
+            crate::refine::diff_frames(
+                prev.as_ref().map(|p| p.as_slice()),
+                guard.as_slice(),
+                stride,
+                u32::from(w),
+                u32::from(h),
+                Some(skip),
+            )
+        };
+        gfx.submit_bgra_tiles(
+            guard.as_slice(),
+            stride,
+            (w, h),
+            Some(&changed),
+            request_keyframe,
+            false,
         )
     }
 
@@ -3392,13 +3453,37 @@ pub(crate) mod macos {
                     } else {
                         false
                     };
-                    match submit_to_gfx(
-                        gfx,
-                        &pixel_buffer,
-                        self.nv12,
-                        big_change || resume_keyframe,
-                        false,
-                    ) {
+                    // Lossless text refinement: compare against the kept last
+                    // frame when the changed tiles are wanted. `last_frame` is
+                    // then this frame, whatever the pipeline answers: the
+                    // refinement keeps the changes of a dropped frame, so the
+                    // next frame compares against this one.
+                    let skip = if self.nv12 {
+                        None
+                    } else {
+                        gfx.changed_tiles_wanted()
+                    };
+                    let submitted = match skip {
+                        Some(skip) => {
+                            let r = submit_changed_tiles(
+                                gfx,
+                                &pixel_buffer,
+                                self.last_frame.as_ref(),
+                                &skip,
+                                big_change || resume_keyframe,
+                            );
+                            self.last_frame = Some(pixel_buffer.clone());
+                            r
+                        }
+                        None => submit_to_gfx(
+                            gfx,
+                            &pixel_buffer,
+                            self.nv12,
+                            big_change || resume_keyframe,
+                            false,
+                        ),
+                    };
+                    match submitted {
                         Ok(true) => {
                             self.held_frame = false;
                             self.seeded = true;
