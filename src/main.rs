@@ -45,6 +45,7 @@ mod multi_monitor;
 mod multitransport;
 mod rdpdr;
 mod reaper;
+mod refine;
 #[cfg(target_os = "macos")]
 mod runloop_thread;
 mod shield;
