@@ -3158,8 +3158,22 @@ impl Gfx {
             IdrBackoff::Stretch => {
                 ctx.idr_backed_off = true;
                 actions.keyframe_frames = Some(self.stretched_keyframe_frames);
-                // info (not debug): fires at most once per congestion episode.
-                info!("EGFX IDR backoff: suppressing periodic keyframe under congestion");
+                // info (not debug): fires at most once per congestion episode,
+                // with what tripped it, so an episode explains itself in a
+                // default log (the per-interval values are trace-only).
+                info!(
+                    transport = if on_udp { "udp" } else { "tcp" },
+                    queue_ms = sample_ms.round(),
+                    ewma_queue_ms = ctx.adaptive_delay_ewma.round(),
+                    ?trend,
+                    ack_lag,
+                    acks_usable,
+                    distress,
+                    retransmit_delta,
+                    retransmit_lossy,
+                    target_bps = new_target,
+                    "EGFX IDR backoff: suppressing periodic keyframe under congestion"
+                );
             }
             IdrBackoff::Restore => {
                 ctx.idr_backed_off = false;
