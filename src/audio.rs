@@ -317,6 +317,7 @@ fn boost_audio_qos() {
         let _ = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     }
 }
+#[cfg(target_os = "macos")]
 /// The content filter the audio stream captures through, bound to the display
 /// the video captures (see the comment inside). Rebuilt on a rebind
 /// ([`crate::REBIND_AUDIO`]): a filter made before a re-mode can leave the
