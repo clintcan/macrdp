@@ -16,9 +16,6 @@
 //! per-connection state [`Refine`]. `crate::h264` wires it into the EGFX
 //! pipeline.
 
-// Not wired into the pipeline yet.
-#![allow(dead_code)]
-
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
