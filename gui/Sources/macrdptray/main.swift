@@ -227,8 +227,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ensureConfigExists()
         let firstInstall = !FileManager.default.fileExists(atPath: plistURL.path)
         // An older plist (e.g. one without ProcessType) is brought up to date
-        // here, where the user asked for a (re)start anyway.
-        if installLaunchAgent(serverApp: serverApp) && !firstInstall {
+        // here, where the user asked for a (re)start anyway. The launch-time
+        // rewrite (applicationDidFinishLaunching) leaves launchd on its loaded
+        // copy, so reload too when the loaded agent still runs as a daemon.
+        let changed = installLaunchAgent(serverApp: serverApp)
+        if !firstInstall && (changed || loadedAsDaemon()) {
             reloadAgent()
         }
         ensureLoaded()
@@ -279,7 +282,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return 1
         }
         ensureConfigExists()
-        if installLaunchAgent(serverApp: serverApp) { reloadAgent() }
+        if installLaunchAgent(serverApp: serverApp) || loadedAsDaemon() { reloadAgent() }
         ensureLoaded()
         _ = run("/bin/launchctl", ["kickstart", "-k", service])
         print("installed: \(plistURL.path) -> \(serverApp.path)")
@@ -348,6 +351,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                              format: .xml, options: 0),
               (try? data.write(to: plistURL)) != nil else { return false }
         return true
+    }
+
+    /// Whether launchd has the agent loaded from a plist without
+    /// `ProcessType` = `Interactive` (`spawn type = daemon`).
+    func loadedAsDaemon() -> Bool {
+        let out = run("/bin/launchctl", ["print", service])
+        return out.code == 0 && out.stdout.contains("spawn type = daemon")
     }
 
     /// Load the agent again so launchd reads the plist on disk; a kickstart
