@@ -495,6 +495,12 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   pipe; the controller climbs back within seconds if the
                           #   link has headroom (long-but-fat links still reach full
                           #   quality). Fast/unknown links start at the ceiling.
+                          #   The same threshold marks a fast link for the start-up
+                          #   rule (2026-11-30): until the controller has enough
+                          #   samples for a trend, a fast link backs off only above
+                          #   the 400 ms ceiling, so the start-up keyframe burst
+                          #   isn't read as congestion; slower or unmeasured links
+                          #   keep the level rule (back off above 100 ms).
                           #   Tunables: MACRDP_UDP_ADAPTIVE_{FLOOR_BPS,INCREASE_BPS,
                           #   DECREASE,INTERVAL_MS,RETX_TOLERANCE},
                           #   MACRDP_ADAPTIVE_QUEUE_HIGH_MS (congestion threshold,

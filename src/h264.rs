@@ -1408,6 +1408,26 @@ fn delay_trend(samples: &VecDeque<f64>, rise_ms: f64) -> DelayTrend {
     }
 }
 
+/// The trend the controller acts on, from [`delay_trend`]'s. Before there are
+/// enough samples for a trend (`Unknown`), [`delay_pressure`] falls back to the
+/// level rule, so a thin VPN that is congested from its first second is backed
+/// off at once. On a fast link (kernel RTT known and below `fast_below_ms`, the
+/// adaptive seed's threshold) that level is the start-up burst instead: live on
+/// the mini 2026-11-30 (mstsc, two monitors, 1 ms LAN), ~3 s after the first
+/// frame, with the warm-up over and fewer than 6 samples, the start-up
+/// keyframes held mstsc's queue at 235-250 ms (EWMA 125-133 ms), and the level
+/// rule backed off the keyframes and bitrate of a healthy session. So a fast
+/// link's `Unknown` counts as `Flat`: only the hard ceiling backs it off until a
+/// trend exists. Pure, unit-tested.
+fn startup_trend(trend: DelayTrend, link_rtt_ms: u32, fast_below_ms: u32) -> DelayTrend {
+    let fast_link = fast_below_ms > 0 && link_rtt_ms > 0 && link_rtt_ms < fast_below_ms;
+    if trend == DelayTrend::Unknown && fast_link {
+        DelayTrend::Flat
+    } else {
+        trend
+    }
+}
+
 /// Whether the smoothed delay is pressure to back off this interval: above
 /// the hard `ceiling` (a delay only a real backlog reaches) whatever the trend,
 /// or above `high` while growing (or before a trend exists). A flat or falling
@@ -3078,7 +3098,11 @@ impl Gfx {
             }
             ctx.adaptive_delay_samples.push_back(sample_ms);
         }
-        let trend = delay_trend(&ctx.adaptive_delay_samples, self.adaptive_queue_rise_ms);
+        let trend = startup_trend(
+            delay_trend(&ctx.adaptive_delay_samples, self.adaptive_queue_rise_ms),
+            ctx.link_rtt_ms,
+            self.adaptive_seed_rtt_ms,
+        );
         // Per-interval visibility even when the target doesn't change (the
         // adjusted-line below only logs on a change; Hold periods were opaque).
         trace!(
@@ -7222,6 +7246,42 @@ mod tests {
     /// (the capture was slow to start after a re-mode), so the detector's arm
     /// delay and wall-clock window had run out and it fired 0.2 s after the
     /// client began presenting. Its clocks start at the first frame.
+    /// Before a trend exists, a fast link's start-up burst isn't pressure
+    /// below the ceiling (the 2026-11-30 mini case: EWMA 125-133 ms on a 1 ms
+    /// LAN); a slow or unmeasured link keeps the level rule, and the ceiling
+    /// still backs off any link at once.
+    #[test]
+    fn a_fast_links_startup_burst_is_not_pressure_before_a_trend() {
+        let (high, ceiling) = (100.0, 400.0);
+        let pressure = |ewma: f64, rtt: u32| {
+            delay_pressure(
+                ewma,
+                high,
+                ceiling,
+                startup_trend(DelayTrend::Unknown, rtt, 50),
+            )
+        };
+        assert!(!pressure(130.0, 1), "LAN start-up burst: no back-off");
+        assert!(pressure(130.0, 120), "a slow link keeps the level rule");
+        assert!(
+            pressure(130.0, 0),
+            "an unmeasured link keeps the level rule"
+        );
+        assert!(
+            pressure(450.0, 1),
+            "above the ceiling: back off on any link"
+        );
+        // Once a trend exists it is used unchanged.
+        for trend in [DelayTrend::Rising, DelayTrend::Falling, DelayTrend::Flat] {
+            assert_eq!(startup_trend(trend, 1, 50), trend);
+        }
+        // A threshold of 0 (the seed disabled) keeps the level rule.
+        assert_eq!(
+            startup_trend(DelayTrend::Unknown, 1, 0),
+            DelayTrend::Unknown
+        );
+    }
+
     /// The no-ack grace counts from the first shipped frame: a connection
     /// whose EGFX channel was ready long before its first frame (fast
     /// connect) isn't in distress just after that frame.
