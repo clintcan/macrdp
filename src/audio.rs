@@ -317,28 +317,19 @@ fn boost_audio_qos() {
         let _ = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     }
 }
-
-#[cfg(target_os = "macos")]
-#[allow(clippy::too_many_arguments)]
-async fn capture_loop(
-    sender: Sender,
-    audio_sender: AudioSender,
-    generation: Arc<AtomicU64>,
-    my_gen: u64,
-    display_suppressed: Option<crate::capture::SuppressedFlag>,
-    mute_on_minimize: bool,
-    use_aac: bool,
-    aac_bitrate: u32,
+/// The content filter the audio stream captures through, bound to the display
+/// the video captures (see the comment inside). Rebuilt on a rebind
+/// ([`crate::REBIND_AUDIO`]): a filter made before a re-mode can leave the
+/// stream delivering only zeros.
+async fn audio_filter(
     target_display_id: Option<u32>,
-) -> anyhow::Result<()> {
-    use anyhow::{anyhow, Context};
-    use rubato::Resampler;
-    use screencapturekit::async_api::{AsyncSCShareableContent, AsyncSCStream};
-    use screencapturekit::prelude::{SCContentFilter, SCStreamConfiguration, SCStreamOutputType};
-
+) -> anyhow::Result<screencapturekit::prelude::SCContentFilter> {
+    use anyhow::Context;
+    use screencapturekit::async_api::AsyncSCShareableContent;
+    use screencapturekit::prelude::SCContentFilter;
     let content = AsyncSCShareableContent::get()
         .await
-        .map_err(|e| anyhow!("SCShareableContent for audio: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("SCShareableContent for audio: {e:?}"))?;
     let displays = content.displays();
     // Bind to the SAME display the video path captures. With --detach-primary /
     // --capture-primary the physical primary is disabled/captured once a client
@@ -368,10 +359,32 @@ async fn capture_loop(
         "audio: SCStream content filter bound to display"
     );
 
-    let filter = SCContentFilter::create()
+    Ok(SCContentFilter::create()
         .with_display(display)
         .with_excluding_windows(&[])
-        .build();
+        .build())
+}
+
+#[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
+async fn capture_loop(
+    sender: Sender,
+    audio_sender: AudioSender,
+    generation: Arc<AtomicU64>,
+    my_gen: u64,
+    display_suppressed: Option<crate::capture::SuppressedFlag>,
+    mute_on_minimize: bool,
+    use_aac: bool,
+    aac_bitrate: u32,
+    target_display_id: Option<u32>,
+) -> anyhow::Result<()> {
+    use anyhow::{anyhow, Context};
+    use rubato::Resampler;
+    use screencapturekit::async_api::AsyncSCStream;
+    use screencapturekit::prelude::{SCStreamConfiguration, SCStreamOutputType};
+
+    crate::AUDIO_STREAM_BUILDS.fetch_add(1, Ordering::Relaxed);
+    let mut filter = audio_filter(target_display_id).await?;
 
     let config = SCStreamConfiguration::new()
         .with_captures_audio(true)
@@ -532,6 +545,24 @@ async fn capture_loop(
             // re-baselines the server-side wave timing — the same effect a
             // minimize→unminimize achieves. This is a deliberate resync, not a
             // failure, so reset the backoff and rebuild immediately.
+            // Started while the display setup re-moded or arranged the
+            // displays (crate::REBIND_AUDIO, set by capture.rs): a stream bound
+            // before that can go on delivering only zeros (live 2026-11-30),
+            // so bind again to the settled display.
+            if crate::REBIND_AUDIO.swap(false, Ordering::Relaxed) {
+                let _ = stream.stop_capture();
+                consecutive_failures = 0;
+                match audio_filter(target_display_id).await {
+                    Ok(f) => filter = f,
+                    Err(e) => warn!("audio: rebinding the content filter failed: {e:#}"),
+                }
+                crate::AUDIO_STREAM_BUILDS.fetch_add(1, Ordering::Relaxed);
+                info!(
+                    my_gen,
+                    "audio started during the display setup: rebinding it to the settled display"
+                );
+                continue 'reconnect;
+            }
             if crate::RESYNC_AUDIO.swap(false, Ordering::Relaxed) {
                 let _ = stream.stop_capture();
                 consecutive_failures = 0;

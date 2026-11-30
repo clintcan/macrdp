@@ -699,6 +699,15 @@ pub struct DeferredSetup {
     screen_size_pts: Arc<std::sync::Mutex<Option<(f64, f64)>>>,
 }
 
+/// Whether the audio stream was bound while a deferred display setup ran
+/// (the count of bindings moved), so it must bind again to the settled
+/// display: with fast connect the audio channel starts alongside the setup.
+/// A stream bound before the setup began (a reactivation) is left alone, as
+/// before. Pure, unit-tested.
+fn audio_bound_during(builds_before: u64, builds_after: u64) -> bool {
+    builds_after != builds_before
+}
+
 /// Whether fast connect is on (`MACRDP_FAST_CONNECT`, default on).
 pub fn fast_connect_enabled() -> bool {
     !matches!(
@@ -1170,7 +1179,14 @@ impl RdpServerDisplay for CaptureDisplay {
         let disconnect = Arc::clone(&deferred.disconnect);
         let task = tokio::spawn(async move {
             let _turn = Arc::clone(&deferred.turn).lock_owned().await;
+            let audio_before = crate::AUDIO_STREAM_BUILDS.load(Ordering::Relaxed);
             let result = this.setup_updates().await;
+            if audio_bound_during(
+                audio_before,
+                crate::AUDIO_STREAM_BUILDS.load(Ordering::Relaxed),
+            ) {
+                crate::REBIND_AUDIO.store(true, Ordering::Relaxed);
+            }
             *deferred
                 .screen_size_pts
                 .lock()
@@ -3873,6 +3889,14 @@ mod tests {
             .expect("the setup's update arrives")
             .expect("no error");
         assert!(matches!(update, Some(DisplayUpdate::DefaultPointer)));
+    }
+
+    /// Audio bound while the setup ran is bound again; audio that was
+    /// already running before it (a reactivation) is left alone.
+    #[test]
+    fn audio_bound_during_the_setup_is_rebound() {
+        assert!(audio_bound_during(3, 4), "bound during the setup");
+        assert!(!audio_bound_during(4, 4), "bound before it: left alone");
     }
 
     /// A setup that fails for any reason but Screen Recording ends the
