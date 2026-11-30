@@ -4159,6 +4159,22 @@ impl GraphicsPipelineHandler for GfxHandler {
                 // re-advertise must not push detection back by an arm delay.
                 if !ctx.is_ready {
                     ctx.start_clocks(Instant::now());
+                } else {
+                    // A mid-session re-advertise: the client cleared its
+                    // surfaces before sending it, and upstream cleared its
+                    // surface table without a DeleteSurface. Nothing showed
+                    // until the surfaces were recreated: live on the mini
+                    // 2026-11-30, mstsc re-advertised 55 ms after a
+                    // DYNVC_SOFT_SYNC_REQUEST that came as the first frames
+                    // shipped, and the session had sound but a black desktop.
+                    // Forgetting the surface makes the next frame run
+                    // `setup_locked`'s full path: RESET_GRAPHICS with the
+                    // monitor layout, CreateSurface + MapSurfaceToOutput for
+                    // each monitor, then the keyframe requested below.
+                    ctx.surface_id = None;
+                    info!(
+                        "EGFX: the client re-advertised its capabilities — recreating the surfaces"
+                    );
                 }
                 ctx.is_ready = true;
                 ctx.egfx_ever_ready = true;
@@ -7374,6 +7390,48 @@ mod tests {
 
         let guard = gfx.ctx.lock().unwrap();
         assert_eq!(clocks(guard.as_ref().unwrap()), [started; 11]);
+    }
+
+    /// After a mid-session re-advertise the client has no surfaces: the
+    /// context forgets its own so the next frame recreates them, with a
+    /// keyframe. The first ready leaves a (not yet created) surface alone.
+    #[test]
+    fn a_mid_session_readvertise_recreates_the_surfaces() {
+        let gfx = gfx_with_context();
+        {
+            let mut guard = gfx.ctx.lock().unwrap();
+            let ctx = guard.as_mut().unwrap();
+            ctx.client_supports_avc = true;
+            ctx.is_ready = true;
+            ctx.surface_id = Some(1);
+            ctx.need_keyframe = false;
+        }
+        GfxHandler {
+            ctx: gfx.ctx.clone(),
+        }
+        .on_ready(&avc_ready());
+        {
+            let guard = gfx.ctx.lock().unwrap();
+            let ctx = guard.as_ref().unwrap();
+            assert_eq!(ctx.surface_id, None, "the surfaces are recreated");
+            assert!(ctx.need_keyframe, "and the next frame is a keyframe");
+        }
+        // The first ready of a connection doesn't clear anything.
+        let gfx = gfx_with_context();
+        {
+            let mut guard = gfx.ctx.lock().unwrap();
+            let ctx = guard.as_mut().unwrap();
+            ctx.client_supports_avc = true;
+            ctx.surface_id = Some(1);
+        }
+        GfxHandler {
+            ctx: gfx.ctx.clone(),
+        }
+        .on_ready(&avc_ready());
+        assert_eq!(
+            gfx.ctx.lock().unwrap().as_ref().unwrap().surface_id,
+            Some(1)
+        );
     }
 
     /// A declined (no-AVC) client never goes ready, so its clocks are left alone.
