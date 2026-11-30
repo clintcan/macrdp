@@ -215,7 +215,8 @@ ceiling in Media, or turn off the client's Retina option.
 
 **Several monitors.** Turn on *Use all of the client's monitors*, and in the client choose
 "Use all my monitors" (mstsc) or multiple displays (Windows App). Still experimental: a
-resolution change takes a few seconds to appear.
+resolution change takes a few seconds to appear. In mstsc, turn **Smart sizing** off (the window's
+system menu): with it on, the session can come up squeezed into one monitor's width.
 
 ## Bringing your devices along
 
@@ -281,6 +282,10 @@ client.
 Retina option. Heavy work on the Mac itself (a big compile, for instance) also slows the session.
 
 **The sound stopped, or lags behind the picture.** Press **Ctrl+Alt+Shift+R**.
+
+**With several monitors, the whole desktop is squeezed into the middle.** mstsc's **Smart
+sizing** is on and scaled the session into a one-monitor window. Turn Smart sizing off (the
+window's system menu, then save the connection), or for now restore the window and maximize it.
 
 **Some windows are missing.** Press **Ctrl+Alt+G** to bring them onto the remote display.
 

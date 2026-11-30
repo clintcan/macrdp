@@ -15,20 +15,16 @@ then delete; promote a parked item to *In flight* when work actually starts.
   (3024x1898 typing p50 23.8 -> 11.8 ms) but is 4x worse with every core busy (p99 22 -> 86 ms,
   7x the skipped frames), so the default stays on. Re-run the quiet case with the load settled,
   and in the installed agent now that it's Interactive, before deciding about a PR.
-- [ ] **Adaptive bitrate: "IDR backoff… under congestion" on a 1 ms LAN** (7 in a short mstsc
-  session on the mini, 2026-11-30). Look at what trips it there.
 - [ ] **SferaDev's fast-connect idea (`4597af89` in his fork, private survey):** our own version of
   overlapping the capture start with the EGFX handshake; ties in with the slow two-monitor connect
   below.
 
-- [ ] **Watch: a wrong first two-monitor picture (seen once 2026-11-30 on the mini, not reproduced).**
-  mstsc with two monitors: the desktop showed small, centred across both screens (blank left of the
-  primary, blank right of the secondary); a reconnect was fine and repeats couldn't reproduce it.
-  That connect started from the remembered 3024x1898 HiDPI size (#303, left by a 2x Mac session) and
-  re-moded the primary to 1920x1080 1x mid-connect; arranging took 3 s and the encoder started 5 s
-  after EGFX was ready (log 20:34:16-20:34:30Z on the mini). Guess: a pre-re-mode frame of the whole
-  desktop stayed on screen. If it recurs: note whether it fixes itself, photo both screens, and run
-  with `RUST_LOG=info,macrdp::capture=debug,macrdp::capture_multi=debug,macrdp::h264=debug`.
+- [ ] **Two-monitor squeeze = mstsc Smart sizing (2026-11-30, reproduced with trace logging).** The
+  user turned Smart sizing off; if a two-monitor connect still comes up squeezed, it's something else
+  (see the known-quirks note). Documented in the manual's Common setups and Troubleshooting.
+- [ ] **Adaptive bitrate on the LAN:** no episodes in a 14-minute trace session (queue p50 12 ms, peak
+  167); the 7 earlier ones came in the 00:38 session. Next: log the reason (queue, EWMA, trend,
+  retransmits, transport) on the "suppressing periodic keyframe" line, at info.
 
 - [ ] **Blank modes (#323, #328 merged): try a `--shield-primary` session** — a right-side Dock appears
   at the remote screen's right edge, all four hot corners work, and both stay so after the client
