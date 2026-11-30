@@ -402,6 +402,10 @@ struct ConnectionContext {
     /// When the first frame went to the client: the blank detector's clocks
     /// start here, not at EGFX ready (see [`ConnectionContext::blank_clock`]).
     first_frame_at: Option<Instant>,
+    /// When this connection's first frame shipped (see
+    /// [`ConnectionContext::note_ship`]): the adaptive controller's ack clocks
+    /// and its no-ack grace start here.
+    first_ship_at: Option<Instant>,
     /// Kernel-measured TCP RTT (ms) for this connection, sampled at accept by
     /// the vendored server (divergence 15) and frozen here at connection setup.
     /// 0 = unknown. Drives the blank-detector RTT gate ([`blank_rtt_gate`]) and
@@ -496,8 +500,43 @@ impl ConnectionContext {
         self.last_floor_fps_pass = now;
         self.last_nonzero_qoe_at = now;
         self.last_blank_recovery_at = now;
+        self.first_ship_at = None;
+    }
+
+    /// Records a shipped frame. The first one restarts the ack clocks: nothing
+    /// can be acknowledged before it, and with fast connect the EGFX channel is
+    /// ready seconds before capture delivers a frame (ready at 1.2 s, first
+    /// frame at 5.7 s on a two-monitor mstsc connect, 2026-11-30), so the time
+    /// since the last ack counted the setup as silence and the no-ack fallback
+    /// read a 4.8 s queue: a false congestion episode right after connecting.
+    fn note_ship(&mut self, now: Instant) {
+        self.last_ship_at = now;
+        if self.first_ship_at.is_none() {
+            self.first_ship_at = Some(now);
+            self.last_ack_at = now;
+            self.last_ack_advance_at = now;
+        }
     }
 }
+
+/// Whether the adaptive controller's no-ack fallback counts as distress:
+/// frames outstanding, still shipping, past the warmup, and more than
+/// [`NO_ACK_GRACE`] since the first frame shipped (not since EGFX ready; see
+/// [`ConnectionContext::note_ship`]). Pure, unit-tested.
+fn no_ack_distress(
+    outstanding: bool,
+    actively_shipping: bool,
+    in_warmup: bool,
+    since_first_ship: Option<Duration>,
+) -> bool {
+    outstanding
+        && actively_shipping
+        && !in_warmup
+        && since_first_ship.is_some_and(|d| d > NO_ACK_GRACE)
+}
+
+/// See [`no_ack_distress`].
+const NO_ACK_GRACE: Duration = Duration::from_secs(3);
 
 /// Tunables for ack-driven IDR recovery (EGFX-on-lossy). See
 /// [`should_force_recovery_idr`] and `docs/rdp-udp-multitransport-feasibility.md`
@@ -3021,10 +3060,12 @@ impl Gfx {
         // `actively_shipping` goes false. (A client that simply never sends
         // FrameAcknowledge converges to the floor bitrate under this rule —
         // with no feedback at all, conservatism beats flooding.)
-        let distress = outstanding
-            && actively_shipping
-            && !in_warmup
-            && now.saturating_duration_since(ctx.epoch) > Duration::from_secs(3);
+        let distress = no_ack_distress(
+            outstanding,
+            actively_shipping,
+            in_warmup,
+            ctx.first_ship_at.map(|t| now.saturating_duration_since(t)),
+        );
         let signal_usable = acks_usable || distress;
         // Only fold real samples into the EWMA — during warmup (and idle
         // no-ack periods) the delay is startup backlog / silence, not
@@ -3696,7 +3737,7 @@ impl Gfx {
                 };
                 let epoch = ctx.epoch;
                 // Liveness for ack-driven IDR recovery: we're actively shipping.
-                ctx.last_ship_at = Instant::now();
+                ctx.note_ship(Instant::now());
                 // Clone the shipped-frame-id gauge + ship-time ring so we can
                 // bump them in Phase 2 (under server_handle) WITHOUT re-taking
                 // the ctx lock — preserving the never-hold-ctx-under-
@@ -3937,6 +3978,7 @@ impl Gfx {
             blank_recovery_attempts: 0,
             last_blank_recovery_at: Instant::now(),
             first_frame_at: None,
+            first_ship_at: None,
             link_rtt_ms,
             blank_gate_logged: false,
             min_render_reports: self.blank_params.min_render_reports,
@@ -7180,6 +7222,47 @@ mod tests {
     /// (the capture was slow to start after a re-mode), so the detector's arm
     /// delay and wall-clock window had run out and it fired 0.2 s after the
     /// client began presenting. Its clocks start at the first frame.
+    /// The no-ack grace counts from the first shipped frame: a connection
+    /// whose EGFX channel was ready long before its first frame (fast
+    /// connect) isn't in distress just after that frame.
+    #[test]
+    fn no_ack_distress_counts_from_the_first_frame() {
+        let secs = Duration::from_secs;
+        // No frame yet: never distress, however long since EGFX ready.
+        assert!(!no_ack_distress(true, true, false, None));
+        // 1 s after the first frame: within the grace.
+        assert!(!no_ack_distress(true, true, false, Some(secs(1))));
+        // Past the grace, outstanding and shipping: distress.
+        assert!(no_ack_distress(true, true, false, Some(secs(4))));
+        // Nothing outstanding, not shipping, or in warmup: not distress.
+        assert!(!no_ack_distress(false, true, false, Some(secs(4))));
+        assert!(!no_ack_distress(true, false, false, Some(secs(4))));
+        assert!(!no_ack_distress(true, true, true, Some(secs(4))));
+    }
+
+    /// The first shipped frame restarts the ack clocks; later frames don't.
+    #[test]
+    fn the_first_ship_restarts_the_ack_clocks() {
+        let gfx = gfx_with_context();
+        let mut guard = gfx.ctx.lock().unwrap();
+        let ctx = guard.as_mut().unwrap();
+        let ready = Instant::now();
+        ctx.start_clocks(ready);
+        let first = ready + Duration::from_secs(5);
+        ctx.note_ship(first);
+        assert_eq!(ctx.first_ship_at, Some(first));
+        assert_eq!(ctx.last_ack_advance_at, first);
+        assert_eq!(ctx.last_ack_at, first);
+        let later = first + Duration::from_secs(1);
+        ctx.note_ship(later);
+        assert_eq!(ctx.first_ship_at, Some(first));
+        assert_eq!(
+            ctx.last_ack_advance_at, first,
+            "only the first ship resets it"
+        );
+        assert_eq!(ctx.last_ship_at, later);
+    }
+
     #[test]
     fn the_blank_detector_counts_from_the_first_frame() {
         let gfx = gfx_with_context();

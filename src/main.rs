@@ -4144,7 +4144,12 @@ async fn async_main() -> Result<()> {
     // left behind can't leak into the next one.
     let suppress_next_adopt = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
+    // Fast connect (`MACRDP_FAST_CONNECT`, default on): see
+    // `CaptureDisplay::deferred_setup`. The disconnect handle is set once the
+    // server is built, below.
+    let deferred_setup = capture::fast_connect_enabled().then(capture::DeferredSetup::default);
     let display = CaptureDisplay {
+        deferred_setup: deferred_setup.clone(),
         desktop_size: desktop_size.clone(),
         auto_size,
         stretch: args.stretch,
@@ -4420,6 +4425,11 @@ async fn async_main() -> Result<()> {
         // in the listen backlog until the first disconnects.
         .with_connection_policy(ironrdp_server::ConnectionPolicy::Preempt)
         .build();
+    if let Some(deferred) = &deferred_setup {
+        let _ = deferred
+            .disconnect
+            .set(server.error_info_disconnect_handle());
+    }
 
     // The server samples the kernel's smoothed TCP RTT for each accepted
     // connection (divergence 15) into this cell; the H.264 pipeline reads it

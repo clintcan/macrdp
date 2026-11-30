@@ -514,6 +514,7 @@ impl SuppressedFlag {
     }
 }
 
+#[derive(Clone)]
 pub struct CaptureDisplay {
     /// Session desktop size — shared with the input handler and the H.264
     /// pipeline so all three stay in sync when `auto_size` adopts the
@@ -676,6 +677,95 @@ pub struct CaptureDisplay {
     /// `--shield-primary` is active.
     pub shielded_primary:
         Option<Arc<std::sync::Mutex<Option<crate::virtual_display::ShieldedPrimary>>>>,
+    /// Fast connect: run the slow part of `updates()` (waking the displays,
+    /// re-moding and arranging them, starting capture) in a task, so the
+    /// connection reads the client's PDUs meanwhile. The server reads no PDU
+    /// until `updates()` returns, so the dynamic channels and the EGFX
+    /// handshake used to wait for all of it (5-8 s on a two-monitor connect,
+    /// 2026-11-30). `None` runs it inline (`MACRDP_FAST_CONNECT=0`).
+    pub deferred_setup: Option<DeferredSetup>,
+}
+
+/// Shared state of [`CaptureDisplay::deferred_setup`].
+#[derive(Clone, Default)]
+pub struct DeferredSetup {
+    /// Ends the connection with a reason when a deferred setup fails (set
+    /// once the server is built); see [`DeferredUpdates`].
+    pub disconnect: Arc<std::sync::OnceLock<ironrdp_server::ErrorInfoDisconnectHandle>>,
+    /// One setup at a time: a reactivation's waits for one still running.
+    turn: Arc<tokio::sync::Mutex<()>>,
+    /// The display's size in points as the last deferred setup left it (it
+    /// runs on a clone of the display).
+    screen_size_pts: Arc<std::sync::Mutex<Option<(f64, f64)>>>,
+}
+
+/// Whether fast connect is on (`MACRDP_FAST_CONNECT`, default on).
+pub fn fast_connect_enabled() -> bool {
+    !matches!(
+        std::env::var("MACRDP_FAST_CONNECT").as_deref(),
+        Ok("0") | Ok("false") | Ok("FALSE")
+    )
+}
+
+/// The display updates of a connection whose setup runs in a task
+/// ([`CaptureDisplay::deferred_setup`]): waits for it, then passes the
+/// stream's updates through.
+struct DeferredUpdates {
+    task: Option<tokio::task::JoinHandle<anyhow::Result<Box<dyn RdpServerDisplayUpdates + Send>>>>,
+    inner: Option<Box<dyn RdpServerDisplayUpdates + Send>>,
+    disconnect: Arc<std::sync::OnceLock<ironrdp_server::ErrorInfoDisconnectHandle>>,
+}
+
+impl DeferredUpdates {
+    /// A failed setup ends the connection as the inline path did: with
+    /// ERRINFO_SERVER_INSUFFICIENT_PRIVILEGES for a missing Screen Recording
+    /// grant (the server only logs a `next_update` error, so the handle sends
+    /// it), otherwise a plain disconnect. Returns whether the handle's
+    /// disconnect is on its way.
+    fn fail(&self, error: &anyhow::Error) -> bool {
+        tracing::warn!(error = format!("{error:#}"), "display setup failed");
+        if error.downcast_ref::<ScreenRecordingDenied>().is_none() {
+            return false;
+        }
+        use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
+        self.disconnect.get().is_some_and(|handle| {
+            handle
+                .disconnect(ErrorInfo::ProtocolIndependentCode(
+                    ProtocolIndependentCode::ServerInsufficientPrivileges,
+                ))
+                .is_ok()
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl RdpServerDisplayUpdates for DeferredUpdates {
+    async fn next_update(&mut self) -> ServerResult<Option<DisplayUpdate>> {
+        if let Some(task) = self.task.as_mut() {
+            // Awaiting `&mut JoinHandle` is cancel safe: a dropped poll leaves
+            // the task running and the handle in place.
+            let result = task.await;
+            self.task = None;
+            let error = match result {
+                Ok(Ok(inner)) => {
+                    self.inner = Some(inner);
+                    None
+                }
+                Ok(Err(error)) => Some(error),
+                Err(join) => Some(anyhow::anyhow!("display setup task ended: {join}")),
+            };
+            if let Some(error) = error {
+                if !self.fail(&error) {
+                    return Ok(None); // ends the connection
+                }
+            }
+        }
+        match self.inner.as_mut() {
+            Some(inner) => inner.next_update().await,
+            // After a failure: the disconnect is on its way.
+            None => std::future::pending().await,
+        }
+    }
 }
 
 /// Which of ScreenCaptureKit's displays to mirror when no virtual display is
@@ -1048,19 +1138,9 @@ impl RdpServerDisplay for CaptureDisplay {
         if let Some(slot) = self.display_suppressed.as_ref() {
             slot.set(ctx.display_suppressed);
         }
-        // With the displays asleep ScreenCaptureKit lists none, so wake them
-        // first (only when asleep). The wait polls with thread::sleep; keep it
-        // off the server task that also carries input and audio.
-        tokio::task::spawn_blocking(|| {
-            crate::virtual_display::wake_displays_and_wait(Duration::from_secs(2))
-        })
-        .await
-        .ok();
-        // `sync_virtual_display` is a sync block (no awaits) so the display
-        // mutex guard never lives across an await point (Send bound on the
-        // returned future).
         // --multi-monitor: a layout change applied by the live resize that
-        // led to this reactivation.
+        // led to this reactivation. Inline in both modes: the EGFX side reads
+        // the layout as soon as its channel is ready.
         if let Some(layout) = self.pending_resize.take_layout() {
             tracing::info!(
                 monitors = layout.as_ref().map_or(1, |l| l.monitors().len()),
@@ -1071,10 +1151,37 @@ impl RdpServerDisplay for CaptureDisplay {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = layout;
         }
-        let (width, height) = self.sync_virtual_display();
-        self.build_updates(width, height)
-            .await
-            .map_err(display_error)
+        let Some(deferred) = self.deferred_setup.clone() else {
+            return self
+                .setup_updates()
+                .await
+                .map(|updates| updates as Box<dyn RdpServerDisplayUpdates>)
+                .map_err(display_error);
+        };
+        if let Some(pts) = deferred
+            .screen_size_pts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            self.screen_size_pts = pts;
+        }
+        let mut this = self.clone();
+        let disconnect = Arc::clone(&deferred.disconnect);
+        let task = tokio::spawn(async move {
+            let _turn = Arc::clone(&deferred.turn).lock_owned().await;
+            let result = this.setup_updates().await;
+            *deferred
+                .screen_size_pts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(this.screen_size_pts);
+            result
+        });
+        Ok(Box::new(DeferredUpdates {
+            task: Some(task),
+            inner: None,
+            disconnect,
+        }))
     }
 }
 
@@ -1616,11 +1723,29 @@ impl CaptureDisplay {
         Ok(Some(Box::new(updates)))
     }
 
+    /// The slow part of `updates()`: wake the displays, bring the virtual
+    /// display(s) to the session's layout, start capture.
+    async fn setup_updates(&mut self) -> Result<Box<dyn RdpServerDisplayUpdates + Send>> {
+        // With the displays asleep ScreenCaptureKit lists none, so wake them
+        // first (only when asleep). The wait polls with thread::sleep; keep it
+        // off the task that also carries input and audio.
+        tokio::task::spawn_blocking(|| {
+            crate::virtual_display::wake_displays_and_wait(Duration::from_secs(2))
+        })
+        .await
+        .ok();
+        // `sync_virtual_display` is a sync block (no awaits) so the display
+        // mutex guard never lives across an await point (Send bound on the
+        // returned future).
+        let (width, height) = self.sync_virtual_display();
+        self.build_updates(width, height).await
+    }
+
     async fn build_updates(
         &mut self,
         width: u16,
         height: u16,
-    ) -> Result<Box<dyn RdpServerDisplayUpdates>> {
+    ) -> Result<Box<dyn RdpServerDisplayUpdates + Send>> {
         // --multi-monitor with an adopted layout: one stream per monitor,
         // composited (src/capture_multi.rs).
         *self
@@ -3701,6 +3826,70 @@ mod tests {
             pointer_ui_scale: Arc::new(AtomicU32::new(1)),
             captured_primary: None,
             shielded_primary: None,
+            deferred_setup: None,
+        }
+    }
+
+    /// A fake display stream: one `DefaultPointer`, then nothing.
+    struct OneUpdate(bool);
+
+    #[async_trait::async_trait]
+    impl RdpServerDisplayUpdates for OneUpdate {
+        async fn next_update(&mut self) -> ServerResult<Option<DisplayUpdate>> {
+            if std::mem::replace(&mut self.0, false) {
+                Ok(Some(DisplayUpdate::DefaultPointer))
+            } else {
+                std::future::pending().await
+            }
+        }
+    }
+
+    fn deferred(
+        task: tokio::task::JoinHandle<anyhow::Result<Box<dyn RdpServerDisplayUpdates + Send>>>,
+    ) -> DeferredUpdates {
+        DeferredUpdates {
+            task: Some(task),
+            inner: None,
+            disconnect: Arc::default(),
+        }
+    }
+
+    /// Fast connect: once the setup task finishes, its stream's updates come
+    /// through, and a poll the server's `select!` drops while the setup is
+    /// still running loses nothing.
+    #[tokio::test]
+    async fn deferred_updates_wait_for_the_setup_and_survive_a_dropped_poll() {
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let mut updates = deferred(tokio::spawn(async move {
+            wait.await.ok();
+            Ok(Box::new(OneUpdate(true)) as Box<dyn RdpServerDisplayUpdates + Send>)
+        }));
+        // The setup is still running: a poll times out and is dropped.
+        let early = tokio::time::timeout(Duration::from_millis(50), updates.next_update()).await;
+        assert!(early.is_err(), "no update before the setup is done");
+        go.send(()).unwrap();
+        let update = tokio::time::timeout(Duration::from_secs(5), updates.next_update())
+            .await
+            .expect("the setup's update arrives")
+            .expect("no error");
+        assert!(matches!(update, Some(DisplayUpdate::DefaultPointer)));
+    }
+
+    /// A setup that fails for any reason but Screen Recording ends the
+    /// connection (`None`), as the inline path's error did; so does a denied
+    /// grant when no disconnect handle is set.
+    #[tokio::test]
+    async fn a_failed_deferred_setup_ends_the_connection() {
+        for error in [
+            anyhow::anyhow!("capture start failed"),
+            anyhow::anyhow!("declined TCC").context(ScreenRecordingDenied),
+        ] {
+            let mut updates = deferred(tokio::spawn(async move { Err(error) }));
+            let update = tokio::time::timeout(Duration::from_secs(5), updates.next_update())
+                .await
+                .expect("answers at once")
+                .expect("no error");
+            assert!(update.is_none(), "the connection ends");
         }
     }
 
