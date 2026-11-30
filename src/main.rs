@@ -67,6 +67,16 @@ pub(crate) static RESYNC_VIDEO: std::sync::atomic::AtomicBool =
 pub(crate) static RESYNC_AUDIO: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Audio content-filter bindings so far (`audio.rs` bumps it each time it
+/// binds), and the request to bind again, set by `capture.rs` when a binding
+/// happened while a deferred display setup was running (fast connect): a
+/// stream bound before the display was re-moded or arranged can go on
+/// delivering only zeros (live on the mini 2026-11-30: no sound all session).
+pub(crate) static AUDIO_STREAM_BUILDS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static REBIND_AUDIO: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 use std::fs;
 use std::io::{BufReader, IsTerminal};
 use std::net::SocketAddr;
