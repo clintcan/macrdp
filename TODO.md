@@ -17,7 +17,7 @@ then delete; promote a parked item to *In flight* when work actually starts.
   IronRDP has `ironrdp-graphics::clearcodec::ClearCodecEncoder` (in our fork base too). Reply drafted
   inviting a PR with mstsc results, clean replacement by the next H.264 frame, cost + congestion
   hold-back, multi-monitor/HiDPI/flush-frame checks, an off switch.
-- [ ] **Fast connect: PR #337** (display setup in a task + the no-ack clocks from the first frame).
+- [ ] **Fast connect: #337 merged 2026-11-30** (display setup in a task + the no-ack clocks from the first frame).
   Mini, first connects: EGFX ready 7.0 -> 1.2-1.6 s, first picture 7.5 -> 4.9-7.5 s. The mini runs it
   (v0.12.0-38-g8a68ec6). Next targets in a first connect: the re-size (~2.3 s incl. the mode-selection
   helper), the arrangement (~1 s), ScreenCaptureKit's first sample on the re-sized display (1.4-2.9 s;
