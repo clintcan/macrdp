@@ -7,8 +7,8 @@ then delete; promote a parked item to *In flight* when work actually starts.
 
 ## In flight (needs an action)
 
-- [ ] **LaunchAgent ProcessType: #331 merged; follow-up #335** (Start/Restart reload an agent still
-  loaded as a daemon). The mini runs main + #335 since 2026-11-30 (v0.12.0-32-gc575c0d; the controller
+- [ ] **LaunchAgent ProcessType: #331 and #335 merged** (Start/Restart reload an agent still loaded
+  as a daemon). The mini runs main + #335 since 2026-11-30 (v0.12.0-32-gc575c0d; the controller
   upgraded its plist itself; rollback `~/macrdp-0.12.0-apps-bak`).
 - [ ] **VideoToolbox RealTime A/B (branch `perf/vt-realtime-ab`, local):** on an M5, off cuts encode
   latency by a third to a half on a quiet Mac (3024x1898 typing p50 18 -> 12 ms) but is 4x worse with
