@@ -60,6 +60,8 @@ ironrdp-rdpsnd = "0.11"
 ironrdp-rdpdr = "0.9"
 # EGFX / H.264 video pipeline (gated at runtime by --enable-h264).
 ironrdp-egfx = "0.5"
+# ClearCodec encoder and ZGFX for the lossless text refinement (src/refine.rs).
+ironrdp-graphics = "0.11"
 ironrdp-dvc = "0.10"
 ironrdp-svc = "0.10"
 nfsserve = "0.11.0"
