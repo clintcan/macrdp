@@ -7,18 +7,18 @@ then delete; promote a parked item to *In flight* when work actually starts.
 
 ## In flight (needs an action)
 
-- [ ] **LaunchAgent ProcessType (PR #331):** the agent ran as a launchd daemon, so its timers fired
-  70-113 ms late (probe, 2026-11-30). The mini runs Interactive since then (plist edited by hand;
-  backup `~/com.clintcan.macrdp.plist.bak`). Merge when green; the next release carries it.
-- [ ] **VideoToolbox RealTime A/B (branch `perf/vt-realtime-ab`, not pushed):** `MACRDP_VT_REALTIME=0`
-  + a hand-run benchmark (`vt_realtime_ab`). On an M5: off halves encode latency on a quiet Mac
-  (3024x1898 typing p50 23.8 -> 11.8 ms) but is 4x worse with every core busy (p99 22 -> 86 ms,
-  7x the skipped frames), so the default stays on. Re-run the quiet case with the load settled,
-  and in the installed agent now that it's Interactive, before deciding about a PR.
-- [ ] **SferaDev's fast-connect idea (`4597af89` in his fork, private survey):** our own version of
-  overlapping the capture start with the EGFX handshake; ties in with the slow two-monitor connect
-  below.
-
+- [ ] **LaunchAgent ProcessType: #331 merged; follow-up #335** (Start/Restart reload an agent still
+  loaded as a daemon). The mini runs main + #335 since 2026-11-30 (v0.12.0-32-gc575c0d; the controller
+  upgraded its plist itself; rollback `~/macrdp-0.12.0-apps-bak`).
+- [ ] **VideoToolbox RealTime A/B (branch `perf/vt-realtime-ab`, local):** on an M5, off cuts encode
+  latency by a third to a half on a quiet Mac (3024x1898 typing p50 18 -> 12 ms) but is 4x worse with
+  every core busy (p99 22 -> 86 ms, 7x the skipped frames). Default stays on. Open question: a PR with
+  only the switch (`MACRDP_VT_REALTIME=0`) and the benchmark, awaiting the user.
+- [ ] **Fast connect (our own version):** the client loop awaits `display.updates()` before reading
+  any PDU, and our `updates()` runs `sync_virtual_display` synchronously on the server task, so the
+  EGFX handshake (and input/audio) wait 5-8 s on a two-monitor connect. Plan: return a wrapper at
+  once, run the setup in a spawned task, cancel-safe `next_update`, end the connection through
+  `ErrorInfoDisconnectHandle` on a setup failure (next_update errors are only logged). 2-3 days.
 - [ ] **Two-monitor squeeze = mstsc Smart sizing (2026-11-30, reproduced with trace logging).** The
   user turned Smart sizing off; if a two-monitor connect still comes up squeezed, it's something else
   (see the known-quirks note). Documented in the manual's Common setups and Troubleshooting.
