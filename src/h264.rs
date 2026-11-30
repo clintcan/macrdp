@@ -8153,4 +8153,72 @@ mod tests {
         assert!(!gfx.pipeline_ready());
         assert!(!gfx.pipeline_pending());
     }
+
+    /// After the graphics channel closes the client no longer shows our
+    /// tiles: nothing is left to refine.
+    #[test]
+    fn a_closed_channel_has_nothing_to_refine() {
+        let gfx = gfx_with_context().with_lossless_text(true);
+        {
+            let mut guard = gfx.ctx.lock().unwrap();
+            let ctx = guard.as_mut().unwrap();
+            ctx.client_supports_avc = true;
+            let mut grid = refine::TileGrid::new(64, 64);
+            grid.mark_all();
+            ctx.refine
+                .lock()
+                .unwrap()
+                .on_shipped(&Regions::Tiles(grid), Instant::now());
+        }
+        let handler = || GfxHandler {
+            ctx: gfx.ctx.clone(),
+        };
+        handler().on_ready(&avc_ready());
+        assert!(gfx.refine_due(Duration::from_millis(4)).is_some());
+        handler().on_close();
+        assert!(gfx.refine_due(Duration::from_millis(4)).is_none());
+        let due = gfx
+            .ctx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .refine
+            .lock()
+            .unwrap()
+            .due();
+        assert!(due.is_none());
+    }
+
+    /// The ack of a lossless refinement frame frees the next chunk but is not
+    /// H.264 decode progress (the blank detector, the resync drain and the
+    /// ack-lag throttle read `last_acked_frame_id` so).
+    #[test]
+    fn a_refinement_ack_is_not_h264_decode_progress() {
+        let gfx = gfx_with_context();
+        gfx.ctx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .refine
+            .lock()
+            .unwrap()
+            .on_chunk_queued(7, 1, Instant::now());
+        let mut handler = GfxHandler {
+            ctx: gfx.ctx.clone(),
+        };
+        let acked = |gfx: &Gfx| {
+            let guard = gfx.ctx.lock().unwrap();
+            let ctx = guard.as_ref().unwrap();
+            (
+                ctx.last_acked_frame_id.load(Ordering::Relaxed),
+                ctx.egfx_acks_seen,
+            )
+        };
+        handler.on_frame_ack(7, 0, 0);
+        assert_eq!(acked(&gfx), (0, false));
+        handler.on_frame_ack(8, 0, 0);
+        assert_eq!(acked(&gfx), (8, true));
+    }
 }
