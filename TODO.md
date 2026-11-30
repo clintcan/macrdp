@@ -32,16 +32,9 @@ then delete; promote a parked item to *In flight* when work actually starts.
   at the remote screen's right edge, all four hot corners work, and both stay so after the client
   resizes the window. Unverified: an auto-hidden menu bar.
 
-- [ ] **Next release (all PRs merged 2026-11-30, none open):** rophy #317 #318 #321 #326 #327 #329
-  (held keys released on disconnect, layout key-ups, Windows French/British layouts, Num Lock, no
-  silence sent while nothing plays), antonmos #323 #328 (hidden panels above the virtual display,
-  re-placed after a resize), #324 (controller: five sections, Start/Stop/Restart), #325 (user
-  manual), #330 (clipboard short answers). #329 changes audio on every session (live-checked on
-  mstsc + AAC + lossy UDP); worth a few days on the mini before releasing, and it may fix the
-  lost-sound-after-idle watch item below. **The mini runs main since 2026-11-30**
-  (v0.12.0-25-g0a4c560, signed, not notarized; rollback: `~/macrdp-0.12.0-apps-bak` on the mini).
-  Check the notary profile before building
-  (`notarytool history --keychain-profile macrdp-notary`).
+- [x] **v0.13.0 released 2026-12-01** (published, cask bumped with a Restart caveat, the mini runs the
+  published build; rollback `~/macrdp-main-apps-bak` on the mini). No 48 h soak this time: watch the mini
+  for a few days (fast connect's audio rebind, the EGFX re-advertise fix not yet seen live).
 
 - [ ] **Controller: Display captions are cut off with "…" (2026-11-28).** In the Display section's
   grouped form (its Picker rows make the form lay rows out single-line), long captions truncate.
