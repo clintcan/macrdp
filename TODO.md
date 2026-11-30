@@ -17,19 +17,17 @@ then delete; promote a parked item to *In flight* when work actually starts.
   IronRDP has `ironrdp-graphics::clearcodec::ClearCodecEncoder` (in our fork base too). Reply drafted
   inviting a PR with mstsc results, clean replacement by the next H.264 frame, cost + congestion
   hold-back, multi-monitor/HiDPI/flush-frame checks, an off switch.
-- [ ] **Fast connect: #337 merged 2026-11-30** (display setup in a task + the no-ack clocks from the first frame).
-  Mini, first connects: EGFX ready 7.0 -> 1.2-1.6 s, first picture 7.5 -> 4.9-7.5 s. The mini runs it
-  (v0.12.0-38-g8a68ec6). Next targets in a first connect: the re-size (~2.3 s incl. the mode-selection
-  helper), the arrangement (~1 s), ScreenCaptureKit's first sample on the re-sized display (1.4-2.9 s;
-  once the secondary monitor's took 13 s more).
+- [ ] **Fast connect: #337 + follow-ups #338 merged 2026-11-30.** Mini, first connects: EGFX ready 7.0 ->
+  1.2-1.6 s, first picture 7.5 -> ~5 s. Live-testing found three follow-ups, all in #338: the start-up
+  backoff (fast link + Unknown trend = Flat below the 400 ms ceiling), surfaces recreated after a mid-session
+  EGFX re-advertise (mstsc re-advertised 55 ms after a soft-sync: black desktop; **not yet seen live
+  since the fix**), audio rebound when it started during the display setup (no sound all session; the
+  rebind fired on both test connects). #339: the controller keeps the plist's EnvironmentVariables.
+  The mini runs main (v0.12.0-44-gb48a642 + a Linux-only build attribute). Next targets: the re-size
+  (~2 s), the arrangement (~1 s), ScreenCaptureKit's first sample after the re-size (1.4-2.9 s).
 - [ ] **Two-monitor squeeze = mstsc Smart sizing (2026-11-30, reproduced with trace logging).** The
   user turned Smart sizing off; if a two-monitor connect still comes up squeezed, it's something else
   (see the known-quirks note). Documented in the manual's Common setups and Troubleshooting.
-- [ ] **Adaptive bitrate on the LAN: start-up backoff explained (#333's reason line, 2026-11-30).** ~3 s
-  after the first frame, warm-up over, fewer than 6 samples (`trend=Unknown`), the level rule reads
-  EWMA ~125-133 ms > 100 as congestion; the start-up keyframes (two monitors) briefly put mstsc's queue
-  at ~235-250 ms (`acks_usable=true ack_lag=12-14`). Fix idea: on a low-RTT link don't decide on an
-  Unknown trend below the 400 ms ceiling (the Unknown fallback exists for a thin VPN from second one).
 - [ ] **Blank modes (#323, #328 merged): try a `--shield-primary` session** — a right-side Dock appears
   at the remote screen's right edge, all four hot corners work, and both stay so after the client
   resizes the window. Unverified: an auto-hidden menu bar.
