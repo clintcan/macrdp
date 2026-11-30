@@ -322,6 +322,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @discardableResult
     func installLaunchAgent(serverApp: URL) -> Bool {
         let bin = serverApp.appendingPathComponent("Contents/MacOS/macrdp").path
+        let old = NSDictionary(contentsOf: plistURL)
+        // Keep the environment of an installed plist (a debug RUST_LOG, a
+        // MACRDP_* tunable): rewriting an older plist must not reset it.
+        let env = old?["EnvironmentVariables"] as? [String: String] ?? ["RUST_LOG": "info"]
         let dict: [String: Any] = [
             "Label": label,
             "ProgramArguments": [bin, "--config", configURL.path],
@@ -337,9 +341,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // (a second writer would corrupt it / strand launchd on a rotated
             // inode). StandardErrorPath keeps panics + pre-logging stderr.
             "StandardErrorPath": errLogURL.path,
-            "EnvironmentVariables": ["RUST_LOG": "info"],
+            "EnvironmentVariables": env,
         ]
-        if let old = NSDictionary(contentsOf: plistURL), old.isEqual(to: dict) {
+        if let old, old.isEqual(to: dict) {
             return false
         }
         let fm = FileManager.default
