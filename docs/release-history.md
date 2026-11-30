@@ -22,6 +22,7 @@ macrdp now runs as an interactive app instead of a background daemon, so its tim
 - **No audio sent while nothing plays, thanks @rophy (#329).** An idle session with sound enabled no longer streams about 180 KB/s of silence.
 - **Blank mode keeps the Dock and hot corners, thanks @antonmos (#323, #328).** Hidden panels now go above the virtual display, so a right-side Dock and all four hot corners work, also after a resize.
 - **Fixed: zeros in a pasted file (#330).** A client may answer a file-chunk request with fewer bytes than asked; the rest of the chunk was left as zeros. macrdp now asks again for the remainder.
+- **Dependency update: `curve25519-dalek` 5.1.0 (RUSTSEC-2026-0620).** The advisory concerns only its AVX-512 backend on x86, which macrdp never enables (it builds for Apple Silicon with default settings), so no release was exposed.
 - **Diagnostics (#333, #336).** A keyframe-backoff episode logs what caused it. `MACRDP_VT_REALTIME=0` turns off VideoToolbox's real-time mode, with a benchmark; it stays on by default, since turning it off was faster on an idle Mac but far worse on a busy one.
 
 **Verified before release**
