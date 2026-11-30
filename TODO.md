@@ -10,10 +10,13 @@ then delete; promote a parked item to *In flight* when work actually starts.
 - [ ] **LaunchAgent ProcessType: #331 and #335 merged** (Start/Restart reload an agent still loaded
   as a daemon). The mini runs main + #335 since 2026-11-30 (v0.12.0-32-gc575c0d; the controller
   upgraded its plist itself; rollback `~/macrdp-0.12.0-apps-bak`).
-- [ ] **VideoToolbox RealTime A/B (branch `perf/vt-realtime-ab`, local):** on an M5, off cuts encode
-  latency by a third to a half on a quiet Mac (3024x1898 typing p50 18 -> 12 ms) but is 4x worse with
-  every core busy (p99 22 -> 86 ms, 7x the skipped frames). Default stays on. Open question: a PR with
-  only the switch (`MACRDP_VT_REALTIME=0`) and the benchmark, awaiting the user.
+- [x] **VideoToolbox RealTime A/B: #336 merged 2026-11-30** (`MACRDP_VT_REALTIME=0` + the `vt_realtime_ab`
+  benchmark; default stays on: off is a third to half faster on a quiet Mac, 4x worse with every core busy).
+- [ ] **#332 (rophy): coloured text faded under H.264 (4:2:0 chroma).** His fix: re-send few-colour tiles
+  losslessly with ClearCodec ~200 ms after the screen settles (59.5 dB text rows vs 20.7 on FreeRDP).
+  IronRDP has `ironrdp-graphics::clearcodec::ClearCodecEncoder` (in our fork base too). Reply drafted
+  inviting a PR with mstsc results, clean replacement by the next H.264 frame, cost + congestion
+  hold-back, multi-monitor/HiDPI/flush-frame checks, an off switch.
 - [ ] **Fast connect (our own version):** the client loop awaits `display.updates()` before reading
   any PDU, and our `updates()` runs `sync_virtual_display` synchronously on the server task, so the
   EGFX handshake (and input/audio) wait 5-8 s on a two-monitor connect. Plan: return a wrapper at
