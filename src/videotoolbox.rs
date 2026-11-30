@@ -172,6 +172,12 @@ impl Encoder {
         self.keyframe_interval = keyframe_frames.max(1);
     }
 
+    /// Presentation time stamp the next `encode_bgra` or
+    /// `encode_pixel_buffer` gives its frame (`EncodedFrame::pts`).
+    pub fn next_pts(&self) -> i64 {
+        self.next_pts
+    }
+
     /// Submit a BGRA frame for encoding. `stride` is in bytes per row
     /// of the source buffer — VideoToolbox is told the source pixel
     /// format is `kCVPixelFormatType_32BGRA`, so each pixel is 4 bytes

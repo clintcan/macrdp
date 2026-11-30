@@ -70,6 +70,7 @@ use ironrdp_svc::ChannelFlags;
 use tokio::sync::mpsc;
 use tracing::{debug, info, trace, warn};
 
+use crate::refine::{self, Refine, Regions};
 use crate::videotoolbox::{EncodedFrame, Encoder};
 
 /// Minimum spacing between "trickle" frames let through the EGFX-on-UDP
@@ -432,6 +433,10 @@ struct ConnectionContext {
     /// lines.
     legacy_hold_logged: bool,
     legacy_hold_expired_logged: bool,
+    /// Lossless text refinement state (see `crate::refine`; used with
+    /// `Gfx::lossless_text`). A leaf mutex: never held while taking another
+    /// lock.
+    refine: Arc<Mutex<Refine>>,
 }
 
 /// Capacity of [`ConnectionContext::post_attempt_zero_at`], and so the ceiling
@@ -1898,14 +1903,34 @@ pub struct Gfx {
     /// deactivation–reactivation. Shared across `Gfx` clones (the capture loop
     /// holds one).
     reactivate_request: Arc<AtomicU32>,
+    /// Lossless text refinement (`--no-lossless-text` turns it off): in a
+    /// single-monitor BGRA session, H.264 frames update only the changed
+    /// tiles, and a quiet screen's text tiles are sent again with ClearCodec.
+    /// See `crate::refine`.
+    lossless_text: bool,
 }
 
 /// One captured frame on its way to the encoder: BGRA bytes the encoder
 /// converts to NV12 itself, or an NV12 pixel buffer ScreenCaptureKit already
 /// converted on the GPU.
 enum FrameInput<'a> {
-    Bgra { bgra: &'a [u8], stride: usize },
+    Bgra {
+        bgra: &'a [u8],
+        stride: usize,
+        tiles: Option<FrameTiles<'a>>,
+    },
     Nv12(&'a screencapturekit::cv::CVPixelBuffer),
+}
+
+/// What the capture loop knows of a BGRA frame for the lossless text
+/// refinement (see [`Gfx::submit_bgra_tiles`]).
+#[derive(Clone, Copy)]
+struct FrameTiles<'a> {
+    /// The frame size in pixels
+    dims: (u16, u16),
+    /// The tiles in which the frame differs from the frame given before;
+    /// `None`: all of them
+    changed: Option<&'a refine::TileGrid>,
 }
 
 impl Gfx {
@@ -2186,7 +2211,38 @@ impl Gfx {
             link_rtt_ms,
             adaptive_seed_rtt_ms,
             reactivate_request: Arc::new(AtomicU32::new(0)),
+            lossless_text: false,
         }
+    }
+
+    /// Turn the lossless text refinement on or off (see `crate::refine`).
+    #[allow(dead_code)] // not wired to an option yet
+    pub fn with_lossless_text(mut self, on: bool) -> Self {
+        self.lossless_text = on;
+        self
+    }
+
+    /// Whether the connection keeps the tile state of the lossless text
+    /// refinement: the refinement is on and the session has one monitor (one
+    /// surface). Refinement of several surfaces is not done.
+    fn tracks_tiles(&self, ctx: &ConnectionContext) -> bool {
+        self.lossless_text && ctx.extras.is_empty()
+    }
+
+    /// The tiles `submit_bgra_tiles` need not compare (see
+    /// `Refine::compare_skip`), or `None` when it need not compare any:
+    /// the refinement is off, EGFX is not ready or is on the lossy UDP tunnel
+    /// (every frame repaints the whole surface there), or every tile goes into
+    /// the next frame anyway.
+    pub fn changed_tiles_wanted(&self) -> Option<refine::TileGrid> {
+        if !self.lossless_text || self.egfx_on_lossy.load(Ordering::Relaxed) {
+            return None;
+        }
+        let guard = self.ctx.lock().unwrap();
+        guard
+            .as_ref()
+            .filter(|c| c.is_ready && self.tracks_tiles(c))
+            .and_then(|c| c.refine.lock().unwrap().compare_skip())
     }
 
     /// Proactively de-migrate EGFX off the reliable UDP tunnel back onto TCP when
@@ -2297,7 +2353,40 @@ impl Gfx {
         request_keyframe: bool,
         flush: bool,
     ) -> Result<bool> {
-        self.submit_frame(FrameInput::Bgra { bgra, stride }, request_keyframe, flush)
+        self.submit_frame(
+            FrameInput::Bgra {
+                bgra,
+                stride,
+                tiles: None,
+            },
+            request_keyframe,
+            flush,
+        )
+    }
+
+    /// [`Self::submit_bgra`] with what the lossless text refinement needs:
+    /// `dims` is the frame size in pixels, and `changed` the tiles in which
+    /// the frame differs from the one given before (see
+    /// `crate::refine::diff_frames`; `None`: all of them). An empty grid is
+    /// the same frame again (a flush re-submit). Same return contract.
+    pub fn submit_bgra_tiles(
+        &self,
+        bgra: &[u8],
+        stride: usize,
+        dims: (u16, u16),
+        changed: Option<&refine::TileGrid>,
+        request_keyframe: bool,
+        flush: bool,
+    ) -> Result<bool> {
+        self.submit_frame(
+            FrameInput::Bgra {
+                bgra,
+                stride,
+                tiles: Some(FrameTiles { dims, changed }),
+            },
+            request_keyframe,
+            flush,
+        )
     }
 
     /// [`Self::submit_bgra`] for a capture-owned full-range NV12 pixel buffer
@@ -2476,6 +2565,16 @@ impl Gfx {
             };
             if !ctx.is_ready {
                 return Ok(false); // channel not negotiated yet (or non-EGFX client)
+            }
+            // Lossless text refinement: the tiles this frame changed stay
+            // marked until a frame is encoded, also when this one is dropped
+            // below.
+            if self.tracks_tiles(ctx) {
+                let changed = match &frame {
+                    FrameInput::Bgra { tiles: Some(t), .. } => t.changed,
+                    _ => None,
+                };
+                ctx.refine.lock().unwrap().on_captured(changed);
             }
             // Arm the keyframe BEFORE the throttle check so a large change that
             // lands on a dropped frame still forces the IDR on the next encoded
@@ -2943,11 +3042,42 @@ impl Gfx {
                 encoder.set_keyframe_interval(frames);
                 ctx.keyframe_frames_target = Some(frames);
             }
+            // Lossless text refinement: the frame updates only the changed
+            // tiles and those still shown from H.264 (see `crate::refine`). A
+            // forced keyframe, a frame of another size than the surface, an
+            // NV12 frame and a frame on the lossy UDP tunnel repaint the whole
+            // surface. A frame that changes nothing on the client is not
+            // encoded (the client already shows it).
+            let regions = if self.lossless_text && ctx.extras.is_empty() {
+                let tiles = match &frame {
+                    FrameInput::Bgra { tiles, .. } => *tiles,
+                    FrameInput::Nv12(_) => None,
+                };
+                let surface_dims = ctx.dims;
+                let whole = force_keyframe
+                    || self.egfx_on_lossy.load(Ordering::Relaxed)
+                    || tiles.is_none_or(|t| t.dims != surface_dims);
+                let mut r = ctx.refine.lock().unwrap();
+                match r.regions(whole) {
+                    Some(regions) => Some(regions),
+                    None => {
+                        r.on_unchanged();
+                        trace!("EGFX frame changes no tile; not encoded");
+                        return Ok(true);
+                    }
+                }
+            } else {
+                None
+            };
+            let pts = encoder.next_pts();
             match frame {
-                FrameInput::Bgra { bgra, stride } => {
+                FrameInput::Bgra { bgra, stride, .. } => {
                     encoder.encode_bgra(bgra, stride, force_keyframe)?
                 }
                 FrameInput::Nv12(pb) => encoder.encode_pixel_buffer(pb, force_keyframe)?,
+            }
+            if let Some(regions) = regions {
+                ctx.refine.lock().unwrap().on_encoded(pts, regions);
             }
             ctx.submitted.fetch_add(1, Ordering::Relaxed);
         }
@@ -3329,6 +3459,8 @@ impl Gfx {
                 }],
             };
             server.resize_with_monitors(width, height, monitors);
+            // RESET_GRAPHICS: the client's ClearCodec sequence starts at 0 again.
+            ctx.refine.lock().unwrap().on_reset_graphics();
             // --multi-monitor: one surface per monitor, each mapped at its
             // monitor's desktop position (as xrdp does): mstsc never splits a
             // single surface across its monitors (seen live 2026-11-25).
@@ -3365,6 +3497,10 @@ impl Gfx {
                         ctx.surface_id = Some(sid);
                         ctx.dims = (m.width, m.height);
                         ctx.primary_share = area(m) / total;
+                        ctx.refine
+                            .lock()
+                            .unwrap()
+                            .on_new_surface(u32::from(m.width), u32::from(m.height));
                     } else {
                         ctx.extras.push(ExtraSurface {
                             encoder: None,
@@ -3401,6 +3537,10 @@ impl Gfx {
                 return Err(anyhow!("EGFX: map_surface_to_output failed"));
             }
             ctx.surface_id = Some(sid);
+            ctx.refine
+                .lock()
+                .unwrap()
+                .on_new_surface(u32::from(width), u32::from(height));
             info!(
                 surface_id = sid,
                 w = width,
@@ -3434,6 +3574,7 @@ impl Gfx {
                 .take_receiver()
                 .ok_or_else(|| anyhow!("EGFX: encoder receiver already taken"))?;
             ctx.encoder = Some(encoder);
+            ctx.refine.lock().unwrap().on_new_encoder();
             // Fresh throttle counters for this connection.
             ctx.submitted.store(0, Ordering::Relaxed);
             ctx.shipped.store(0, Ordering::Relaxed);
@@ -3525,6 +3666,10 @@ impl Gfx {
             Some(ctx) if Arc::ptr_eq(&ctx.server_handle, server_handle) => {
                 ctx.surface_id = Some(new_sid);
                 ctx.need_keyframe = true;
+                ctx.refine
+                    .lock()
+                    .unwrap()
+                    .on_new_surface(u32::from(width), u32::from(height));
                 info!(
                     new_surface_id = new_sid,
                     w = width,
@@ -3740,7 +3885,7 @@ impl Gfx {
             // few seconds" stall, far more likely once acks ride the UDP tunnel).
             // Cloning the `server_handle` Arc and releasing `ctx` first keeps the
             // lock order consistent (server_handle is never nested under ctx).
-            let (surface_id, width, height, epoch, server_handle, last_shipped, ship_times) = {
+            let (surface_id, width, height, epoch, server_handle, last_shipped, ship_times, refine) = {
                 let mut guard = self.ctx.lock().unwrap();
                 let ctx = guard
                     .as_mut()
@@ -3766,6 +3911,10 @@ impl Gfx {
                 // bump them in Phase 2 (under server_handle) WITHOUT re-taking
                 // the ctx lock — preserving the never-hold-ctx-under-
                 // server_handle invariant.
+                // Lossless text refinement: the primary surface's frames take
+                // the regions recorded when they were encoded.
+                let refine = (matches!(target, ShipTarget::Primary) && self.tracks_tiles(ctx))
+                    .then(|| ctx.refine.clone());
                 (
                     surface_id,
                     width,
@@ -3774,8 +3923,20 @@ impl Gfx {
                     ctx.server_handle.clone(),
                     ctx.last_shipped_frame_id.clone(),
                     ctx.ship_times.clone(),
+                    refine,
                 )
             };
+            // The tiles each frame updates (lossless text refinement), or
+            // `None`: the whole frame.
+            let regions: Vec<Option<Regions>> = frames
+                .iter()
+                .map(|f| {
+                    refine
+                        .as_ref()
+                        .map(|r| r.lock().unwrap().take_regions(f.pts))
+                })
+                .collect();
+            let mut shipped_regions: Vec<Regions> = Vec::new();
 
             // Phase 2: lock `server_handle` ALONE (ctx already released).
             let mut server = server_handle.lock().unwrap();
@@ -3783,9 +3944,12 @@ impl Gfx {
                 .channel_id()
                 .ok_or_else(|| anyhow!("EGFX: channel_id not assigned"))?;
 
-            for f in frames {
+            for (f, frame_regions) in frames.iter().zip(regions) {
                 // Rebuilt per frame because `Avc420Region` isn't `Copy`.
-                let region = frame_region(width, height);
+                let region = match &frame_regions {
+                    Some(r) => avc420_regions(r, width, height),
+                    None => vec![frame_region(width, height)],
+                };
                 let payload = self.frame_payload(f);
                 let ts_ms =
                     u32::try_from(epoch.elapsed().as_millis() % u128::from(u32::MAX)).unwrap_or(0);
@@ -3798,7 +3962,7 @@ impl Gfx {
                 // the surface stays blank.
                 let ps_count = f.parameter_sets.len();
                 let ps_bytes: usize = f.parameter_sets.iter().map(Vec::len).sum();
-                let sent = server.send_avc420_frame(surface_id, &payload, &[region], ts_ms);
+                let sent = server.send_avc420_frame(surface_id, &payload, &region, ts_ms);
                 // Record the newest shipped frame id for the UDP frame-ack-lag
                 // backpressure gate (`submit_bgra`), and stamp the ship time
                 // into the RTT ring so `on_frame_ack` can time this frame's
@@ -3813,6 +3977,9 @@ impl Gfx {
                     }
                     ship_times.lock().unwrap()[frame_id as usize % RTT_RING] =
                         (u64::from(frame_id), Instant::now());
+                    if let Some(r) = frame_regions {
+                        shipped_regions.push(r);
+                    }
                 }
                 match sent {
                     Some(frame_id) if f.is_keyframe => debug!(
@@ -3837,7 +4004,18 @@ impl Gfx {
                     ),
                 }
             }
-            (server.drain_output(), egfx_channel_id)
+            let out = (server.drain_output(), egfx_channel_id);
+            drop(server);
+            // The tiles these frames updated are now shown from H.264: they
+            // wait for refinement (after a quiet time).
+            if let Some(r) = refine.as_ref() {
+                let now = Instant::now();
+                let mut r = r.lock().unwrap();
+                for regions in &shipped_regions {
+                    r.on_shipped(regions, now);
+                }
+            }
+            out
         };
 
         if dvc_messages.is_empty() {
@@ -4010,6 +4188,7 @@ impl Gfx {
             egfx_ever_ready: false,
             legacy_hold_logged: false,
             legacy_hold_expired_logged: false,
+            refine: Arc::new(Mutex::new(Refine::default())),
         });
         Some((
             GfxDvcBridge::with_decline_flag(handle.clone(), egfx_declined),
@@ -4381,6 +4560,9 @@ impl GraphicsPipelineHandler for GfxHandler {
             ctx.surface_id = None;
             ctx.extras.clear();
             ctx.need_keyframe = true;
+            // The client no longer shows our tiles: no refinement is pending
+            // or in flight for the closed channel.
+            ctx.refine.lock().unwrap().give_up();
         } else {
             debug!("EGFX on_close: graphics channel closed (no active context)");
         }
@@ -4441,6 +4623,31 @@ fn frame_region(width: u16, height: u16) -> Avc420Region {
     Avc420Region::full_frame(width, height, 22)
 }
 
+/// AVC420 region rectangles for a frame of `width` x `height`: the tiles of
+/// `regions` (lossless text refinement), or the whole frame
+/// ([`frame_region`]). Edges are exclusive, as in `frame_region`; a tile
+/// stops at the frame edge.
+fn avc420_regions(regions: &Regions, width: u16, height: u16) -> Vec<Avc420Region> {
+    match regions {
+        Regions::Tiles(grid) if grid.size() == (u32::from(width), u32::from(height)) => grid
+            .rects()
+            .into_iter()
+            .map(|r| {
+                Avc420Region::new(
+                    r.x,
+                    r.y,
+                    r.x.saturating_add(r.w).min(width),
+                    r.y.saturating_add(r.h).min(height),
+                    22,
+                    100,
+                )
+            })
+            .filter(|r| r.right > r.left && r.bottom > r.top)
+            .collect(),
+        _ => vec![frame_region(width, height)],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -4493,6 +4700,63 @@ mod tests {
         assert_eq!((region.right, region.bottom), (1280, 720));
         let rect = region.to_rectangle();
         assert_eq!((rect.right, rect.bottom), (1280, 720));
+    }
+
+    #[test]
+    fn avc420_tile_regions_reach_the_right_and_bottom_edges() {
+        // 1000 x 700: 31 x 21 tiles of about 32 px, the last ones ending at
+        // the frame edge.
+        let (w, h) = (1000u16, 700u16);
+        let mut all = refine::TileGrid::new(u32::from(w), u32::from(h));
+        all.mark_all();
+        let regions = avc420_regions(&Regions::Tiles(all), w, h);
+        assert_eq!(regions.len(), 21, "one run per tile row");
+        assert!(regions.iter().all(|r| r.left == 0 && r.right == w));
+        assert_eq!(regions.first().map(|r| r.top), Some(0));
+        assert_eq!(regions.last().map(|r| r.bottom), Some(h));
+        // Rows meet without a gap or an overlap.
+        for pair in regions.windows(2) {
+            assert_eq!(pair[0].bottom, pair[1].top);
+        }
+        assert!(regions
+            .iter()
+            .all(|r| (r.quantization_parameter, r.quality) == (22, 100)));
+    }
+
+    #[test]
+    fn avc420_regions_of_one_tile_or_the_whole_frame() {
+        let (w, h) = (1280u16, 720u16);
+        let mut one = refine::TileGrid::new(u32::from(w), u32::from(h));
+        let (cols, rows) = one.cols_rows();
+        one.mark_all();
+        for row in 0..rows {
+            for col in 0..cols {
+                if (col, row) != (cols - 1, rows - 1) {
+                    one.unset(col, row);
+                }
+            }
+        }
+        let regions = avc420_regions(&Regions::Tiles(one), w, h);
+        assert_eq!(regions.len(), 1);
+        assert_eq!(
+            (
+                regions[0].left,
+                regions[0].top,
+                regions[0].right,
+                regions[0].bottom
+            ),
+            (1248, 687, 1280, 720)
+        );
+        // The whole frame, or a grid of another size: the frame region.
+        assert_eq!(
+            avc420_regions(&Regions::Whole, w, h),
+            vec![frame_region(w, h)]
+        );
+        let other = refine::TileGrid::new(640, 480);
+        assert_eq!(
+            avc420_regions(&Regions::Tiles(other), w, h),
+            vec![frame_region(w, h)]
+        );
     }
 
     /// #211: the iOS client sends two capsets this build can't parse. The log
