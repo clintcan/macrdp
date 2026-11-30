@@ -84,6 +84,16 @@ pub struct Encoder {
 /// landing on a congested link. ~24 h at 60 fps; a backstop, not a schedule.
 const VT_KEYFRAME_BACKSTOP: u32 = 5_000_000;
 
+/// Whether VideoToolbox runs in real-time mode (`kVTCompressionPropertyKey_RealTime`).
+/// On by default; `MACRDP_VT_REALTIME=0` turns it off, for an A/B
+/// (`vt_realtime_ab`, a hand-run benchmark below).
+fn vt_real_time() -> bool {
+    !matches!(
+        std::env::var("MACRDP_VT_REALTIME").as_deref(),
+        Ok("0") | Ok("false") | Ok("FALSE")
+    )
+}
+
 /// Whether the periodic keyframe is due: `frames_since_keyframe` counts the
 /// last keyframe, so with an interval of N the keyframes land on frames
 /// 0, N, 2N, … Pure; unit-tested.
@@ -585,7 +595,12 @@ mod ffi {
         // every emitted frame is immediately decodable in order — RDP
         // does not tolerate B-frames or reorder delay.
         unsafe {
-            set_bool(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue)?;
+            let real_time = if super::vt_real_time() {
+                kCFBooleanTrue
+            } else {
+                kCFBooleanFalse
+            };
+            set_bool(session, kVTCompressionPropertyKey_RealTime, real_time)?;
             set_bool(
                 session,
                 kVTCompressionPropertyKey_AllowFrameReordering,
@@ -2015,5 +2030,189 @@ mod tests {
         enc.set_keyframe_interval(6); // restored: overdue, so at once
         assert_eq!(keyframe_positions(&mut enc, 48, 13)?, vec![0, 6, 12]);
         Ok(())
+    }
+
+    /// Hand-run A/B of VideoToolbox's real-time mode, not run in CI:
+    ///
+    /// ```text
+    /// cargo test --release --bin macrdp vt_realtime_ab -- --ignored --nocapture
+    /// ```
+    ///
+    /// Encodes synthetic typing (one glyph cell changes per frame), scrolling
+    /// (the whole picture moves 6 rows per frame) and motion (a 640x360 box
+    /// changes every pixel) at 60 fps, behind an in-flight limit of 2 like the
+    /// server's: a tick with 2 frames still in the encoder is skipped. Rounds
+    /// alternate the mode's order. Reports the time from submit (BGRA in,
+    /// conversion included) to encoded output, frames shipped and skipped, and
+    /// the average frame size.
+    #[test]
+    #[ignore = "benchmark; run by hand on macOS"]
+    fn vt_realtime_ab() -> Result<()> {
+        let sizes: [(u16, u16, u32); 2] = [(3024, 1898, 25_000_000), (1920, 1080, 12_000_000)];
+        let frames: u32 = std::env::var("VT_AB_FRAMES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(360);
+        let rounds: u32 = std::env::var("VT_AB_ROUNDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(3);
+        println!(
+            "scene    size       RealTime  p50/p90/p99 ms         fps    skipped  bytes/frame"
+        );
+        for &(w, h, bitrate) in &sizes {
+            let tex = TextLike::new(usize::from(w), usize::from(h) + 6 * frames as usize + 64);
+            for scene in ["typing", "scroll", "motion"] {
+                let mut all: [(Vec<f64>, u32, u32, u64); 2] = Default::default();
+                for round in 0..rounds {
+                    let order = if round % 2 == 0 {
+                        [true, false]
+                    } else {
+                        [false, true]
+                    };
+                    for rt in order {
+                        std::env::set_var("MACRDP_VT_REALTIME", if rt { "1" } else { "0" });
+                        let r = run_scene(&tex, w, h, bitrate, scene, frames)?;
+                        let slot = &mut all[usize::from(!rt)];
+                        slot.0.extend(r.0);
+                        slot.1 += r.1;
+                        slot.2 += r.2;
+                        slot.3 += r.3;
+                    }
+                }
+                for (i, rt) in [true, false].into_iter().enumerate() {
+                    let (lat, shipped, skipped, bytes) = &mut all[i];
+                    lat.sort_by(|a, b| a.total_cmp(b));
+                    let pct = |p: f64| lat[((lat.len() - 1) as f64 * p) as usize];
+                    let secs = f64::from(frames * rounds) / 60.0;
+                    println!(
+                        "{scene:<8} {w}x{h:<5} {rt:<9} {:>5.1} / {:>5.1} / {:>5.1}    {:>5.1}  {:>7}  {:>11}",
+                        pct(0.5),
+                        pct(0.9),
+                        pct(0.99),
+                        f64::from(*shipped) / secs,
+                        skipped,
+                        *bytes / u64::from((*shipped).max(1)),
+                    );
+                }
+            }
+        }
+        std::env::remove_var("MACRDP_VT_REALTIME");
+        Ok(())
+    }
+
+    /// A tall, deterministic text-like BGRA texture: 8x12 cells, about half
+    /// holding a pseudo-random dark glyph on white.
+    struct TextLike {
+        rows: usize,
+        px: Vec<u8>,
+    }
+
+    impl TextLike {
+        fn new(w: usize, rows: usize) -> Self {
+            let mut px = vec![0xFFu8; w * rows * 4];
+            let mut seed: u32 = 0x1234_5678;
+            let mut next = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                seed >> 8
+            };
+            for cy in 0..rows / 12 {
+                for cx in 0..w / 8 {
+                    if next() % 2 == 0 {
+                        continue;
+                    }
+                    let bits = next();
+                    for y in 2..10 {
+                        for x in 1..7 {
+                            if bits >> ((y * 6 + x) % 24) & 1 == 1 {
+                                let o = ((cy * 12 + y) * w + cx * 8 + x) * 4;
+                                px[o..o + 3].copy_from_slice(&[0x20, 0x20, 0x20]);
+                            }
+                        }
+                    }
+                }
+            }
+            Self { rows, px }
+        }
+    }
+
+    /// One run: returns (latencies ms, frames shipped, ticks skipped, bytes).
+    fn run_scene(
+        tex: &TextLike,
+        w: u16,
+        h: u16,
+        bitrate: u32,
+        scene: &str,
+        frames: u32,
+    ) -> Result<(Vec<f64>, u32, u32, u64)> {
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+        let (wu, hu) = (usize::from(w), usize::from(h));
+        let stride = wu * 4;
+        let mut enc = Encoder::new(w, h, 60, bitrate, 2.0)?;
+        let rx = enc.take_receiver().expect("receiver");
+        let mut frame = tex.px[..stride * hu].to_vec();
+        let (mut submitted, mut received, mut skipped, mut bytes) = (0i64, 0u32, 0u32, 0u64);
+        let mut sent_at: HashMap<i64, Instant> = HashMap::new();
+        let mut lat = Vec::new();
+        let tick = Duration::from_nanos(16_666_667);
+        let start = Instant::now();
+        for n in 0..frames as usize {
+            // Advance the content whether or not this tick is encoded.
+            let buf: &[u8] = match scene {
+                "typing" => {
+                    let cells = wu / 8;
+                    let (cx, cy) = (n % cells, 20 + n / cells);
+                    let src = ((n * 7) % (tex.rows / 12)) * 12;
+                    for y in 0..12 {
+                        let d = ((cy * 12 + y) * wu + cx * 8) * 4;
+                        let s = ((src + y) * wu + cx * 8) * 4;
+                        frame[d..d + 32].copy_from_slice(&tex.px[s..s + 32]);
+                    }
+                    &frame
+                }
+                "scroll" => &tex.px[n * 6 * stride..(n * 6 + hu) * stride],
+                _ => {
+                    let (bx, by) = ((wu - 640) / 2, (hu - 360) / 2);
+                    for y in 0..360 {
+                        let row = ((by + y) * wu + bx) * 4;
+                        for x in 0..640 {
+                            let v = ((x + y * 3 + n * 9) ^ (x * y + n * 31)) as u8;
+                            frame[row + x * 4..row + x * 4 + 3].copy_from_slice(&[
+                                v,
+                                v.wrapping_mul(3),
+                                255 - v,
+                            ]);
+                        }
+                    }
+                    &frame
+                }
+            };
+            if submitted - i64::from(received) >= 2 {
+                skipped += 1;
+            } else {
+                sent_at.insert(submitted, Instant::now());
+                enc.encode_bgra(buf, stride, false)?;
+                submitted += 1;
+            }
+            let deadline = start + tick * (n as u32 + 1);
+            loop {
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                match rx.recv_timeout(deadline - now) {
+                    Ok(f) => {
+                        received += 1;
+                        bytes += f.data.len() as u64;
+                        if let Some(t) = sent_at.remove(&f.pts) {
+                            lat.push(t.elapsed().as_secs_f64() * 1000.0);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        Ok((lat, received, skipped, bytes))
     }
 }
