@@ -2611,7 +2611,7 @@ impl Gfx {
         // `server_handle`, which is never taken while holding ctx — the ship/ack
         // lock-order invariant). The decision extracts what the action needs here.
         let mut blank_recovery: Option<(BlankAction, GfxServerHandle, u16, u16, u32)> = None;
-        let force_keyframe = {
+        let force_keyframe = 'ctx_step: {
             let mut guard = self.ctx.lock().unwrap();
             let Some(ctx) = guard.as_mut() else {
                 return Ok(false); // no active connection
@@ -2913,6 +2913,14 @@ impl Gfx {
                         );
                     }
                 }
+            }
+            // A recovery action is armed. The action below drops this capture
+            // anyway, so skip the drain and the throttles: their early returns
+            // would lose the action, and `blank_recovery_attempts` already
+            // counts it, so the detector would not fire it again. An armed
+            // `need_keyframe` stays set for the next capture.
+            if blank_recovery.is_some() {
+                break 'ctx_step false;
             }
             // Manual-resync drain (the Ctrl+Alt+Shift+R hotkey): hold new
             // captures until the client's decoder has emptied, then let the
@@ -7919,6 +7927,59 @@ mod tests {
             assert!(*clock >= ready_at, "clock {i} still counts the login");
         }
         assert!(ctx.epoch.elapsed() < gfx.blank_params.arm_delay);
+    }
+
+    /// The bug (live, 2026-12-01, Windows 10 mstsc): a drop was armed while the
+    /// drop-to-latest throttle was dropping captures. The throttle returned
+    /// first, so the drop never ran, and the counted attempt kept the detector
+    /// from firing it again.
+    #[test]
+    fn an_armed_blank_drop_runs_when_the_pipeline_is_full() {
+        let mut gfx = gfx_with_context();
+        gfx.blank_recovery_enabled = true;
+        gfx.blank_params.reactivate = false;
+        gfx.blank_params.max_attempts = 1; // the first fire is the drop
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        *gfx.sender.lock().unwrap() = Some(tx);
+        let (w, h) = (64u16, 64u16);
+        {
+            let mut guard = gfx.ctx.lock().unwrap();
+            let ctx = guard.as_mut().unwrap();
+            ctx.is_ready = true;
+            ctx.client_supports_avc = true;
+            ctx.surface_id = Some(1);
+            ctx.dims = (w, h);
+            ctx.encoder = Some(Encoder::new(w, h, 30, 1_000_000, 2.0).unwrap());
+            // A blank client: acks flow, every QoE report is zero, past the
+            // wall-clock wait.
+            ctx.egfx_acks_seen = true;
+            ctx.qoe.zero_streak = 10;
+            ctx.qoe.reports_since_reset = 10;
+            ctx.qoe.zeros_since_reset = 10;
+            let ten_s_ago = Instant::now() - Duration::from_secs(10);
+            ctx.first_frame_at = Some(ten_s_ago);
+            ctx.last_nonzero_qoe_at = ten_s_ago;
+            ctx.last_blank_recovery_at = ten_s_ago;
+            // The VT/ship pipeline is full: the throttle drops this capture.
+            ctx.submitted
+                .store(u64::from(gfx.max_in_flight), Ordering::Relaxed);
+            ctx.shipped.store(0, Ordering::Relaxed);
+        }
+        let bgra = vec![0u8; usize::from(w) * usize::from(h) * 4];
+        let stride = usize::from(w) * 4;
+        assert!(gfx.submit_bgra(&bgra, stride, false, false).unwrap());
+        let attempts = gfx
+            .ctx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .blank_recovery_attempts;
+        assert_eq!(attempts, 1);
+        assert!(
+            matches!(rx.try_recv(), Ok(ServerEvent::Quit(_))),
+            "the armed drop did not run"
+        );
     }
 
     /// The bug (live, 2026-11-25): EGFX was ready 6 s before the first frame
