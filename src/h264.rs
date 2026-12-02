@@ -235,6 +235,10 @@ struct ConnectionContext {
     /// macOS does, so its zero decode+render time doesn't mean "not presenting"
     /// and blank recovery stays off for this connection ([`advertises_egfx_beyond_mac_client`]).
     newer_egfx_client: bool,
+    /// The client's newest advertised EGFX version is V10.6 or older (mstsc),
+    /// see [`advertises_egfx_up_to_v10_6`]. Selects the count latch and the
+    /// fast-path lapse of the blank detector.
+    egfx_up_to_v10_6: bool,
     /// Channel-level decline, shared with this connection's `GfxDvcBridge`
     /// (`with_decline_flag`). Set true in `on_ready` when the client
     /// advertised EGFX but no AVC420 support: the bridge then discards ALL
@@ -854,7 +858,9 @@ struct BlankRecoveryParams {
     /// 4.4 s on a moving screen (~5.7 reports/s), by this lapse at about 6.4 s
     /// at 2.5 reports/s, and at about 53 s on a static screen (~0.3 reports/s;
     /// the count path alone: about 80 s). The time is RTT-scaled like
-    /// `blank_max_wait`. Default `(16, 6 s)`, no env knob.
+    /// `blank_max_wait`. Default `(16, 6 s)`, no env knob. Only for a client
+    /// whose newest EGFX version is V10.6 or older ([`advertises_egfx_up_to_v10_6`]);
+    /// the capture loop sets `(0, 0)` (no lapse) for the others.
     lapse: (u64, Duration),
     /// Reconnect-storm guard: if this many CONSECUTIVE connections all ended in
     /// a blank-recovery drop (no connection in between ever presented a frame),
@@ -1090,8 +1096,24 @@ impl QoeEvidence {
 /// reactivated and 1 of them was dropped. A frozen or blank session reports
 /// zero on every frame, so a count of nonzero reports separates the two as
 /// well as a run does.
-fn should_latch_presented_clean(qoe: &QoeEvidence, attempts: u32, min_render_reports: u64) -> bool {
-    !qoe.presented_clean && attempts == 0 && qoe.nonzero_since_reset() >= min_render_reports
+///
+/// The count applies only to a client whose newest advertised EGFX version is
+/// V10.6 or older (`count_nonzero`, mstsc: [`advertises_egfx_up_to_v10_6`]).
+/// Other clients still need a run: Windows App for macOS can send stray
+/// nonzero reports while its window is black (2 before the first attempt on
+/// 2026-07-23), so a count could latch a real blank.
+fn should_latch_presented_clean(
+    qoe: &QoeEvidence,
+    attempts: u32,
+    min_render_reports: u64,
+    count_nonzero: bool,
+) -> bool {
+    let nonzero = if count_nonzero {
+        qoe.nonzero_since_reset()
+    } else {
+        qoe.nonzero_streak
+    };
+    !qoe.presented_clean && attempts == 0 && nonzero >= min_render_reports
 }
 
 /// Decide whether to run a blank-recovery attempt. Pure (counters + Durations,
@@ -1257,7 +1279,8 @@ fn should_blank_recover(
     // nonzero report. Live 2026-12-02, Windows 10 mstsc: healthy sessions with
     // 1-3 nonzero reports in their first seconds (never 3 in a row) were
     // reactivated by the fast path on the next zero report, and one was then
-    // dropped while its picture moved.
+    // dropped while its picture moved. For clients that are not mstsc the
+    // caller sets the lapse to (0, 0), which always holds.
     let lapsed = qoe.nonzero_since_reset() == 0
         || (qoe.zero_streak >= p.lapse.0 && since_last_nonzero >= p.lapse.1);
     let blank_evidence = qoe.zero_streak >= count_threshold
@@ -1319,6 +1342,24 @@ fn advertises_egfx_beyond_mac_client(versions: impl IntoIterator<Item = u32>) ->
     versions
         .into_iter()
         .any(|v| v > MAC_WINDOWS_APP_NEWEST_EGFX)
+}
+
+/// Whether the newest EGFX version the client advertised is V10.6
+/// (0x000A0600) or older, as mstsc on Windows 10 and 11 does. These clients
+/// mix zero `timeDiffEDR` reports with nonzero ones while they present, so the
+/// blank detector counts their nonzero reports ([`should_latch_presented_clean`])
+/// and needs a lapse ([`BlankRecoveryParams::lapse`]) before the wall-clock fast
+/// path. Windows App for macOS advertises 0x000B0101 and keeps the run rule.
+/// An empty list is false. Pure, unit-tested.
+fn advertises_egfx_up_to_v10_6(versions: impl IntoIterator<Item = u32>) -> bool {
+    let mut any = false;
+    for v in versions {
+        if v > 0x000A_0600 {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 /// The blank detector's per-connection gate: [`blank_rtt_gate`], except that a
@@ -2855,7 +2896,14 @@ impl Gfx {
                         Some(_) => {} // LAN — nothing to say, keep checking cheaply
                     }
                 }
-                let effective_params = gate.map(|m| blank_params_scaled(&self.blank_params, m));
+                let effective_params = gate.map(|m| {
+                    let mut p = blank_params_scaled(&self.blank_params, m);
+                    if !ctx.egfx_up_to_v10_6 {
+                        // The lapse is for mstsc only; (0, 0) always holds.
+                        p.lapse = (0, Duration::ZERO);
+                    }
+                    p
+                });
                 let now = Instant::now();
                 let since_first_frame = ctx.blank_clock(now);
                 // `gate == None` (disarmed: link too slow) skips detection but
@@ -4598,6 +4646,7 @@ impl Gfx {
             need_keyframe: true,
             client_supports_avc: false,
             newer_egfx_client: false,
+            egfx_up_to_v10_6: false,
             egfx_declined: egfx_declined.clone(),
             submitted: Arc::new(AtomicU64::new(0)),
             shipped: Arc::new(AtomicU64::new(0)),
@@ -4777,9 +4826,11 @@ impl GraphicsPipelineHandler for GfxHandler {
         );
         let newer_egfx_client =
             advertises_egfx_beyond_mac_client(pdu.0.iter().map(|raw| raw.version.0));
+        let egfx_up_to_v10_6 = advertises_egfx_up_to_v10_6(pdu.0.iter().map(|raw| raw.version.0));
         if let Some(ctx) = self.ctx.lock().unwrap().as_mut() {
             ctx.client_supports_avc = supports_avc;
             ctx.newer_egfx_client = newer_egfx_client;
+            ctx.egfx_up_to_v10_6 = egfx_up_to_v10_6;
         }
     }
 
@@ -4986,6 +5037,7 @@ impl GraphicsPipelineHandler for GfxHandler {
                 &ctx.qoe,
                 ctx.blank_recovery_attempts,
                 ctx.min_render_reports,
+                ctx.egfx_up_to_v10_6,
             ) {
                 ctx.qoe.presented_clean = true;
                 debug!(
@@ -7840,34 +7892,62 @@ mod tests {
         // 3rd nonzero report (the 5th report, ~1 s in) latches.
         assert!(qoe_from(&MSTSC_FS_HEALTHY).max_nonzero_streak < 3);
         let first_latch = (1..=MSTSC_FS_HEALTHY.len())
-            .find(|&n| should_latch_presented_clean(&qoe_from(&MSTSC_FS_HEALTHY[..n]), 0, 3));
+            .find(|&n| should_latch_presented_clean(&qoe_from(&MSTSC_FS_HEALTHY[..n]), 0, 3, true));
         assert_eq!(first_latch, Some(5));
         // A frozen session (zero on every report) never latches.
-        assert!(!should_latch_presented_clean(&qoe_from(&[0; 70]), 0, 3));
+        assert!(!should_latch_presented_clean(
+            &qoe_from(&[0; 70]),
+            0,
+            3,
+            true
+        ));
         // Nonzero reports after a recovery attempt never latch (#172).
         assert!(!should_latch_presented_clean(
             &qoe_from(&MSTSC_FS_HEALTHY),
             1,
-            3
+            3,
+            true
         ));
         // Already latched: nothing to do.
         let mut q = qoe_from(&MSTSC_FS_HEALTHY);
         q.presented_clean = true;
-        assert!(!should_latch_presented_clean(&q, 0, 3));
+        assert!(!should_latch_presented_clean(&q, 0, 3, true));
+        // Without the count (not mstsc), the same reports need a run of 3.
+        assert!(!should_latch_presented_clean(
+            &qoe_from(&MSTSC_FS_HEALTHY),
+            0,
+            3,
+            false
+        ));
+        assert!(should_latch_presented_clean(
+            &qoe_from(&[0, 4, 9, 6]),
+            0,
+            3,
+            false
+        ));
     }
 
     /// Replay recorded QoE reports `(ms since EGFX ready, timeDiffEDR)` through
     /// the latch and the detector with the production fast-path values, as the
     /// capture loop would (checked every 50 ms, no attempt yet). Returns the
     /// time of the first recovery in ms, or `None` (latched, or no fire
-    /// before `end_ms`).
+    /// before `end_ms`). The client is mstsc (EGFX V10.6 or older).
     fn replay_first_fire(reports: &[(u64, u16)], end_ms: u64) -> Option<u64> {
-        let p = BlankRecoveryParams {
+        replay_first_fire_as(reports, end_ms, true)
+    }
+
+    /// [`replay_first_fire`] for a client that is mstsc (`up_to_v10_6`) or
+    /// not; the capture loop drops the lapse for the latter.
+    fn replay_first_fire_as(reports: &[(u64, u16)], end_ms: u64, up_to_v10_6: bool) -> Option<u64> {
+        let mut p = BlankRecoveryParams {
             min_qoe_reports: 24,
             blank_max_wait: ms(4000),
             blank_min_reports: 1,
             ..blank_params()
         };
+        if !up_to_v10_6 {
+            p.lapse = (0, Duration::ZERO);
+        }
         let mut q = QoeEvidence::default();
         let mut last_nonzero = 0;
         let mut next = 0;
@@ -7879,7 +7959,7 @@ mod tests {
                 if dr > 0 {
                     last_nonzero = at;
                 }
-                if should_latch_presented_clean(&q, 0, p.min_render_reports) {
+                if should_latch_presented_clean(&q, 0, p.min_render_reports, up_to_v10_6) {
                     q.presented_clean = true;
                 }
                 next += 1;
@@ -8061,6 +8141,47 @@ mod tests {
         // the 24th of the count path (~79 s).
         let stat = replay_first_fire(&frozen_start(&[1], 3300, 40), 120_000).unwrap();
         assert!((52_900..=53_500).contains(&stat), "{stat}");
+    }
+
+    #[test]
+    fn windows_app_blank_with_stray_nonzero_reports_is_recovered() {
+        // Windows App for macOS can send stray nonzero reports while its window
+        // is black (2026-07-23: 2 before the first attempt). Here: 2 stray
+        // reports, zeros, and a third stray report before 4 s.
+        let shape = frozen_start(&[0, 9, 0, 0, 6, 0, 0, 0, 0, 0, 5], 300, 100);
+        // Not mstsc: no run of 3, so no latch, and the fast path fires at 4 s
+        // as on main.
+        assert_eq!(replay_first_fire_as(&shape, 30_000, false), Some(4000));
+        // As mstsc, the same reports latch (3 in total).
+        assert_eq!(replay_first_fire_as(&shape, 30_000, true), None);
+        // With only the first 2 stray reports, not mstsc: no lapse wait.
+        let two = frozen_start(&[0, 9, 0, 0, 6], 300, 100);
+        assert_eq!(replay_first_fire_as(&two, 30_000, false), Some(4000));
+    }
+
+    #[test]
+    fn egfx_up_to_v10_6_selects_mstsc() {
+        // mstsc on Windows 10 22H2 and Windows 11 (logged 2026-12-02).
+        let mstsc = [
+            0x0008_0004,
+            0x0008_0105,
+            0x000A_0002,
+            0x000A_0100,
+            0x000A_0200,
+            0x000A_0301,
+            0x000A_0400,
+            0x000A_0502,
+            0x000A_0600,
+        ];
+        assert!(advertises_egfx_up_to_v10_6(mstsc));
+        // Windows App for macOS: up to 0x000B0101.
+        assert!(!advertises_egfx_up_to_v10_6([
+            0x000A_0600,
+            0x000A_0701,
+            0x000B_0101
+        ]));
+        assert!(!advertises_egfx_up_to_v10_6([0x000A_0601]));
+        assert!(!advertises_egfx_up_to_v10_6([]));
     }
 
     #[test]
