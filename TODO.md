@@ -12,11 +12,10 @@ then delete; promote a parked item to *In flight* when work actually starts.
   upgraded its plist itself; rollback `~/macrdp-0.12.0-apps-bak`).
 - [x] **VideoToolbox RealTime A/B: #336 merged 2026-11-30** (`MACRDP_VT_REALTIME=0` + the `vt_realtime_ab`
   benchmark; default stays on: off is a third to half faster on a quiet Mac, 4x worse with every core busy).
-- [ ] **#332 (rophy): coloured text faded under H.264 (4:2:0 chroma).** His fix: re-send few-colour tiles
-  losslessly with ClearCodec ~200 ms after the screen settles (59.5 dB text rows vs 20.7 on FreeRDP).
-  IronRDP has `ironrdp-graphics::clearcodec::ClearCodecEncoder` (in our fork base too). Reply drafted
-  inviting a PR with mstsc results, clean replacement by the next H.264 frame, cost + congestion
-  hold-back, multi-monitor/HiDPI/flush-frame checks, an off switch.
+- [x] **#332 fixed by rophy's #341 (merged 2026-12-01):** few-colour tiles re-sent losslessly with ClearCodec
+  when the screen is quiet (single-monitor; off with `--no-lossless-text`/`LOSSLESS_TEXT=0`; off for
+  multi-monitor, `--capture-nv12`, EGFX on lossy UDP). Live-checked on Windows App for macOS at 2x on the
+  mini. Note: every H.264 frame now carries changed-tile regions. The mini runs it (v0.13.0-8-g4285bc1).
 - [ ] **Fast connect: #337 + follow-ups #338 merged 2026-11-30.** Mini, first connects: EGFX ready 7.0 ->
   1.2-1.6 s, first picture 7.5 -> ~5 s. Live-testing found three follow-ups, all in #338: the start-up
   backoff (fast link + Unknown trend = Flat below the 400 ms ceiling), surfaces recreated after a mid-session
