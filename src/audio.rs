@@ -394,18 +394,9 @@ async fn capture_loop(
 
     // SCK only delivers 8/16/24/48 kHz. We capture at 48 and resample to the
     // advertised SAMPLE_RATE (44.1 kHz) so the client plays at its native rate
-    // without internal resampling. Chunk size matches a typical SCK audio
-    // buffer (~21 ms at 48 kHz) — input is buffered until we have a full
-    // chunk, then fed to the resampler.
-    const RESAMPLE_CHUNK: usize = 1024;
-    let mut resampler = rubato::FftFixedIn::<f32>::new(
-        SCK_SAMPLE_RATE as usize,
-        SAMPLE_RATE as usize,
-        RESAMPLE_CHUNK,
-        1,
-        CHANNELS as usize,
-    )
-    .map_err(|e| anyhow!("rubato resampler init: {e}"))?;
+    // without internal resampling. Input is buffered until we have a full
+    // chunk (`RESAMPLE_CHUNK`), then fed to the resampler.
+    let mut resampler = new_resampler()?;
     let mut input_buf: [Vec<f32>; 2] = [
         Vec::with_capacity(RESAMPLE_CHUNK * 2),
         Vec::with_capacity(RESAMPLE_CHUNK * 2),
@@ -477,8 +468,8 @@ async fn capture_loop(
     let mut suppressed_since: Option<std::time::Instant> = None;
 
     // SCK delivery-rate measurement. The vendor server's audio-lag model
-    // assumes one Wave = `WAVE_MS = 1024/48 = 21.33 ms` of real audio,
-    // which is only true if SCK actually delivers at 48 kHz. Some
+    // takes a PCM wave's play time from its byte length at 44.1 kHz, which
+    // matches real audio only if SCK actually delivers at 48 kHz. Some
     // configurations (system audio rate ≠ requested capture rate) cause
     // SCK to deliver samples at a different effective rate while still
     // *reporting* 48 kHz in the format description, which manifests as
@@ -652,9 +643,9 @@ async fn capture_loop(
                 } else {
                     0.0
                 };
-                // Server's vendored audio-lag model assumes each wave is exactly
-                // 1024/48 = 21.33 ms. If avg_wave_samples / SAMPLE_RATE * 1000
-                // differs from that, the model drifts.
+                // One PCM wave is RESAMPLE_CHUNK/48 = 20 ms of real audio. If
+                // avg_wave_samples / SAMPLE_RATE * 1000 differs from that, SCK
+                // does not deliver at the rate it reports.
                 let avg_wave_ms = if waves_emitted > 0 {
                     avg_wave_samples / f64::from(SAMPLE_RATE) * 1000.0
                 } else {
@@ -673,7 +664,7 @@ async fn capture_loop(
                     wire_kbps,
                     silent_skipped,
                     codec = if use_aac { "aac" } else { "pcm" },
-                    model_wave_ms = 1024.0 / 48.0,
+                    model_wave_ms = RESAMPLE_CHUNK as f64 / 48.0,
                     "audio capture rates"
                 );
                 samples_received = 0;
@@ -786,7 +777,7 @@ async fn capture_loop(
 
                     // Lazy resolve both senders on first need. If set_sender /
                     // set_audio_sender haven't populated their Mutexes yet, retry
-                    // next iteration — at 48 kHz / 1024 samples this is ~21 ms
+                    // next iteration — at 48 kHz / 960 samples this is 20 ms
                     // later.
                     if audio_s.is_none() {
                         audio_s = audio_sender.lock().unwrap().clone();
@@ -925,14 +916,41 @@ fn planar_f32_to_interleaved_i16(planar: &[Vec<f32>]) -> Vec<u8> {
     out
 }
 
-/// Silent chunks (21.3 ms each: 1024 frames in at 48 kHz) still sent after a
-/// sound ends, before the waves pause (~171 ms). Without them the client's
+/// Resampler input chunk in frames at 48 kHz: one SCK audio buffer (960
+/// frames, 20 ms). A chunk waits until its last frame has arrived, so a chunk
+/// larger than the SCK buffer holds part of a buffer back until the next one
+/// (it was 1024: up to one more 20 ms buffer).
+#[cfg(any(target_os = "macos", test))]
+const RESAMPLE_CHUNK: usize = 960;
+
+/// FFT sub-chunks per chunk. The FFT resampler delays its output by about half
+/// a sub-chunk: 1 sub-chunk of 1024 frames gave 514 output frames (11.7 ms);
+/// 3 sub-chunks of 320 give 147 (3.3 ms). Measured with rubato 0.16.2.
+#[cfg(any(target_os = "macos", test))]
+const RESAMPLE_SUB_CHUNKS: usize = 3;
+
+/// The 48 kHz -> 44.1 kHz resampler of the capture loop.
+#[cfg(any(target_os = "macos", test))]
+fn new_resampler() -> anyhow::Result<rubato::FftFixedIn<f32>> {
+    rubato::FftFixedIn::<f32>::new(
+        SCK_SAMPLE_RATE as usize,
+        SAMPLE_RATE as usize,
+        RESAMPLE_CHUNK,
+        RESAMPLE_SUB_CHUNKS,
+        CHANNELS as usize,
+    )
+    .map_err(|e| anyhow::anyhow!("rubato resampler init: {e}"))
+}
+
+/// Silent chunks (20 ms each: `RESAMPLE_CHUNK` frames in at 48 kHz) still sent
+/// after a sound ends, before the waves pause (180 ms; it was 8 chunks of
+/// 21.3 ms, ~171 ms, before the chunk became 960 frames). Without them the client's
 /// queue runs empty right after the last sound: FreeRDP 3.30 (ALSA) then cut
 /// the end of the sound at a non-zero sample, a click, in 6 of 20 tries (0 of
 /// 12 with 8 chunks; 2026-10-21, 3 s tone recorded at the client). Costs
 /// ~30 KB per sound end.
 #[cfg(any(target_os = "macos", test))]
-const SILENCE_TAIL_CHUNKS: u32 = 8;
+const SILENCE_TAIL_CHUNKS: u32 = 9;
 
 /// What `SilenceGate::decide` does with one resampled chunk.
 #[cfg(any(target_os = "macos", test))]
@@ -1008,6 +1026,18 @@ fn float_to_i16(v: f32) -> i16 {
 
 #[cfg(test)]
 mod tests {
+    use rubato::Resampler;
+
+    /// The resampler takes one SCK buffer per chunk and delays its output by
+    /// less than 4 ms (1024 frames and 1 sub-chunk: 11.7 ms).
+    #[test]
+    fn the_resampler_adds_little_delay() {
+        let r = new_resampler().unwrap();
+        assert_eq!(r.input_frames_next(), 960);
+        let delay_ms = r.output_delay() as f64 * 1000.0 / f64::from(SAMPLE_RATE);
+        assert!(delay_ms < 4.0, "{delay_ms} ms");
+    }
+
     use super::*;
 
     #[test]
