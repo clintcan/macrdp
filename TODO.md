@@ -24,9 +24,9 @@ then delete; promote a parked item to *In flight* when work actually starts.
   blank detector latches on 3 nonzero QoE reports in total (not in a row) and the 4 s fast path needs a lapse;
   Windows App for macOS keeps the run rule (replay test of the 2026-07-23 blank still recovers). Windows 10
   mstsc live: 0 false recoveries in 40 connects (was 10 of 40). The storm guard also resets on a clean latch.
-- [ ] **#344 merged 2026-12-03 (rophy): audio ~25 ms sooner** (resampler chunk 960 frames = one SCK buffer,
-  3 FFT sub-chunks: 3.3 ms delay instead of 11.7; silence tail 9 x 20 ms). Measured on FreeRDP only: **listen
-  on mstsc with AAC, and with lossy UDP audio**, before the next release.
+- [x] **#344 merged 2026-12-03 (rophy): audio ~25 ms sooner** (resampler chunk 960 frames = one SCK buffer,
+  3 FFT sub-chunks: 3.3 ms delay instead of 11.7; silence tail 9 x 20 ms). rophy measured FreeRDP; live-checked
+  2026-12-03 on Windows 11 mstsc (build 26100) against main 7054992: AAC over the lossy UDP tunnel, sounds fine.
 - [ ] **Fast connect: #337 + follow-ups #338 merged 2026-11-30.** Mini, first connects: EGFX ready 7.0 ->
   1.2-1.6 s, first picture 7.5 -> ~5 s. Live-testing found three follow-ups, all in #338: the start-up
   backoff (fast link + Unknown trend = Flat below the 400 ms ceiling), surfaces recreated after a mid-session
