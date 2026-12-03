@@ -329,6 +329,10 @@ multitransport client, a successful NLA for (18), and (20)'s placement in `clien
 
 ### Porting notes for the next rebase
 
+- **Drops at the next rebase (merged upstream, 2026-12-03):** (14) → `GraphicsPipelineHandler::accept_capabilities`
+  (#2590; move macrdp's decision there from `on_ready` and delete `GfxDvcBridge::with_decline_flag`), (18) →
+  upstream `on_authenticated` (#2577), (30) (#2465), (37) (#2535). Also arriving: rdpdr `1e0313b3` (never
+  unlink a file renamed onto itself).
 - Keep upstream code as upstream wrote it. Put macrdp code in macrdp's files (`macrdp.rs` and the
   channel modules) and mark each hook edit in an upstream file with `(macrdp N)`.
 - Prefer upstream extension points (channel factories, `CreateDynamicChannel`, `ConnectionHandler`

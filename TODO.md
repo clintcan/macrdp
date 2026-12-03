@@ -92,10 +92,12 @@ then delete; promote a parked item to *In flight* when work actually starts.
     I/O off the connection loop, `mkdtemp` staging, capture-stop recovery, `SACLockScreenImmediate` for
     `--lock-on-disconnect`, and an opt-in File Provider paste. Not its power-default flip (`caffeinate
     -ims`) or per-session virtual display without live evidence.
-  - **Upstream IronRDP:** #2489 (ours: server-side connect-time auto-detect), #2514 (ours: cliprdr's
-    `initiate_file_copy` length check and silent renumbering), #2465 (glamberson: drops our divergence
-    (30)), #2477 (zrip for QOIZ; its author bumped zstd-safe to 7.4 as we asked, worth a thank-you). No
-    maintainer replies yet.
+  - **Upstream IronRDP (2026-12-03):** open issues #2489 (ours: server-side connect-time auto-detect,
+    divergence (35)) and #2514 (ours: cliprdr's `initiate_file_copy` length check and silent renumbering),
+    no maintainer replies yet. Merged and retiring divergences at the next fork rebase: #2465 (30),
+    #2535 (37), #2577 (18, closes #1484), #2590 (14). #2477 (zrip for QOIZ) merged 2026-11-30.
+    Next small upstream candidates: client name/build in `ConnectionInfo` (server 20 + acceptor 4) and
+    a setter for the multitransport protocol (acceptor 5).
   - **Cursor:** honour macOS's hidden flag without hiding the pointer while typing (Firefox's full-screen
     video; see known-quirks and the saved patch).
 
@@ -815,6 +817,16 @@ then delete; promote a parked item to *In flight* when work actually starts.
 - **Printer redirection (RDPDR printer device).** Not implemented; no current demand.
 
 ## Upstreaming watch (no action unless a release lands)
+
+- **▶ UPDATE 2026-12-03 — supersedes the 2026-09-16 note below.** Four divergences are merged upstream
+  and drop at the next fork rebase (22 → 18): (30) #2465 (glamberson, 41e777e4), (37) #2535 (13a0ffaf),
+  (18) #2577 (5d523a31, closes #1484), (14) #2590 (173761a4, `GraphicsPipelineHandler::accept_capabilities`).
+  At the rebase: (14) needs `h264.rs` to return `client_supports_avc` from the new hook and the bridge flag
+  removed, then a live check (Windows App for Android, or FreeRDP `/gfx:progressive`; Android re-verified
+  on the current build 2026-12-03); (30) check that upstream also skips the credential validator after a
+  failed cookie. Upstream's "Pull request automation" fails on every PR since 2026-12-03 00:02 UTC because
+  GitHub now blocks `pull_request_target` on public repos by default (a Devolutions setting; CI and the
+  bot review still run). Remaining candidates ranked in the `project_upstream_ironrdp_open_prs` memory.
 
 - **▶ UPDATE 2026-09-16 — supersedes the "ZERO open clintcan PRs" note below.** clintcan has 0 open
   upstream PRs and 2 open issues (#1484, #1969). Detail: the `project_upstream_ironrdp_open_prs` memory
