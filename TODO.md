@@ -16,6 +16,14 @@ then delete; promote a parked item to *In flight* when work actually starts.
   when the screen is quiet (single-monitor; off with `--no-lossless-text`/`LOSSLESS_TEXT=0`; off for
   multi-monitor, `--capture-nv12`, EGFX on lossy UDP). Live-checked on Windows App for macOS at 2x on the
   mini. Note: every H.264 frame now carries changed-tile regions. The mini runs it (v0.13.0-8-g4285bc1).
+- [x] **#343 merged 2026-12-03 (rophy):** a blank-recovery action armed while the capture was throttled (the
+  resync drain, the frame-rate floor, the throttles) returned early and was lost, already counted as an attempt,
+  so the last attempt never ran. Now an armed action skips those and runs. Unit test + live mstsc (10/10 ran).
+  Ships in the next release.
+- [ ] **#342 (rophy) open:** blank-detector latch on 3 nonzero QoE reports in total, not in a row, for Windows
+  10 mstsc (live: 0 false recoveries in 80 connects vs 1-9). Asked (2026-12-02) whether the count rule should be
+  limited to clients advertising EGFX <= V10.6, since a Windows App for macOS blank (2026-07-23) sent 2 nonzero
+  reports before any attempt. Waiting on rophy; Linux CI green, macOS CI never got a runner.
 - [ ] **Fast connect: #337 + follow-ups #338 merged 2026-11-30.** Mini, first connects: EGFX ready 7.0 ->
   1.2-1.6 s, first picture 7.5 -> ~5 s. Live-testing found three follow-ups, all in #338: the start-up
   backoff (fast link + Unknown trend = Flat below the 400 ms ceiling), surfaces recreated after a mid-session
