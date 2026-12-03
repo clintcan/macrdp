@@ -27,11 +27,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Status
 
 Functional v0 — daily-driver usable on a trusted LAN and over the internet
-(VPN/ZeroTier). **Latest release: v0.13.0** (LaunchAgent runs Interactive, not as a daemon:
-timers were 70-113 ms late, #331/#335/#339; fast connect #337 + follow-ups #338 (audio rebind, EGFX
-re-advertise recreates surfaces, start-up backoff); simpler controller #324 + user manual #325;
-rophy's keyboard/audio fixes #317-#329; antonmos's Blank-mode panels #323/#328; v0.12.0: security
-fixes #307/#308/#311/#310).
+(VPN/ZeroTier). **Latest release: v0.14.0** (rophy's lossless text over H.264 with ClearCodec #341, audio ~25 ms
+sooner #344, blank recovery: Windows 10 mstsc false recoveries #342 and lost armed attempts #343;
+v0.13.0: LaunchAgent runs Interactive #331/#335/#339, fast connect #337/#338, simpler controller #324).
 **Per-release detail — what shipped, what was verified live, the war stories — lives in
 `docs/release-history.md`; read it before reasoning about when/why something changed.**
 Release cuts update that file, the README Status (replace the **Latest** line and push the

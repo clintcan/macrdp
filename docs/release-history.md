@@ -4,6 +4,31 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v0.14.0 — Sharp text over H.264, sound sooner, steadier blank recovery
+
+Text and UI stay sharp over H.264: once the screen is quiet, macrdp re-sends the changed text tiles losslessly. Sound reaches the client about 25 ms sooner, and blank recovery no longer disturbs a healthy Windows 10 mstsc session. All four changes are by @rophy.
+
+- **Lossless text, on by default, thanks @rophy (#341).** H.264 blurs small text and thin lines. When the screen goes quiet, macrdp now sends the tiles that changed again with ClearCodec, which is lossless, so text, icons and UI edges come out exact. It works on single-monitor sessions; it's off for multi-monitor, `--capture-nv12` and H.264 over the lossy UDP tunnel, and `--no-lossless-text` (`LOSSLESS_TEXT=0`) turns it off. Every H.264 frame now also tells the client which tiles changed.
+- **Sound about 25 ms sooner, thanks @rophy (#344).** The resampler now processes each ScreenCaptureKit audio buffer as soon as it arrives instead of waiting for part of the next one, and its own delay dropped from 11.7 ms to 3.3 ms. Measured on FreeRDP: 23–27 ms less from a sound starting to the client receiving it.
+- **Blank recovery leaves a healthy Windows 10 mstsc alone, thanks @rophy (#342).** Windows 10 mstsc mixes zero and nonzero render times in its reports while it shows the desktop, which blank recovery read as a black screen: 10 of 40 fresh connects were needlessly re-handshaked and one was dropped. For mstsc-class clients (graphics capabilities up to V10.6) the detector now counts nonzero reports instead of needing three in a row; Windows App for macOS keeps the stricter rule, so a real blank on it is still recovered.
+- **Blank recovery no longer loses an armed attempt, thanks @rophy (#343).** A recovery armed while the capture was throttled (the keyframe drain, the frame-rate floor) was counted but never ran, so the last attempt could be lost and a black session stayed black.
+- **Dependency update: `pin-project-lite` 0.2.19.** 0.2.17 was yanked from crates.io; nothing in macrdp was affected.
+
+**Verified before release**
+
+- CI green on Linux and macOS (fmt, clippy, all tests, `cargo deny`, the IronRDP pin guard).
+- Lossless text: live on the Mac mini with Windows App for macOS at 2× (Retina).
+- Blank recovery: 40 Windows 10 mstsc connects with no false recovery (rophy); the recovered attempts, 10 of 10 on mstsc (rophy).
+- Audio: rophy's FreeRDP measurements; Windows 11 mstsc with AAC over the lossy UDP tunnel on a MacBook (2026-12-03).
+- Windows App for Android connected and stayed connected (graphics pipeline declined, bitmap updates) on 2026-12-03.
+- **No 48-hour soak for this release.**
+
+**Known issues**
+
+- mstsc with **Smart sizing** on can squeeze a multi-monitor session into one monitor's width; turn Smart sizing off (see the manual).
+- Multi-monitor: the Detach and Blank modes and Windows App for macOS are untested with several monitors.
+- A cursor hidden with macOS's hidden flag (Firefox's full-screen video) still shows on the client.
+
 ## v0.13.0 — Snappier sessions, a faster first connect, a simpler controller
 
 macrdp now runs as an interactive app instead of a background daemon, so its timers fire on time. The first connect after a restart shows the desktop about 2 s sooner. The controller has a simpler settings window and a user manual. Plus a round of keyboard, audio, clipboard and display fixes.
