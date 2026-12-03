@@ -461,12 +461,35 @@ fn scroll_lines(accum: i32, delta: i32) -> (i32, i32) {
     (lines.clamp(-5, 5), accum - lines * SCROLL_UNITS_PER_LINE)
 }
 
+/// One wheel unit in an ainput wheel value. FreeRDP's ainput channel sends
+/// wheel values in 16.16 fixed point: one notch (120 units) is `120 << 16`
+/// (FreeRDP 3 `freerdp_client_send_wheel_event`).
+const AINPUT_WHEEL_ONE: i64 = 1 << 16;
+
+/// Converts an ainput wheel value to whole wheel units, as the normal input
+/// path sends them. Returns the units and the fraction to keep for the next
+/// event. A reversal starts from zero.
+fn ainput_wheel_units(rest: i32, value: i32) -> (i32, i32) {
+    let total = if value != 0 && rest != 0 && (rest < 0) != (value < 0) {
+        i64::from(value)
+    } else {
+        i64::from(rest) + i64::from(value)
+    };
+    let units = total / AINPUT_WHEEL_ONE;
+    let rest = total - units * AINPUT_WHEEL_ONE;
+    // |total| <= 2^32, so |units| <= 2^16 and |rest| < 2^16: both fit.
+    (
+        i32::try_from(units).unwrap_or_default(),
+        i32::try_from(rest).unwrap_or_default(),
+    )
+}
+
 #[cfg(test)]
 mod coord_tests {
     use super::{
-        is_remappable_shortcut, layout_route, map_client_to_display, map_display_to_client,
-        remove_switcher_selection, resync_plan, scroll_lines, should_alt_q_quit,
-        should_remap_click, wheel_delta, HeldKeys, LayoutRoute, ResyncPlan,
+        ainput_wheel_units, is_remappable_shortcut, layout_route, map_client_to_display,
+        map_display_to_client, remove_switcher_selection, resync_plan, scroll_lines,
+        should_alt_q_quit, should_remap_click, wheel_delta, HeldKeys, LayoutRoute, ResyncPlan,
     };
 
     #[test]
@@ -515,6 +538,25 @@ mod coord_tests {
     #[test]
     fn scroll_saturates_instead_of_overflowing() {
         assert_eq!(scroll_lines(59, i32::MAX), (5, i32::MAX % 60));
+    }
+
+    /// FreeRDP's ainput channel sends one notch as `120 << 16`: it must
+    /// scroll as far as one notch from the normal input path (2 lines).
+    #[test]
+    fn an_ainput_notch_scrolls_like_a_normal_notch() {
+        assert_eq!(ainput_wheel_units(0, 120 << 16), (120, 0));
+        assert_eq!(ainput_wheel_units(0, -120 << 16), (-120, 0));
+        let (units, _) = ainput_wheel_units(0, 120 << 16);
+        assert_eq!(scroll_lines(0, units), (2, 0));
+    }
+
+    #[test]
+    fn ainput_fractions_add_up_and_reset_on_reversal() {
+        assert_eq!(ainput_wheel_units(0, 1 << 15), (0, 1 << 15));
+        assert_eq!(ainput_wheel_units(1 << 15, 1 << 15), (1, 0));
+        assert_eq!(ainput_wheel_units(1 << 15, -(3 << 15)), (-1, -(1 << 15)));
+        assert_eq!(ainput_wheel_units(0, i32::MIN), (-32768, 0));
+        assert_eq!(ainput_wheel_units(65535, i32::MAX), (32768, 65534));
     }
 
     #[test]
@@ -1315,6 +1357,10 @@ mod macos {
         // nearly every event truncated to zero and the scroll never moves.
         scroll_v_accum: i32,
         scroll_h_accum: i32,
+        // Fraction of a wheel unit left from ainput wheel values (16.16 fixed
+        // point). See `ainput_scroll()`.
+        ainput_v_rest: i32,
+        ainput_h_rest: i32,
         // Virtual keycodes whose key-down we intercepted as a symbolic
         // hotkey (Cmd+Tab, Cmd+Space, screencapture combos). The matching
         // key-up gets swallowed too so the focused app doesn't see a bare
@@ -1435,6 +1481,8 @@ mod macos {
                 click_middle: None,
                 scroll_v_accum: 0,
                 scroll_h_accum: 0,
+                ainput_v_rest: 0,
+                ainput_h_rest: 0,
                 consumed_keys: HashSet::new(),
                 held_keys: super::HeldKeys::default(),
                 keycode_keys: HashSet::new(),
@@ -2343,7 +2391,7 @@ mod macos {
                 // RDP's horizontal wheel is positive to the right; macOS's
                 // horizontal scroll delta is positive to the left.
                 MouseEvent::HorizontalScroll { value } => self.scroll(0, -i32::from(value)),
-                MouseEvent::Scroll { x, y } => self.scroll(y, x),
+                MouseEvent::Scroll { x, y } => self.ainput_scroll(x, y),
                 MouseEvent::RelMove { x, y } => self.move_rel(x, y),
                 _ => trace!(?event, "mouse event not implemented"),
             }
@@ -2559,6 +2607,19 @@ mod macos {
             if down && (activating_click || remap_on) {
                 update_focus_from_click(self.last_x, self.last_y, activating_click);
             }
+        }
+
+        /// A wheel event from the ainput channel (FreeRDP). Its values are
+        /// wheel units in 16.16 fixed point, so convert them to whole units
+        /// first; else one notch hits the 5-line cap. `x` is positive to the
+        /// right, as on the normal input path, so it is negated the same way.
+        fn ainput_scroll(&mut self, x: i32, y: i32) {
+            let (v, v_rest) = super::ainput_wheel_units(self.ainput_v_rest, y);
+            let (h, h_rest) = super::ainput_wheel_units(self.ainput_h_rest, x);
+            self.ainput_v_rest = v_rest;
+            self.ainput_h_rest = h_rest;
+            // |h| <= 2^16 (see `ainput_wheel_units`), so the negation cannot overflow.
+            self.scroll(v, -h);
         }
 
         fn scroll(&mut self, vertical: i32, horizontal: i32) {
