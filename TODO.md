@@ -76,14 +76,16 @@ then delete; promote a parked item to *In flight* when work actually starts.
   back = server side). After the soak: an info line every few minutes with audio sent per path and the
   UDP tunnel's last client ack.
 
-- [ ] **Connect speed measured 2026-12-04 (mini, mstsc, timing build; detail in the notes).** Plain and Shield
+- [x] **#346 merged 2026-12-04 (rophy):** FreeRDP 3's ainput wheel values (16.16 fixed point) are scaled to normal
+  wheel units, and its horizontal scroll negated: one notch now scrolls 2 lines, not 5, the right way. Unreleased.
+- [x] **Connect speed measured 2026-12-04 (mini, mstsc, timing build; detail in the notes).** Plain and Shield
   modes: auth to first frame 1.3-1.7 s; a virtual-display re-size (smaller, bigger, or the first connect after a
   restart) took 0.14-0.17 s; frames are ready ~0.8 s after auth and wait for the client's EGFX handshake, so the
   server side is at its floor. **Detach is the outlier:** its panel-disable transaction takes ~10 s inside macOS
   (in the background: it delays nothing visible, but delays the restore-windows gather and auto-unlock, and the
   panel's return on disconnect takes ~10 s too), and its one test saw a 3.55 s re-size (not reproduced).
-  Shield hides the panel in 84 ms. To do: recommend Shield over Detach in the manual; the capture's "first
-  frame delivered" debug line repeats on every frame until the encoder seeds (`seeded`), log it once.
+  Shield hides the panel in 84 ms. Done in #347 (merged 2026-12-04): the manual and features.md recommend
+  Shield over Detach, and the capture's "first frame delivered" debug line logs once per capture stream.
 - [ ] **Slow first connect after a restart: remaining part (2026-11-25).** #303 fixed the re-mode
   (last-session-size) and the blank-detector misfire. Still open: (3) below.
   Auth to first frame 15.8 s on the first connect after a macrdp restart, 0.4-0.7 s on the next two.
