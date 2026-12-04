@@ -2263,6 +2263,10 @@ pub(crate) mod macos {
         // bitmap cache starts in a known-good state; SCK's dirty rects
         // for frame 0 may not cover everything.
         seeded: bool,
+        // The "first frame delivered" debug line has been logged for this
+        // capture stream. Separate from `seeded`, which on the EGFX path stays
+        // false until the encoder takes a frame, so the line repeated per frame.
+        first_frame_logged: bool,
         // When the configured desktop size differs from the Mac's native
         // display, SCK scales the output internally but emits dirty rects
         // in *source* coordinates — they don't line up with the output
@@ -2821,6 +2825,7 @@ pub(crate) mod macos {
                 stream_config: config,
                 pending: std::collections::VecDeque::new(),
                 seeded: false,
+                first_frame_logged: false,
                 force_full_frame,
                 cursor,
                 last_cursor_poll: None,
@@ -2895,6 +2900,7 @@ pub(crate) mod macos {
                         self.stream = stream;
                         // The screen changed while the capture was down.
                         self.seeded = false;
+                        self.first_frame_logged = false;
                         tracing::info!(
                             display_id = self.display_id,
                             after_ms = started.elapsed().as_millis() as u64,
@@ -3414,7 +3420,8 @@ pub(crate) mod macos {
                 // backing (Retina) pixels with `--hidpi`, at logical points
                 // otherwise. Confirms `--hidpi` took effect and that SCK didn't
                 // silently downscale.
-                if !self.seeded {
+                if !self.first_frame_logged {
+                    self.first_frame_logged = true;
                     tracing::debug!(
                         pb_width,
                         pb_height,
