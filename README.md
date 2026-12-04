@@ -184,9 +184,15 @@ This was done to scratch an itch. There are practically no active open source RD
 
 ## Support this project
 
-macrdp is free and open source. If it's helped you out, you can buy me a coffee to help me get through the bumps — totally optional, no pressure.
+macrdp is free and open source, built and maintained by one person in their spare time. If it's helped you out, support is welcome — totally optional, no pressure.
 
 - ☕ **[Buy me a coffee on Ko-fi](https://ko-fi.com/clintcan)**
+
+It goes to what keeps macrdp working: the Apple developer membership that signs and notarizes every release, the Windows, Mac and mobile clients and USB devices it's tested against, and the time spent tracking down client-specific bugs and contributing fixes upstream to [IronRDP].
+
+**Using macrdp at work?** If your team or an MSP relies on it, a sponsorship helps keep it maintained and secure. Get in touch through the Ko-fi page to talk about sponsoring, the issues that matter most to your team, or a supported build.
+
+Other ways to help, just as welcome: report bugs with your client and its version, test releases with a client you use, or send a pull request (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## License
 
