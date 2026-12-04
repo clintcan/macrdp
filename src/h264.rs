@@ -4696,10 +4696,7 @@ impl Gfx {
             legacy_hold_expired_logged: false,
             refine: Arc::new(Mutex::new(Refine::default())),
         });
-        Some((
-            GfxDvcBridge::with_decline_flag(handle.clone(), egfx_declined),
-            handle,
-        ))
+        Some((GfxDvcBridge::new(handle.clone()), handle))
     }
 
     /// Identity of the connection whose context is active (the address of its
@@ -4868,23 +4865,36 @@ impl GraphicsPipelineHandler for GfxHandler {
                 ctx.keyframe_all();
                 info!(?negotiated, "EGFX channel ready (H.264 active)");
             } else {
+                // `accept_capabilities` declines a client without AVC420, so
+                // upstream doesn't call `on_ready` for it; stay on legacy anyway.
                 ctx.is_ready = false;
-                // Decline at the CHANNEL level, not just skip-using-it: flag
-                // the bridge to discard this connection's EGFX output so the
-                // CapabilitiesConfirm upstream just queued is never sent.
-                // Confirming the pipeline and then shipping legacy bitmap
-                // updates anyway is a protocol violation Windows App for
-                // Android (EGFX advertised with AVC_DISABLED on every capset)
-                // hard-disconnects on; an unconfirmed pipeline is the normal
-                // "not yet active" state every client renders legacy in.
-                ctx.egfx_declined.store(true, Ordering::Relaxed);
-                warn!(
-                    ?negotiated,
-                    "EGFX client advertised no AVC420 support — declining the graphics \
-                     pipeline (no CapabilitiesConfirm) and serving legacy BitmapUpdate"
-                );
             }
         }
+    }
+
+    /// Decline the graphics pipeline for a client that can't decode AVC420, at
+    /// the CHANNEL level: upstream then sends no CapabilitiesConfirm and doesn't
+    /// call `on_ready`. Confirming the pipeline and then shipping legacy bitmap
+    /// updates anyway is a protocol violation Windows App for Android (EGFX
+    /// advertised with AVC_DISABLED on every capset) hard-disconnects on; an
+    /// unconfirmed pipeline is the normal "not yet active" state every client
+    /// renders legacy in.
+    fn accept_capabilities(&mut self, negotiated: &CapabilitySet) -> bool {
+        let mut guard = self.ctx.lock().unwrap();
+        let Some(ctx) = guard.as_mut() else {
+            return true;
+        };
+        if ctx.client_supports_avc {
+            return true;
+        }
+        ctx.is_ready = false;
+        ctx.egfx_declined.store(true, Ordering::Relaxed);
+        warn!(
+            ?negotiated,
+            "EGFX client advertised no AVC420 support — declining the graphics \
+             pipeline (no CapabilitiesConfirm) and serving legacy BitmapUpdate"
+        );
+        false
     }
 
     // `_total_frames_decoded` (the client's cumulative decoded-frame count, added to
@@ -8649,18 +8659,21 @@ mod tests {
             .as_mut()
             .unwrap()
             .client_supports_avc = true;
-        GfxHandler {
+        let mut handler = GfxHandler {
             ctx: gfx.ctx.clone(),
-        }
-        .on_ready(&avc_ready());
+        };
+        assert!(handler.accept_capabilities(&avc_ready()));
+        handler.on_ready(&avc_ready());
         assert!(gfx.pipeline_ready());
         assert!(!gfx.pipeline_pending());
 
+        // A client without AVC420 is declined before `on_ready`: upstream then
+        // sends no CapabilitiesConfirm and never calls `on_ready`.
         let declined = gfx_with_context();
-        GfxHandler {
+        let mut handler = GfxHandler {
             ctx: declined.ctx.clone(),
-        }
-        .on_ready(&avc_ready()); // no AVC
+        };
+        assert!(!handler.accept_capabilities(&avc_ready())); // no AVC
         assert!(!declined.pipeline_ready());
         assert!(!declined.pipeline_pending());
 

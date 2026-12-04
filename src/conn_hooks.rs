@@ -12,6 +12,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
+use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
 use ironrdp_server::{ConnectionHandler, ConnectionInfo, PostConnectionAction, ServerError};
 
 use std::sync::Arc;
@@ -62,17 +63,34 @@ impl ConnectionHandler for ConnectionHooks {
             h.on_authenticated(success, reason);
         }
     }
+}
 
-    fn on_client_fingerprint(
-        &mut self,
-        client_name: &str,
-        rdp_version: u32,
-        client_build: u32,
-        platform: &str,
-    ) {
-        for h in &mut self.0 {
-            h.on_client_fingerprint(client_name, rdp_version, client_build, platform);
-        }
+/// The client's platform from its General capability set, formatted as the
+/// fingerprint log and the audit event have always shown it
+/// (`MajorPlatformType(0x06-OSX)/MinorPlatformType(0x00-UNSPECIFIED)`), or
+/// `unknown` when the client sent none.
+pub fn client_platform(info: &ConnectionInfo) -> String {
+    info.client_general_capabilities.as_ref().map_or_else(
+        || "unknown".to_owned(),
+        |g| format!("{:?}/{:?}", g.major_platform_type, g.minor_platform_type),
+    )
+}
+
+/// Logs which client connected, once per connection (not on a reactivation):
+/// the name, RDP version and build from its GCC Client Core Data and the platform
+/// from its General capability set. Informational: a client can claim anything.
+/// mstsc sends the real Windows build; FreeRDP hardcodes build 2600.
+pub struct FingerprintLogHook;
+
+impl ConnectionHandler for FingerprintLogHook {
+    fn on_connection_info(&mut self, info: &ConnectionInfo) {
+        tracing::info!(
+            client_name = %info.client_name,
+            rdp_version = format_args!("{:#x}", info.client_version.0),
+            client_build = info.client_build,
+            platform = %client_platform(info),
+            "client fingerprint"
+        );
     }
 }
 
@@ -131,28 +149,22 @@ impl ConnectionHandler for AdoptResetHook {
 
 /// Publishes the client's keyboard-layout id (KLID, from its GCC Client Core Data)
 /// and whether the client runs on macOS, so the input handler can auto-select a
-/// matching non-US layout when `--keyboard-layout` isn't given. The server
-/// reports the fingerprint of the served connection just before its
-/// `on_connection_info`, and not on a reactivation.
+/// matching non-US layout when `--keyboard-layout` isn't given. Both come from
+/// `on_connection_info`, once per served connection and not on a reactivation.
 pub struct KeyboardLayoutHook(pub SharedKeyboardLayout);
 
-/// Whether a formatted General-capset platform (`MajorPlatformType(0x06-OSX)/…`)
-/// is macOS.
-fn is_mac_platform(platform: &str) -> bool {
-    platform
-        .split('/')
-        .next()
-        .is_some_and(|major| major.ends_with("-OSX)"))
+/// Whether the client's General capability set says macOS.
+fn is_mac_client(info: &ConnectionInfo) -> bool {
+    info.client_general_capabilities
+        .as_ref()
+        .is_some_and(|g| g.major_platform_type == MajorPlatformType::OSX)
 }
 
 impl ConnectionHandler for KeyboardLayoutHook {
-    fn on_client_fingerprint(&mut self, _: &str, _: u32, _: u32, platform: &str) {
+    fn on_connection_info(&mut self, info: &ConnectionInfo) {
         self.0
             .mac_client
-            .store(is_mac_platform(platform), Ordering::Relaxed);
-    }
-
-    fn on_connection_info(&mut self, info: &ConnectionInfo) {
+            .store(is_mac_client(info), Ordering::Relaxed);
         self.0.klid.store(info.keyboard_layout, Ordering::Relaxed);
         tracing::debug!(
             klid = info.keyboard_layout,
@@ -267,10 +279,6 @@ mod tests {
         fn on_authenticated(&mut self, _success: bool, _reason: Option<&str>) {
             self.calls.fetch_add(1, Ordering::SeqCst);
         }
-
-        fn on_client_fingerprint(&mut self, _: &str, _: u32, _: u32, _: &str) {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-        }
     }
 
     fn probe(accept: bool, stop: bool) -> (Box<dyn ConnectionHandler>, Arc<AtomicUsize>) {
@@ -328,13 +336,12 @@ mod tests {
         assert!(hooks.on_accept(PEER));
         hooks.on_connection_info(&info(0x0409));
         hooks.on_authenticated(true, None);
-        hooks.on_client_fingerprint("pc", 0x0008_0004, 22621, "WINDOWS");
         assert_eq!(
             hooks.on_disconnected(PEER, Duration::from_secs(1), None),
             PostConnectionAction::Continue
         );
-        assert_eq!(a_calls.load(Ordering::SeqCst), 5);
-        assert_eq!(b_calls.load(Ordering::SeqCst), 5);
+        assert_eq!(a_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(b_calls.load(Ordering::SeqCst), 4);
     }
 
     #[test]
@@ -362,23 +369,15 @@ mod tests {
     fn the_keyboard_layout_reaches_the_shared_cell() {
         let cell: SharedKeyboardLayout = Arc::default();
         let mut hooks = ConnectionHooks::new(vec![Box::new(KeyboardLayoutHook(cell.clone()))]);
-        hooks.on_client_fingerprint(
-            "mac",
-            0x0008_0005,
-            68687,
-            "MajorPlatformType(0x06-OSX)/MinorPlatformType(0x00-UNSPECIFIED)",
-        );
-        hooks.on_connection_info(&info(0x0809));
+        let mut mac = info(0x0809);
+        mac.client_general_capabilities = Some(tests_support::general(MajorPlatformType::OSX));
+        hooks.on_connection_info(&mac);
         assert_eq!(cell.klid.load(Ordering::SeqCst), 0x0809);
         assert!(cell.mac_client.load(Ordering::SeqCst));
         // The next connection is from a Linux client.
-        hooks.on_client_fingerprint(
-            "pc",
-            0x0008_0011,
-            18363,
-            "MajorPlatformType(0x04-UNIX)/MinorPlatformType(0x07-NATIVE_XSERVER)",
-        );
-        hooks.on_connection_info(&info(0x040C));
+        let mut linux = info(0x040C);
+        linux.client_general_capabilities = Some(tests_support::general(MajorPlatformType::UNIX));
+        hooks.on_connection_info(&linux);
         assert_eq!(cell.klid.load(Ordering::SeqCst), 0x040C);
         assert!(!cell.mac_client.load(Ordering::SeqCst));
     }
@@ -395,5 +394,36 @@ mod tests {
         // A later client that sends no scale clears the previous one.
         hooks.on_connection_info(&info(0x0409));
         assert_eq!(cell.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_client_platform_keeps_the_logged_format() {
+        let mut mac = info(0x0409);
+        assert_eq!(client_platform(&mac), "unknown");
+        mac.client_general_capabilities = Some(tests_support::general(MajorPlatformType::OSX));
+        assert_eq!(
+            client_platform(&mac),
+            "MajorPlatformType(0x06-OSX)/MinorPlatformType(0x00-UNSPECIFIED)"
+        );
+    }
+}
+
+/// Test helpers shared with other modules' tests.
+#[cfg(test)]
+pub mod tests_support {
+    use ironrdp_pdu::rdp::capability_sets::{
+        General, GeneralExtraFlags, MajorPlatformType, MinorPlatformType,
+    };
+
+    /// A client General capability set announcing `major`.
+    pub fn general(major: MajorPlatformType) -> General {
+        General {
+            major_platform_type: major,
+            minor_platform_type: MinorPlatformType::UNSPECIFIED,
+            protocol_version: 0x0200,
+            extra_flags: GeneralExtraFlags::empty(),
+            refresh_rect_support: false,
+            suppress_output_support: false,
+        }
     }
 }

@@ -684,21 +684,17 @@ impl ironrdp_server::ConnectionHandler for AuthGuardHandler {
         }
     }
 
-    fn on_client_fingerprint(
-        &mut self,
-        client_name: &str,
-        rdp_version: u32,
-        client_build: u32,
-        platform: &str,
-    ) {
+    /// The client fingerprint, once per served connection (not on a
+    /// reactivation), from the identity the server reports in `ConnectionInfo`.
+    fn on_connection_info(&mut self, info: &ironrdp_server::ConnectionInfo) {
         if let Some(peer) = self.last_peer {
             audit_fingerprint(
                 peer.ip(),
                 peer.port(),
-                client_name,
-                rdp_version,
-                client_build,
-                platform,
+                &info.client_name,
+                info.client_version.0,
+                info.client_build,
+                &crate::conn_hooks::client_platform(info),
             );
         }
     }
@@ -1219,7 +1215,7 @@ mod tests {
     }
 
     #[test]
-    fn on_client_fingerprint_emits_fingerprint_event() {
+    fn on_connection_info_emits_fingerprint_event() {
         use ironrdp_server::ConnectionHandler;
 
         let _audit = AUDIT_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1239,7 +1235,18 @@ mod tests {
             assert!(handler.on_accept(peer));
             // A hostile client name with a control char (log-injection attempt)
             // must come out stripped.
-            handler.on_client_fingerprint("GENMACWIN\nevil", 0x80011, 26100, "WINDOWS/WINDOWS_NT");
+            let mut info = ironrdp_server::ConnectionInfo::new(
+                0x0409,
+                ironrdp_pdu::gcc::KeyboardType::IBM_ENHANCED,
+                String::new(),
+            );
+            info.client_name = "GENMACWIN\nevil".to_owned();
+            info.client_version = ironrdp_pdu::gcc::RdpVersion(0x80011);
+            info.client_build = 26100;
+            info.client_general_capabilities = Some(crate::conn_hooks::tests_support::general(
+                ironrdp_pdu::rdp::capability_sets::MajorPlatformType::WINDOWS,
+            ));
+            handler.on_connection_info(&info);
         });
 
         let out = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
@@ -1250,7 +1257,10 @@ mod tests {
         assert!(out.contains("src_ip=203.0.113.5"), "{out}");
         assert!(out.contains("client_build=26100"), "{out}");
         assert!(out.contains("rdp_version=0x80011"), "{out}");
-        assert!(out.contains("platform=WINDOWS/WINDOWS_NT"), "{out}");
+        assert!(
+            out.contains("platform=MajorPlatformType(0x01-WINDOWS)"),
+            "{out}"
+        );
         // Control char stripped, name still present.
         assert!(
             out.contains("GENMACWIN evil"),
