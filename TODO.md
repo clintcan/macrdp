@@ -42,6 +42,9 @@ then delete; promote a parked item to *In flight* when work actually starts.
   at the remote screen's right edge, all four hot corners work, and both stay so after the client
   resizes the window. Unverified: an auto-hidden menu bar.
 
+- [x] **v0.14.0 released 2026-12-04** (rophy's #341 lossless text, #342, #343, #344; pin-project-lite 0.2.19 after
+  a yank). Notarized `macrdp-0.14.0-usb.dmg` (sha256 4dc2bf73…2bda, in SHA256SUMS, mounted checks passed), cask
+  bumped (`brew fetch` OK). No 48 h soak. The mini isn't on it (not on main); this MacBook runs main at 7054992.
 - [x] **v0.13.0 released 2026-12-01** (published, cask bumped with a Restart caveat, the mini runs the
   published build; rollback `~/macrdp-main-apps-bak` on the mini). No 48 h soak this time: watch the mini
   for a few days (fast connect's audio rebind, the EGFX re-advertise fix not yet seen live).
