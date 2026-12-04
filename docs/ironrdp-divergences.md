@@ -109,7 +109,7 @@ renamed for this (11): `RdpdrDriveServerFactory`, `RdpdrDriveMessage`, `RdpdrDri
 | (16) | Our URBDRC USB processor | `rdpeusb.rs` (`UrbdrcChannelFactory`); the `ServerEvent::Urbdrc` arm → `macrdp::dispatch_urbdrc` | `with_urbdrc_factory`, `UsbHandle` |
 | (18) | `ConnectionHandler::on_authenticated`. Upstream since Devolutions/IronRDP#2577 (merged 2026-12-03 as `5d523a31`, closes #1484); drops at the pin that includes it | `complete_security_upgrade`, through `ServerCredentialsHandler.auth_observer` and `macrdp::report_authentication`; candidates through `NegotiationContext.connection_handler` | trait method |
 | (19) | MS-RDPECAM camera | `rdcamera.rs` (`RdCameraChannelFactory`) | `with_camera_factory` |
-| (20) | Client-fingerprint log + `on_client_fingerprint` | top of `client_accepted` (not on reactivation), `macrdp::report_client_fingerprint` | trait method |
+| (20) | Client-fingerprint log + `on_client_fingerprint`. Upstream since Devolutions/IronRDP#2604 (merged 2026-12-04 as `a3a8127f`): `ConnectionInfo` carries `client_name`, `client_version`, `client_build` and `client_general_capabilities`; at the rebase, log the fingerprint from `on_connection_info` and drop this hook | top of `client_accepted` (not on reactivation), `macrdp::report_client_fingerprint` | trait method |
 | (25) | Our MS-RDPEAI microphone | `audin.rs` (`AudinChannelFactory`) | `with_audin_factory` |
 | (30) | An auto-reconnect cookie that fails verification falls back to a normal logon instead of denying the connection. Upstream since Devolutions/IronRDP#2465 (glamberson, merged 2026-11-29 as `41e777e4`, fixing our report #2280); drops at the pin that includes it | `client_accepted`, the auto-reconnect check; `macrdp.rs` `is_stale_reconnect_cookie` | — |
 | (35) | Optional Connect-Time Auto-Detection when auto-detect is enabled: an RTT probe, a 256 KiB bandwidth burst and a Network Characteristics Result between Client Info and licensing; later results report this connect-time bandwidth instead of the continuous figure. Based on clintcan/macrdp#235 by @JulyStar-Lv. Pairs with acceptor divergence (7) | `macrdp.rs` `connect_time_autodetect`, `await_autodetect_reply`, `connect_time_autodetect_hook`; the `accept_finalize_with_hooks` call in `accept_finalize`; `autodetect.rs` `connect_time_*`, `PendingBandwidth::ConnectTime`, `build_netchar_result` | `--network-autodetect` (macrdp: `enable_autodetect()` + a 1 s `ServerEvent::AutoDetectRttRequest` ticker) |
@@ -333,6 +333,9 @@ multitransport client, a successful NLA for (18), and (20)'s placement in `clien
   (#2590; move macrdp's decision there from `on_ready` and delete `GfxDvcBridge::with_decline_flag`), (18) →
   upstream `on_authenticated` (#2577), (30) (#2465), (37) (#2535). Also arriving: rdpdr `1e0313b3` (never
   unlink a file renamed onto itself).
+- **Also drops (merged 2026-12-04):** server (20) and acceptor (4) → upstream #2604 (`a3a8127f`). macrdp's
+  `conn_hooks.rs` moves to `on_connection_info`: the fingerprint log and the Mac-client check, which reads
+  `client_general_capabilities.major_platform_type == MajorPlatformType::OSX` instead of matching a string.
 - Keep upstream code as upstream wrote it. Put macrdp code in macrdp's files (`macrdp.rs` and the
   channel modules) and mark each hook edit in an upstream file with `(macrdp N)`.
 - Prefer upstream extension points (channel factories, `CreateDynamicChannel`, `ConnectionHandler`
@@ -348,7 +351,7 @@ IronRDP's workspace lints and is lint-clean under them.
 
 ### Divergences
 
-(4) **Client-fingerprint identity fields** (NOT upstreamed; added 2026-07-18).
+(4) **Client-fingerprint identity fields** (added 2026-07-18; **upstream since #2604, `a3a8127f`, 2026-12-04**: `AcceptorResult` `client_name`/`client_version`/`client_build`, the version as `gcc::RdpVersion` instead of a raw `u32`).
     `Acceptor` captures `client_name: String`, `client_version: u32` (raw
     `RdpVersion.0`) and `client_build: u32` from the GCC Client Core Data in
     `BasicSettingsWaitInitial`, next to upstream's own `keyboard_layout` /
