@@ -155,6 +155,11 @@ bitrate, frame rate and network delay.
   - *Detach*: it switches off and your apps move to the remote display;
   - *Blank (lockable)*: it's covered with black, and the Mac can still be locked;
   - *Blank (can't lock)*: an older blanking method; while connected, the Mac **can't be locked**.
+
+  To hide the Mac's screen, choose *Blank (lockable)*: it covers the screen as soon as you connect.
+  *Detach* asks macOS to switch the screen off, which takes about 10 seconds when you connect and
+  again when you leave. Your session shows up as quickly either way, but anything that waits for the
+  connection (moving your windows over, unlocking the Mac) comes about 10 seconds later.
 - **Lock while away (experimental)**: lock the Mac when the last client leaves, and optionally
   unlock it automatically when you reconnect. Needs one of the Detach or Blank modes, and
   "Require password" set to *Immediately* in macOS's Lock Screen settings.
