@@ -74,7 +74,7 @@ jobs:
           cargo fmt --manifest-path vendor/macrdp-rdpeudp/Cargo.toml -- --check
           cargo test --manifest-path vendor/macrdp-rdpeudp/Cargo.toml
 
-      # ironrdp-server comes from clintcan/IronRDP (branch `macrdp-79e763a0`) and
+      # ironrdp-server comes from clintcan/IronRDP (branch `macrdp-fc998f1c`) and
       # its manifest sets `[lib] test = false`, so the root `cargo test` never runs
       # its unit tests (the divergence tests, e.g. the audio arm and batch priority
       # in `server::macrdp::tests`). scripts/check-ironrdp-pin.sh first checks that

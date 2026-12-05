@@ -236,7 +236,10 @@ fn client_config(width: u16, height: u16) -> Config {
         enable_server_pointer: false,
         request_data: None,
         autologon: false,
+        // Superseded by `audio_playback_mode`, but the struct literal still needs it.
+        #[allow(deprecated)]
         enable_audio_playback: false,
+        audio_playback_mode: Some(ironrdp_connector::AudioPlaybackMode::Disabled),
         compression_type: None,
         pointer_software_rendering: false,
         multitransport_flags: None,
@@ -430,11 +433,31 @@ async fn connect_client_with_config<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + Sync + 'static,
 {
+    connect_client_with_setup(client_io, config, |connector| match cookie {
+        Some(cookie) => connector.with_auto_reconnect_cookie(cookie),
+        None => connector,
+    })
+    .await
+}
+
+/// [`connect_client_with_config`], with `setup` adding to the connector (its
+/// static channels, for example) before it connects.
+async fn connect_client_with_setup<S>(
+    client_io: S,
+    config: Config,
+    setup: impl FnOnce(ClientConnector) -> ClientConnector,
+) -> anyhow::Result<(
+    ironrdp_connector::ConnectionResult,
+    TokioFramed<tokio_rustls::client::TlsStream<S>>,
+)>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + Sync + 'static,
+{
     // pre-TLS negotiation
-    let mut connector = ClientConnector::new(config, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
-    if let Some(cookie) = cookie {
-        connector = connector.with_auto_reconnect_cookie(cookie);
-    }
+    let mut connector = setup(ClientConnector::new(
+        config,
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+    ));
     let mut framed = TokioFramed::new(client_io);
     let should_upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector).await?;
     let initial = framed.into_inner_no_leftover();
@@ -2120,6 +2143,9 @@ async fn one_soft_sync_moves_lossy_audio_and_egfx_onto_two_tunnels() -> anyhow::
                     | MultiTransportFlags::TRANSPORT_TYPE_UDP_FECL
                     | MultiTransportFlags::SOFT_SYNC_TCP_TO_UDP,
             );
+            // Advertise the graphics pipeline, as a real client with an EGFX
+            // channel does: the server only opens EGFX for a client that does.
+            config.support_dyn_vc_gfx_protocol = true;
             let mut drdynvc = DrdynvcClient::new()
                 .with_dynamic_channel(NamedDvc::<false>)
                 .with_dynamic_channel(NamedDvc::<true>)
@@ -2483,5 +2509,331 @@ async fn network_autodetect_reports_the_connect_time_bandwidth() -> anyhow::Resu
         bandwidth.is_some_and(|kbps| kbps > 0),
         "the result carried no connect-time bandwidth: {bandwidth:?}"
     );
+    Ok(())
+}
+
+// ---- regression tests for the 2026-12 IronRDP rebase ---------------------------
+//
+// The rebase onto upstream fc998f1c brought upstream changes to the paths below
+// (#2610 audio over AUDIO_PLAYBACK_DVC, #2452 EGFX only for a client that
+// advertises it, #2590 the EGFX decline hook). These drive them with a real
+// IronRDP client, the way the URBDRC handshake test guards USB.
+
+/// Reads server PDUs and hands each one on a joined static channel to that
+/// channel's client processor, writing its replies, until `done` holds.
+/// Fails after `limit`.
+async fn pump_until<S>(
+    framed: &mut TokioFramed<S>,
+    channels: &mut ironrdp_svc::StaticChannelSet,
+    user_channel_id: u16,
+    limit: std::time::Duration,
+    mut done: impl FnMut() -> bool,
+    what: &str,
+) -> anyhow::Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + Sync,
+{
+    use ironrdp_pdu::mcs::McsMessage;
+    use ironrdp_pdu::x224::X224;
+    use ironrdp_tokio::FramedWrite as _;
+
+    tokio::time::timeout(limit, async {
+        loop {
+            if done() {
+                return anyhow::Ok(());
+            }
+            let (_action, frame) = framed.read_pdu().await?;
+            let Ok(X224(McsMessage::SendDataIndication(data))) =
+                ironrdp_core::decode::<X224<McsMessage<'_>>>(&frame)
+            else {
+                continue;
+            };
+            let Some(svc) = channels.get_by_channel_id_mut(data.channel_id) else {
+                continue;
+            };
+            let replies = svc.process(&data.user_data)?;
+            if !replies.is_empty() {
+                let bytes = ironrdp_svc::client_encode_svc_messages(
+                    replies,
+                    data.channel_id,
+                    user_channel_id,
+                )?;
+                framed.write_all(&bytes).await?;
+            }
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("timed out waiting for {what}"))?
+}
+
+fn pcm_44k_stereo() -> ironrdp_rdpsnd::pdu::AudioFormat {
+    ironrdp_rdpsnd::pdu::AudioFormat {
+        format: ironrdp_rdpsnd::pdu::WaveFormat::PCM,
+        n_channels: 2,
+        n_samples_per_sec: 44_100,
+        n_avg_bytes_per_sec: 176_400,
+        n_block_align: 4,
+        bits_per_sample: 16,
+        data: None,
+    }
+}
+
+/// A sound factory with one PCM format that hands the test macrdp's audio
+/// sender (the dedicated wave channel of divergence (2)), as `audio.rs` does.
+struct SharedSenderSound(
+    Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<ironrdp_server::AudioWave>>>>,
+);
+impl ironrdp_server::ServerEventSender for SharedSenderSound {
+    fn set_sender(
+        &mut self,
+        _sender: tokio::sync::mpsc::UnboundedSender<ironrdp_server::ServerEvent>,
+    ) {
+    }
+}
+impl ironrdp_server::SoundServerFactory for SharedSenderSound {
+    fn build_backend(&self) -> Box<dyn ironrdp_server::RdpsndServerHandler> {
+        #[derive(Debug)]
+        struct Pcm(Vec<ironrdp_rdpsnd::pdu::AudioFormat>);
+        impl ironrdp_server::RdpsndServerHandler for Pcm {
+            fn get_formats(&self) -> &[ironrdp_rdpsnd::pdu::AudioFormat] {
+                &self.0
+            }
+            fn choose_format<'a>(
+                &mut self,
+                common: &'a [ironrdp_rdpsnd::server::NegotiatedFormat],
+            ) -> Option<&'a ironrdp_rdpsnd::server::NegotiatedFormat> {
+                common.first()
+            }
+            fn start(
+                &mut self,
+                _format: &ironrdp_rdpsnd::server::NegotiatedFormat,
+            ) -> Result<(), Box<dyn ironrdp_rdpsnd::server::RdpsndError>> {
+                Ok(())
+            }
+            fn stop(&mut self) {}
+        }
+        Box::new(Pcm(vec![pcm_44k_stereo()]))
+    }
+    fn set_audio_sender(
+        &mut self,
+        audio_sender: tokio::sync::mpsc::Sender<ironrdp_server::AudioWave>,
+    ) {
+        *self.0.lock().unwrap() = Some(audio_sender);
+    }
+}
+
+/// A client audio handler that keeps every wave it is given.
+#[derive(Debug)]
+struct RecordingAudio {
+    formats: Vec<ironrdp_rdpsnd::pdu::AudioFormat>,
+    waves: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+}
+impl ironrdp_rdpsnd::client::RdpsndClientHandler for RecordingAudio {
+    fn get_formats(&self) -> &[ironrdp_rdpsnd::pdu::AudioFormat] {
+        &self.formats
+    }
+    fn wave(
+        &mut self,
+        _format: &ironrdp_rdpsnd::pdu::AudioFormat,
+        _ts: u32,
+        data: std::borrow::Cow<'_, [u8]>,
+    ) {
+        self.waves.lock().unwrap().push(data.into_owned());
+    }
+    fn set_volume(&mut self, _volume: ironrdp_rdpsnd::pdu::VolumePdu) {}
+    fn set_pitch(&mut self, _pitch: ironrdp_rdpsnd::pdu::PitchPdu) {}
+    fn close(&mut self) {}
+}
+
+/// Audio reaches a client over the static RDPSND channel. macrdp keeps audio on
+/// the static channel (its lag model and the lossy-UDP flow are built around
+/// it); upstream #2610 added an AUDIO_PLAYBACK_DVC transport and changed how the
+/// static channel starts, so this guards that macrdp's waves still play.
+#[tokio::test]
+async fn audio_waves_reach_the_client_over_the_static_channel() -> anyhow::Result<()> {
+    init_tracing();
+    let sender = Arc::new(std::sync::Mutex::new(None));
+    let mut server = RdpServer::builder()
+        .with_addr((Ipv4Addr::LOCALHOST, 3389))
+        .with_tls(server_tls_acceptor())
+        .with_input_handler(TestInput)
+        .with_display_handler(TestDisplay {
+            size: ServerDesktopSize {
+                width: 1024,
+                height: 768,
+            },
+        })
+        .with_sound_factory(Some(Box::new(SharedSenderSound(Arc::clone(&sender)))))
+        .with_bitmap_codecs(crate::bitmap_codecs())
+        .build();
+
+    let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async move {
+            let server_task = tokio::task::spawn_local(async move {
+                let _ = server.run_connection(server_io).await;
+            });
+            // Send a wave every 50 ms once the backend has its sender; waves
+            // before the client has negotiated a format are dropped.
+            let feeder_sender = Arc::clone(&sender);
+            let feeder = tokio::task::spawn_local(async move {
+                let wave = vec![7u8; 3528]; // 20 ms of 44.1 kHz 16-bit stereo
+                for ts in 0u32.. {
+                    let tx = feeder_sender.lock().unwrap().clone();
+                    if let Some(tx) = tx {
+                        let _ = tx.try_send((wave.clone(), ts * 20, None));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            });
+
+            let waves = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut config = client_config(1024, 768);
+            config.audio_playback_mode = Some(ironrdp_connector::AudioPlaybackMode::Client);
+            let handler = RecordingAudio {
+                formats: vec![pcm_44k_stereo()],
+                waves: Arc::clone(&waves),
+            };
+            let (result, mut framed) = connect_client_with_setup(client_io, config, |c| {
+                c.with_static_channel(ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(handler)))
+            })
+            .await?;
+            let mut channels = result.static_channels;
+            let seen = Arc::clone(&waves);
+            pump_until(
+                &mut framed,
+                &mut channels,
+                result.user_channel_id,
+                std::time::Duration::from_secs(10),
+                || !seen.lock().unwrap().is_empty(),
+                "a wave on the static RDPSND channel",
+            )
+            .await?;
+            assert!(
+                waves.lock().unwrap()[0].iter().all(|&b| b == 7),
+                "the client got a wave, but not the one the server sent"
+            );
+
+            feeder.abort();
+            server_task.abort();
+            anyhow::Ok(())
+        })
+        .await
+}
+
+/// A client graphics handler that records the capability set the server
+/// confirms.
+#[derive(Clone, Default)]
+struct ConfirmedCaps(Arc<std::sync::Mutex<Option<ironrdp_egfx::pdu::CapabilitySet>>>);
+impl ironrdp_egfx::client::GraphicsPipelineHandler for ConfirmedCaps {
+    fn on_capabilities_confirmed(&mut self, caps: &ironrdp_egfx::pdu::CapabilitySet) {
+        *self.0.lock().unwrap() = Some(caps.clone());
+    }
+}
+
+/// An H.264 decoder that is never asked to decode: it only makes the client
+/// advertise AVC capability sets.
+struct NeverDecodes;
+impl ironrdp_egfx::decode::H264Decoder for NeverDecodes {
+    fn decode(
+        &mut self,
+        _data: &[u8],
+    ) -> ironrdp_egfx::decode::DecoderResult<ironrdp_egfx::decode::DecodedFrame> {
+        Err(ironrdp_egfx::decode::DecoderError::msg("test decoder"))
+    }
+}
+
+/// Connects a client with a graphics pipeline (advertising it, as real clients
+/// do) to a server running macrdp's H.264 handler, and pumps the session for up
+/// to `limit` or until the server confirms the client's capabilities. Returns
+/// the confirmed set, whether macrdp's pipeline is ready, and whether the
+/// server is still serving the connection.
+#[cfg(target_os = "macos")] // crate::h264 is macOS-only
+async fn egfx_session(
+    decoder: Option<Box<dyn ironrdp_egfx::decode::H264Decoder>>,
+    limit: std::time::Duration,
+) -> anyhow::Result<(Option<ironrdp_egfx::pdu::CapabilitySet>, bool, bool)> {
+    use ironrdp_dvc::DrdynvcClient;
+
+    init_tracing();
+    let gfx = test_gfx();
+    let mut server = build_test_server_with_gfx(0, gfx.clone());
+    let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async move {
+            let server_task = tokio::task::spawn_local(async move {
+                let _ = server.run_connection(server_io).await;
+            });
+            let confirmed = ConfirmedCaps::default();
+            let mut config = client_config(1024, 768);
+            config.support_dyn_vc_gfx_protocol = true;
+            let gfx_client = ironrdp_egfx::client::GraphicsPipelineClient::new(
+                Box::new(confirmed.clone()),
+                decoder,
+            );
+            let (result, mut framed) = connect_client_with_setup(client_io, config, |c| {
+                c.with_static_channel(DrdynvcClient::new().with_dynamic_channel(gfx_client))
+            })
+            .await?;
+            let mut channels = result.static_channels;
+            let seen = confirmed.clone();
+            // A timeout is the expected outcome when nothing gets confirmed.
+            let _ = pump_until(
+                &mut framed,
+                &mut channels,
+                result.user_channel_id,
+                limit,
+                || seen.0.lock().unwrap().is_some(),
+                "the server's CapabilitiesConfirm",
+            )
+            .await;
+            let caps = confirmed.0.lock().unwrap().clone();
+            let ready = gfx.pipeline_ready();
+            let still_served = !server_task.is_finished();
+            server_task.abort();
+            anyhow::Ok((caps, ready, still_served))
+        })
+        .await
+}
+
+/// A client that advertises the graphics pipeline with AVC gets it: the server
+/// confirms a capability set and macrdp's H.264 pipeline becomes ready. Guards
+/// upstream's rule that EGFX opens only for a client that advertises it
+/// (#2452), and macrdp's use of the decline hook (#2590) not declining an AVC
+/// client.
+#[cfg(target_os = "macos")] // crate::h264 is macOS-only
+#[tokio::test]
+async fn an_avc_client_gets_the_graphics_pipeline() -> anyhow::Result<()> {
+    let (caps, ready, still_served) = egfx_session(
+        Some(Box::new(NeverDecodes)),
+        std::time::Duration::from_secs(10),
+    )
+    .await?;
+    assert!(
+        caps.is_some(),
+        "the server never confirmed the client's capabilities"
+    );
+    assert!(ready, "macrdp's H.264 pipeline did not become ready");
+    assert!(still_served);
+    Ok(())
+}
+
+/// A client whose graphics pipeline can't decode AVC (Windows App for Android
+/// advertises AVC_DISABLED on every set) is declined at the channel level: no
+/// CapabilitiesConfirm, the H.264 pipeline stays off, and the connection stays
+/// up on bitmap updates. Confirming and then sending bitmaps made Android
+/// disconnect about 2 s in.
+#[cfg(target_os = "macos")] // crate::h264 is macOS-only
+#[tokio::test]
+async fn a_client_without_avc_is_declined_and_stays_connected() -> anyhow::Result<()> {
+    let (caps, ready, still_served) = egfx_session(None, std::time::Duration::from_secs(3)).await?;
+    assert!(
+        caps.is_none(),
+        "the server confirmed a client that can't decode AVC"
+    );
+    assert!(!ready);
+    assert!(still_served, "the declined client's connection ended");
     Ok(())
 }
