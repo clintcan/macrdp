@@ -58,7 +58,7 @@ ironrdp-rdpsnd = "0.11"
 # Carries the server-direction smart-card halves (divergences in clintcan/IronRDP,
 # see docs/ironrdp-divergences.md).
 ironrdp-rdpdr = "0.9"
-# EGFX / H.264 video pipeline (gated at runtime by --enable-h264).
+# EGFX / H.264 video pipeline (on by default; --no-h264 turns it off at runtime).
 ironrdp-egfx = "0.5"
 # ClearCodec encoder and ZGFX for the lossless text refinement (src/refine.rs).
 ironrdp-graphics = "0.11"

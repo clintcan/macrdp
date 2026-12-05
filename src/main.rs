@@ -227,16 +227,16 @@ struct Args {
     /// instead of logical points — e.g. 3024×1964 instead of 1512×982 — so
     /// clients render crisp native pixels instead of upscaling a point-density
     /// frame. Off by default: it's ~4× the pixels (heavier on legacy/slow
-    /// links), and the win is biggest with --enable-h264 (compresses cleanly,
+    /// links), and the win is biggest with H.264 (compresses cleanly,
     /// the client downscales sharply). Ignored when --width/--height are set or
     /// with --virtual-display (already an explicit resolution). macOS-only.
     #[arg(long)]
     hidpi: bool,
 
-    /// Frame rate cap. Defaults to 15 for the legacy bitmap path, or 60 with
-    /// --enable-h264 (H.264 over mstsc holds a ~2-frame presentation buffer, so
-    /// 60fps keeps that buffer's wall-clock latency low enough that typing feels
-    /// immediate — at 30fps it lags ~2 keystrokes). Set explicitly to override.
+    /// Frame rate cap. Defaults to 60 with H.264 (H.264 over mstsc holds a
+    /// ~2-frame presentation buffer, so 60fps keeps that buffer's wall-clock
+    /// latency low enough that typing feels immediate — at 30fps it lags ~2
+    /// keystrokes), or 15 with --no-h264. Set explicitly to override.
     #[arg(long)]
     fps: Option<u32>,
 
@@ -515,23 +515,29 @@ struct Args {
     #[allow(dead_code)]
     network_autodetect_compat: bool,
 
-    /// Serve the display as H.264 video over the EGFX virtual channel
-    /// (MS-RDPEGFX, AVC420) instead of legacy RemoteFx/QOI BitmapUpdates.
-    /// Hardware-encoded via VideoToolbox. Falls back to the legacy path
-    /// automatically for clients that don't negotiate EGFX. Experimental;
+    /// Serve legacy RemoteFx/QOI BitmapUpdates only, not H.264. By default the
+    /// display is H.264 video over the EGFX virtual channel (MS-RDPEGFX,
+    /// AVC420), hardware-encoded via VideoToolbox, and a client that does not
+    /// advertise AVC420 gets the legacy path. Config key: ENABLE_H264=0.
     /// macOS-only.
-    #[arg(long)]
+    #[arg(long = "no-h264", action = clap::ArgAction::SetFalse)]
     enable_h264: bool,
 
-    /// Target H.264 bitrate in megabits/sec (only with --enable-h264).
+    /// No-op: H.264 is on by default. Accepted so existing command lines keep
+    /// working; --no-h264 turns H.264 off.
+    #[arg(long = "enable-h264", action = clap::ArgAction::SetTrue, hide = true)]
+    #[allow(dead_code)]
+    enable_h264_compat: bool,
+
+    /// Target H.264 bitrate in megabits/sec (H.264 only).
     /// Default 6. Raising it sharpens detail at the cost of bigger per-frame
     /// writes, which can fill the socket buffer and delay audio on a
     /// constrained link (e.g. Wi-Fi); try 8–12 if you have headroom.
     #[arg(long, default_value_t = 6)]
     bitrate: u32,
 
-    /// H.264 periodic keyframe (IDR) interval in seconds (only with
-    /// --enable-h264). Default 2. This is a safety net for transient decode
+    /// H.264 periodic keyframe (IDR) interval in seconds (H.264
+    /// only). Default 2. This is a safety net for transient decode
     /// glitches on small changes (e.g. mstsc's lingering garbled text while
     /// typing); large changes (window-to-front, scroll) can also force an
     /// immediate IDR if --keyframe-on-change is set (off by default). Lower self-heals
@@ -540,7 +546,7 @@ struct Args {
     #[arg(long, default_value_t = 2.0)]
     keyframe_interval: f32,
 
-    /// Force on-change H.264 keyframes (only with --enable-h264). OFF by
+    /// Force on-change H.264 keyframes (H.264 only). OFF by
     /// default. When enabled, a keyframe (IDR) is forced when a lot of the
     /// screen changes at once — a window raised to front, a scroll, an app
     /// launch — and briefly after a mouse click, so large updates render
@@ -561,7 +567,7 @@ struct Args {
     no_keyframe_on_change_compat: bool,
 
     /// Dirty-area threshold (percent of the frame) that triggers an on-change
-    /// keyframe (only with --enable-h264 + on-change keyframes). Lower catches
+    /// keyframe (H.264 with on-change keyframes only). Lower catches
     /// smaller updates (more IDRs); higher is more conservative. Default 20.
     #[arg(long, default_value_t = 20)]
     keyframe_change_pct: u64,
@@ -577,7 +583,7 @@ struct Args {
     keyframe_click_window_ms: u64,
 
     /// Max H.264 frames in the encode/ship pipeline before the capture loop
-    /// drops to the latest frame (only with --enable-h264). Bounds interactive
+    /// drops to the latest frame (H.264 only). Bounds interactive
     /// latency under sustained load: lower drops-to-latest sooner (snappier
     /// typing/window-switching during bursts) at the cost of more frame-skips;
     /// higher buffers more (smoother video) but lets a backlog build up. This
@@ -588,7 +594,7 @@ struct Args {
     h264_frames_in_flight: u32,
 
     /// Cap how far the server may run ahead of the client's frame
-    /// acknowledgements on the TCP path (only with --enable-h264): once more
+    /// acknowledgements on the TCP path (H.264 only): once more
     /// than N shipped frames are unacknowledged, captures are dropped (with a
     /// 10 fps trickle so the client keeps presenting) until it catches up.
     /// Without it, a client that decodes at roughly the rate we send builds a
@@ -602,7 +608,7 @@ struct Args {
     h264_max_unacked_frames: u32,
 
     /// Number of trailing "flush" frames re-sent after the last on-screen change
-    /// (only with --enable-h264). ScreenCaptureKit stops delivering frames on a
+    /// (H.264 only). ScreenCaptureKit stops delivering frames on a
     /// static screen, so the last change before a pause (e.g. the final
     /// keystroke) would otherwise sit in mstsc's ~2-frame AVC420 presentation
     /// buffer until the next change or periodic keyframe — the "typing follows
@@ -613,7 +619,7 @@ struct Args {
     #[arg(long, default_value_t = 4)]
     flush_frames: u32,
 
-    /// EXPERIMENTAL (only with --enable-h264): have ScreenCaptureKit deliver
+    /// EXPERIMENTAL (H.264 only): have ScreenCaptureKit deliver
     /// full-range BT.709 NV12 and hand those buffers straight to VideoToolbox,
     /// instead of BGRA that macrdp converts to NV12 on the CPU every frame.
     /// Measured at a 3456x2168 virtual display: 14.3 → 3.3 ms of CPU per
@@ -623,7 +629,7 @@ struct Args {
     #[arg(long)]
     capture_nv12: bool,
 
-    /// Do not send text losslessly (only with --enable-h264). By default each
+    /// Do not send text losslessly (H.264 only). By default each
     /// H.264 frame updates only the 32-px tiles that changed, and 200 ms after
     /// the last frame the changed tiles with few colors (text, UI) are sent
     /// again with ClearCodec, which is lossless: H.264 (4:2:0) blurs colored
@@ -796,7 +802,7 @@ struct Args {
     udp_migrate_egfx: bool,
 
     /// Opt-in (default OFF). Congestion-responsive H.264 bitrate, on BOTH the TCP
-    /// path and the UDP tunnel (only with --enable-h264): an AIMD controller reads
+    /// path and the UDP tunnel (H.264 only): an AIMD controller reads
     /// the standing queue delay (each frame's ship→ack round trip minus the
     /// windowed-minimum RTT, EWMA-smoothed) plus reliable-tunnel retransmits, and
     /// moves the VideoToolbox bitrate within [floor, --bitrate] — so --bitrate is a
@@ -812,7 +818,7 @@ struct Args {
     adaptive_bitrate: bool,
 
     /// Opt-in (default OFF; implies --enable-udp-multitransport,
-    /// requires --enable-aac and --enable-h264). Stream RDPSND audio over a LOSSY
+    /// requires --enable-aac and H.264). Stream RDPSND audio over a LOSSY
     /// UDP/DTLS tunnel with 1+1 redundancy instead of TCP — the loss-resilient audio
     /// path. The MS-RDPEA format handshake runs on a reliable DVC over TCP; AAC Wave2
     /// data is Soft-Synced onto a lossy (UdpFecL) RDPEUDP flow (deliver-on-arrival, no
@@ -831,7 +837,7 @@ struct Args {
     /// (e.g. mstsc full-screen on a 1920×1080 monitor) and serves the session
     /// at exactly that size, so the client presents the video 1:1 instead of
     /// rescaling it (client-side rescaling on mstsc costs typing latency and,
-    /// with --enable-h264, contributes to audio drift). Applies when mirroring
+    /// with H.264, contributes to audio drift). Applies when mirroring
     /// the primary display without --width/--height/--hidpi, and on
     /// --virtual-display (where the virtual display is re-moded to the
     /// client's size — --width/--height are its initial size, not a pin).
@@ -2819,8 +2825,8 @@ fn args_from_config(path: &Path) -> Result<Args> {
         }
         argv.push("--keychain".into());
     }
-    if on("ENABLE_H264", false) {
-        argv.push("--enable-h264".into());
+    if !on("ENABLE_H264", true) {
+        argv.push("--no-h264".into());
     }
     if on("ENABLE_AAC", false) {
         argv.push("--enable-aac".into());
@@ -3011,7 +3017,7 @@ fn args_from_config(path: &Path) -> Result<Args> {
         ),
         ("HEALTHCHECK_FAILURES", "MACRDP_HEALTHCHECK_FAILURES"),
         // Blank recovery (the mstsc reconnect-blank auto-heal, needs
-        // --enable-h264) + the auto-reconnect cookie. Env-driven like the
+        // H.264) + the auto-reconnect cookie. Env-driven like the
         // guard (read in h264.rs per connection / main.rs at server build,
         // both after this bridge runs). BLANK_RECOVERY=0 is the ask that
         // motivated bridging: disabling the detector for an overlay-link
@@ -4028,19 +4034,19 @@ async fn async_main() -> Result<()> {
         );
     }
 
-    // Video-path heads-up. With --enable-h264 the active vs AVC420-fallback cases
+    // Video-path heads-up. With H.264 (the default) the active vs AVC420-fallback cases
     // are logged later (h264.rs, once the client's EGFX caps are known); the only
     // gap is the h264-disabled case, which never reaches that code — so name the
     // legacy path and point at the crisp option here. Answers the common "the
     // picture is grainy / not sure what codec it negotiated" question.
     if !args.enable_h264 {
         info!(
-            "video codec: legacy bitmap path (RemoteFX/QOI/NSCodec/raw, client-negotiated). \
-             For crisp H.264 on capable clients (mstsc, Microsoft Remote Desktop, FreeRDP, \
-             Thincast) pass --enable-h264 (AVC420 over EGFX)."
+            "video codec: legacy bitmap path (RemoteFX/QOI/NSCodec/raw, client-negotiated), \
+             because H.264 is off (--no-h264 or ENABLE_H264=0). Without it, capable clients \
+             (mstsc, Microsoft Remote Desktop, FreeRDP, Thincast) get H.264 (AVC420 over EGFX)."
         );
         if args.capture_nv12 {
-            warn!("--capture-nv12 has no effect without --enable-h264; capturing BGRA");
+            warn!("--capture-nv12 has no effect with --no-h264; capturing BGRA");
         }
     }
 
@@ -4051,7 +4057,7 @@ async fn async_main() -> Result<()> {
         "text and UI tiles are sent again with ClearCodec when the screen is quiet \
          (single-monitor sessions; --no-lossless-text turns it off)"
     } else if !args.enable_h264 {
-        "needs --enable-h264"
+        "needs H.264 (off: --no-h264)"
     } else if args.no_lossless_text {
         "--no-lossless-text"
     } else {
@@ -4135,7 +4141,7 @@ async fn async_main() -> Result<()> {
     // 0 = unknown.
     let link_rtt_ms = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
 
-    // EGFX/H.264 video pipeline (macOS-only; opt-in via --enable-h264). One
+    // EGFX/H.264 video pipeline (macOS-only; on unless --no-h264). One
     // clone drives the builder's GfxServerFactory (protocol side); another
     // rides on CaptureDisplay, where the capture loop feeds it BGRA frames.
     // --multi-monitor: written by `MonitorLayoutHook` when a client connects.
@@ -4507,7 +4513,7 @@ async fn async_main() -> Result<()> {
                 enable_aac = args.enable_aac,
                 enable_h264 = args.enable_h264,
                 "--enable-lossy-audio needs --enable-aac (MS-RDPEA requires AAC for the lossy DVC) \
-                 AND --enable-h264 (the lossy-audio Soft-Sync rides the EGFX dispatch path); without \
+                 AND H.264, not --no-h264 (the lossy-audio Soft-Sync rides the EGFX dispatch path); without \
                  both, audio stays on TCP"
             );
         }
@@ -5129,6 +5135,28 @@ mod config_tests {
     }
 
     #[test]
+    fn h264_is_on_unless_turned_off() {
+        let p = write_temp("h1", "ENABLE_H264=0\n");
+        assert!(!args_from_config(&p).unwrap().enable_h264);
+        fs::remove_file(&p).ok();
+        let p = write_temp("h2", "ENABLE_H264=1\n");
+        assert!(args_from_config(&p).unwrap().enable_h264);
+        fs::remove_file(&p).ok();
+        assert!(Args::try_parse_from(["macrdp"]).unwrap().enable_h264);
+        assert!(
+            !Args::try_parse_from(["macrdp", "--no-h264"])
+                .unwrap()
+                .enable_h264
+        );
+        // The old opt-in flag is still accepted.
+        assert!(
+            Args::try_parse_from(["macrdp", "--enable-h264"])
+                .unwrap()
+                .enable_h264
+        );
+    }
+
+    #[test]
     fn empty_config_matches_wrapper_defaults() {
         let path = write_temp("empty", "\n# nothing set\n");
         let args = args_from_config(&path).unwrap();
@@ -5137,7 +5165,7 @@ mod config_tests {
         assert_eq!(args.bind.to_string(), "127.0.0.1:3390");
         assert!(args.keychain);
         assert!(!args.virtual_display);
-        assert!(!args.enable_h264);
+        assert!(args.enable_h264, "H.264 is on by default");
         assert!(!args.enable_udp_multitransport);
         assert!(!args.udp_migrate_egfx);
     }
