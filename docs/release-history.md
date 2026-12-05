@@ -4,6 +4,31 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v0.15.0 — H.264 by default
+
+New installs and command-line users now get H.264 video, which needs far less bandwidth than bitmaps once the screen moves and enables lossless text, adaptive bitrate and blank recovery. Keys released in another window no longer stay down, and macrdp now builds on current upstream IronRDP.
+
+- **H.264 is on by default, thanks @rophy (#353).** `--no-h264` (config `ENABLE_H264=0`) serves bitmaps only; `--enable-h264` is still accepted and does nothing. **Existing controller installs keep bitmaps:** their config has `ENABLE_H264=0` written in it, so nothing changes silently. To switch, turn on *H.264 video* in the controller's Settings → Video. Clients without H.264 (Windows App for Android) still get bitmaps automatically.
+- **A key released in another window no longer stays down, thanks @rophy (#351).** mstsc and FreeRDP send no key-up for a key released while their window has no focus; when they get the focus back, macrdp now releases the keys it still thought were held.
+- **FreeRDP mouse wheel, thanks @rophy (#346).** Wheel values from FreeRDP's advanced-input channel are scaled and oriented like the normal input path.
+- **IronRDP updated (#350).** macrdp now builds on upstream IronRDP `fc998f1c`. Seven of macrdp's changes to IronRDP are now upstream, leaving 15 (see `docs/ironrdp-divergences.md`).
+- **Docs:** Blank is the recommended screen mode over Detach (it connects faster and lets the Mac lock); a security policy and a contributing guide.
+
+**Verified before release**
+
+- CI green on Linux and macOS (fmt, clippy, all tests, `cargo deny`, the IronRDP pin guard).
+- On the Mac mini with #350 (2026-12-04/05): Windows 11 mstsc with AAC over the lossy UDP tunnel, a live resize, a USB Xbox controller, the camera, and the clipboard (text, formatted text, files); Windows App for Android (graphics pipeline declined, bitmap updates, rotation); a client takeover.
+- Drive redirection: an automated read/write/rename/delete run with FreeRDP (byte-exact 5 MB read and 3 MB write), and mounted on the mini.
+- Microphone end to end from FreeRDP on a MacBook to the mini's virtual microphone (Voice Memos recorded and played back). FreeRDP's macOS client needs `/microphone:sys:mac,channel:2` until FreeRDP/FreeRDP#14492 is merged.
+- #351 and #353: rophy's live tests (Windows 10 mstsc, FreeRDP), plus fmt, clippy and the tests here; not yet run on the mini.
+- **No 48-hour soak for this release.**
+
+**Known issues**
+
+- mstsc with **Smart sizing** on can squeeze a multi-monitor session into one monitor's width; turn Smart sizing off (see the manual).
+- Multi-monitor: the Detach and Blank modes and Windows App for macOS are untested with several monitors.
+- A cursor hidden with macOS's hidden flag (Firefox's full-screen video) still shows on the client.
+
 ## v0.14.0 — Sharp text over H.264, sound sooner, steadier blank recovery
 
 Text and UI stay sharp over H.264: once the screen is quiet, macrdp re-sends the changed text tiles losslessly. Sound reaches the client about 25 ms sooner, and blank recovery no longer disturbs a healthy Windows 10 mstsc session. All four changes are by @rophy.
