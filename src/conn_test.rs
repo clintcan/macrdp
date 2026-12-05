@@ -848,10 +848,7 @@ async fn server_survives_many_reconnects() -> anyhow::Result<()> {
 async fn second_client_preempts_the_live_session() -> anyhow::Result<()> {
     init_tracing();
 
-    // Claim an ephemeral port, then release it for the server to bind.
-    let probe = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let addr = probe.local_addr()?;
-    drop(probe);
+    let (mut source, addr) = loopback_source().await?;
 
     let local = tokio::task::LocalSet::new();
     local
@@ -867,7 +864,7 @@ async fn second_client_preempts_the_live_session() -> anyhow::Result<()> {
                 true,
             );
             let server_task = tokio::task::spawn_local(async move {
-                let _ = server.run().await;
+                let _ = server.serve(&mut source).await;
             });
 
             // First client: connect and keep the session open.
@@ -995,9 +992,7 @@ async fn preemption_does_not_evict_a_session_the_handler_would_reject() -> anyho
 
     init_tracing();
 
-    let probe = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let addr = probe.local_addr()?;
-    drop(probe);
+    let (mut source, addr) = loopback_source().await?;
 
     let local = tokio::task::LocalSet::new();
     local
@@ -1025,7 +1020,7 @@ async fn preemption_does_not_evict_a_session_the_handler_would_reject() -> anyho
                 .build();
 
             let server_task = tokio::task::spawn_local(async move {
-                let _ = server.run().await;
+                let _ = server.serve(&mut source).await;
             });
 
             // Client A: the live session under test — a real, completed
@@ -1096,9 +1091,7 @@ impl ConnectionHandler for CountingAccepts {
 async fn a_preempting_candidate_clears_on_accept_exactly_once() -> anyhow::Result<()> {
     init_tracing();
 
-    let probe = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let addr = probe.local_addr()?;
-    drop(probe);
+    let (mut source, addr) = loopback_source().await?;
 
     let local = tokio::task::LocalSet::new();
     local
@@ -1128,7 +1121,7 @@ async fn a_preempting_candidate_clears_on_accept_exactly_once() -> anyhow::Resul
                 .build();
 
             let server_task = tokio::task::spawn_local(async move {
-                let _ = server.run().await;
+                let _ = server.serve(&mut source).await;
             });
 
             // Client A: the live session.
@@ -1181,9 +1174,7 @@ async fn a_preempting_candidate_clears_on_accept_exactly_once() -> anyhow::Resul
 async fn a_just_evicted_peer_cannot_immediately_preempt_back() -> anyhow::Result<()> {
     init_tracing();
 
-    let probe = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let addr = probe.local_addr()?;
-    drop(probe);
+    let (mut source, addr) = loopback_source().await?;
 
     let local = tokio::task::LocalSet::new();
     local
@@ -1198,7 +1189,7 @@ async fn a_just_evicted_peer_cannot_immediately_preempt_back() -> anyhow::Result
                 true,
             );
             let server_task = tokio::task::spawn_local(async move {
-                let _ = server.run().await;
+                let _ = server.serve(&mut source).await;
             });
 
             // A connects, then B preempts it — the normal takeover.
@@ -1260,9 +1251,7 @@ async fn a_just_evicted_peer_cannot_immediately_preempt_back() -> anyhow::Result
 async fn a_silent_candidate_cannot_wedge_the_accept_loop() -> anyhow::Result<()> {
     init_tracing();
 
-    let probe = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let addr = probe.local_addr()?;
-    drop(probe);
+    let (mut source, addr) = loopback_source().await?;
 
     let local = tokio::task::LocalSet::new();
     local
@@ -1277,7 +1266,7 @@ async fn a_silent_candidate_cannot_wedge_the_accept_loop() -> anyhow::Result<()>
                 true,
             );
             let server_task = tokio::task::spawn_local(async move {
-                let _ = server.run().await;
+                let _ = server.serve(&mut source).await;
             });
 
             // A: the live session.
@@ -1388,9 +1377,7 @@ async fn wait_for_active_connection(
 async fn a_bare_connect_does_not_replace_the_live_h264_context() -> anyhow::Result<()> {
     init_tracing();
 
-    let probe = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let addr = probe.local_addr()?;
-    drop(probe);
+    let (mut source, addr) = loopback_source().await?;
 
     let local = tokio::task::LocalSet::new();
     local
@@ -1398,7 +1385,7 @@ async fn a_bare_connect_does_not_replace_the_live_h264_context() -> anyhow::Resu
             let gfx = test_gfx();
             let mut server = build_test_server_with_gfx(addr.port(), gfx.clone());
             let server_task = tokio::task::spawn_local(async move {
-                let _ = server.run().await;
+                let _ = server.serve(&mut source).await;
             });
 
             // A: the live session.
@@ -1438,7 +1425,47 @@ async fn a_bare_connect_does_not_replace_the_live_h264_context() -> anyhow::Resu
         .await
 }
 
-/// The listener needs a moment to bind after `run()` is spawned; retry briefly
+/// A loopback listener the test keeps bound for the server's whole life, served
+/// through `RdpServer::serve`, which is what `run` does after binding. The tests
+/// used to reserve a port by binding a probe and dropping it before `run`
+/// bound the port itself, and a test running in parallel could take the port in
+/// between: the client then reached the wrong server and the connection was
+/// reset (seen once on macOS CI). A listener that is never released can't race.
+struct LoopbackSource {
+    listener: tokio::net::TcpListener,
+}
+
+#[async_trait::async_trait]
+impl ironrdp_server::ConnectionSource for LoopbackSource {
+    type Stream = tokio::net::TcpStream;
+
+    async fn accept(
+        &mut self,
+    ) -> std::io::Result<Option<ironrdp_server::IncomingConnection<tokio::net::TcpStream>>> {
+        // `TcpListener::accept` is cancel safe, as `ConnectionSource` requires.
+        let (stream, peer) = self.listener.accept().await?;
+        // As `run`'s own source does.
+        stream.set_nodelay(true)?;
+        let local = stream.local_addr()?;
+        Ok(Some(
+            ironrdp_server::IncomingConnection::new(
+                stream,
+                ironrdp_server::TransportTls::Managed,
+                Some(peer),
+            )
+            .with_local_addr(local),
+        ))
+    }
+}
+
+/// Binds an ephemeral loopback port and keeps it bound (see `LoopbackSource`).
+async fn loopback_source() -> anyhow::Result<(LoopbackSource, SocketAddr)> {
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    Ok((LoopbackSource { listener }, addr))
+}
+
+/// The server needs a moment to start serving after it is spawned; retry briefly
 /// so the test isn't racy on a loaded machine.
 async fn connect_with_retry(addr: SocketAddr) -> anyhow::Result<tokio::net::TcpStream> {
     for _ in 0..100 {
