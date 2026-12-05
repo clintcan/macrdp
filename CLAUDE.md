@@ -27,9 +27,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Status
 
 Functional v0 — daily-driver usable on a trusted LAN and over the internet
-(VPN/ZeroTier). **Latest release: v0.14.0** (rophy's lossless text over H.264 with ClearCodec #341, audio ~25 ms
-sooner #344, blank recovery: Windows 10 mstsc false recoveries #342 and lost armed attempts #343;
-v0.13.0: LaunchAgent runs Interactive #331/#335/#339, fast connect #337/#338, simpler controller #324).
+(VPN/ZeroTier). **Latest release: v0.15.0** (rophy's H.264 by default #353, keys released on a focus-in #351,
+FreeRDP wheel #346; IronRDP fork rebased onto fc998f1c #350, 22 → 15 divergences;
+v0.14.0: lossless text #341, audio ~25 ms sooner #344, blank recovery #342/#343).
 **Per-release detail — what shipped, what was verified live, the war stories — lives in
 `docs/release-history.md`; read it before reasoning about when/why something changed.**
 Release cuts update that file, the README Status (replace the **Latest** line and push the
