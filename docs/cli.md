@@ -34,7 +34,7 @@ Useful CLI flags (see `src/main.rs::Args` for the full set):
                           #   the file to start at VD_WIDTH/VD_HEIGHT again.
 --hidpi                   # capture the primary display at backing (Retina) pixels
                           #   instead of logical points (~4x pixels; crisp; best
-                          #   with --enable-h264). Ignored with --width/--height
+                          #   with H.264). Ignored with --width/--height
                           #   or --virtual-display. macOS-only. Also disables live
                           #   client-driven resize (a resized client window is
                           #   silently ignored) — resize needs the client-resolution
@@ -74,7 +74,7 @@ Useful CLI flags (see `src/main.rs::Args` for the full set):
                           #   --virtual-display-hidpi, multi-monitor sessions run at 1x
                           #   and one-monitor sessions keep the HiDPI behaviour.
                           #   Each monitor gets its own capture and H.264 surface
-                          #   (needs --enable-h264 for that; otherwise legacy bitmaps).
+                          #   (needs H.264 for that; otherwise legacy bitmaps).
                           #   A layout the client changes mid-session (a monitor's
                           #   resolution, say) is applied in place, 2-6 s after the
                           #   client reports it. Works live on mstsc and Windows App
@@ -82,7 +82,7 @@ Useful CLI flags (see `src/main.rs::Args` for the full set):
                           #   MACRDP_MULTI_MONITOR_MAX (config MULTI_MONITOR_MAX,
                           #   1-16) overrides the most monitors a mid-session layout
                           #   may have (default: the session's count, at least 2).
---fps N                   # default 60 with --enable-h264, else 15
+--fps N                   # default 60, or 15 with --no-h264
 --cursor-scale MULT       # pointer size multiplier (default 1.0 = native macOS
                           #   size, hotspot-exact). Bump (e.g. 1.5/2.0) if your
                           #   client upscales the desktop but draws the pointer
@@ -298,7 +298,9 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   keycode events into a secure field and a private
                           #   lock-state check. See the auto-unlock note in
                           #   known-quirks.md. macOS-only.
---enable-h264             # stream H.264 over EGFX (AVC420) instead of legacy bitmaps
+--no-h264                 # legacy bitmaps only; by default the display is H.264 over
+                          #   EGFX (AVC420). Config key: ENABLE_H264=0. (--enable-h264
+                          #   is still accepted and does nothing.)
 --h264-max-unacked-frames N # cap how many shipped frames may be awaiting the
                           #   client's FrameAcknowledge on the TCP path; past it,
                           #   captures drop (10 fps trickle) until the client
@@ -309,19 +311,19 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   re-sends are exempt, so the last change still shows.
                           #   Config: H264_MAX_UNACKED_FRAMES.
 --bitrate N               # H.264 bitrate ceiling in Mbps (default 6; only with
-                          #   --enable-h264). With --adaptive-bitrate it's the
+                          #   H.264). With --adaptive-bitrate it's the
                           #   ceiling the encoder backs off from under congestion;
                           #   otherwise a fixed target. Config key: BITRATE.
---keyframe-interval SECS  # periodic IDR safety net (default 2; only with --enable-h264)
+--keyframe-interval SECS  # periodic IDR safety net (default 2; only with H.264)
 --flush-frames N          # trailing skip-P-frames re-sent after each change to drain
-                          #   mstsc's presentation buffer (default 4; 0 disables; --enable-h264)
---capture-nv12            # EXPERIMENTAL (--enable-h264 only): ScreenCaptureKit delivers
+                          #   mstsc's presentation buffer (default 4; 0 disables; H.264)
+--capture-nv12            # EXPERIMENTAL (H.264 only): ScreenCaptureKit delivers
                           #   full-range BT.709 NV12 (GPU-converted) and VideoToolbox
                           #   encodes those buffers directly — no per-frame CPU colour
                           #   conversion or copy (14.3 → 3.3 ms CPU/frame at 3456x2168).
                           #   Frames sent as legacy bitmaps are converted back to BGRA.
                           #   Config key: CAPTURE_NV12.
---no-lossless-text        # Do not send text losslessly (default ON, --enable-h264
+--no-lossless-text        # Do not send text losslessly (default ON, H.264
                           #   only): each H.264 frame updates only the changed 32-px
                           #   tiles, and 200 ms after the screen stops changing, the
                           #   changed tiles with few colors (text, UI) go again as
@@ -467,7 +469,7 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   turns the second tunnel off.
 --adaptive-bitrate        # Opt-in (default OFF; ADAPTIVE_BITRATE=1 in config.env).
                           #   Congestion-responsive H.264 rate control on BOTH the UDP
-                          #   tunnel AND the TCP path (only with --enable-h264): an
+                          #   tunnel AND the TCP path (only with H.264): an
                           #   AIMD controller reads the STANDING QUEUE DELAY — each
                           #   frame's ship→ack round trip minus the windowed-minimum
                           #   RTT, EWMA-smoothed — plus reliable-tunnel retransmits,
@@ -526,7 +528,7 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   retransmit counts, the old behaviour). macOS-only.
 --enable-lossy-audio      # Opt-in (default OFF; ENABLE_LOSSY_AUDIO=1
                           #   in config.env). Implies --enable-udp-multitransport;
-                          #   needs --enable-aac + --enable-h264. Stream RDPSND audio
+                          #   needs --enable-aac + H.264. Stream RDPSND audio
                           #   over a LOSSY UDP/DTLS tunnel instead of TCP — the loss-
                           #   resilient audio path. AAC Wave2 data rides a lossy
                           #   RDPEUDP flow (deliver-on-arrival, no retransmit) and
@@ -720,7 +722,7 @@ exits with the error as before. Override with
 
 Blank recovery + auto-reconnect (env-tunable, **settable through `config.env`**
 — the matching keys are the same names minus the `MACRDP_` prefix, e.g.
-`BLANK_RECOVERY=0`; on by default with `--enable-h264`).
+`BLANK_RECOVERY=0`; on by default with H.264).
 The mstsc reconnect-blank auto-heal now **reactivates the RDP core in place** —
 on a detected blank the server sends a bare Deactivation–Reactivation (Server
 Deactivate All → new Demand Active) that preserves the EGFX channel/surface, and

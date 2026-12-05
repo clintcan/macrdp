@@ -30,7 +30,7 @@ pub struct MacInputHandler {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     desktop_size: crate::capture::SharedDesktopSize,
     /// Records mouse-button-down timestamps so the H.264 path can lower its
-    /// keyframe threshold briefly after a click. `None` unless `--enable-h264`.
+    /// keyframe threshold briefly after a click. `None` with `--no-h264`.
     click_signal: Option<crate::capture::ClickSignal>,
     /// Shared with `InputRelease`, so the connection hook can release what a
     /// connection left pressed when it ends (the server owns this handler).
