@@ -1,15 +1,15 @@
 # IronRDP divergences
 
 macrdp takes every `ironrdp-*` crate from [clintcan/IronRDP](https://github.com/clintcan/IronRDP),
-branch `macrdp-79e763a0`, at the rev in the root `Cargo.toml` `[patch.crates-io]`. That branch is
-upstream Devolutions/IronRDP@79e763a0 plus macrdp's divergences in `ironrdp-server`,
+branch `macrdp-fc998f1c`, at the rev in the root `Cargo.toml` `[patch.crates-io]`. That branch is
+upstream Devolutions/IronRDP@fc998f1c plus macrdp's divergences in `ironrdp-server`,
 `ironrdp-acceptor`, `ironrdp-rdpdr` and `ironrdp-dvc`, one commit per divergence, and one commit that
 drops the workspace lints from two crates (see "Lints" below). The subject has the crate and the
 number, for example `server: (35) measure bandwidth at connect time and report it`.
 
-The old branch `macrdp` (upstream e258f6a0 plus the divergences, last commit fd3798d3) stays: v0.10.7
-to v0.10.9 build from it, and v0.10.10 onward from `macrdp-79e763a0`. Its log is in this file's git
-history. The fork keeps only `master` and the `macrdp*` branches; a feature branch is deleted once its PR
+The older branches stay, so every release still builds: `macrdp` (upstream e258f6a0, last commit
+fd3798d3) for v0.10.7 to v0.10.9, and `macrdp-79e763a0` (last commit a672d949) for v0.10.10 to v0.14.0;
+releases after v0.14.0 build from `macrdp-fc998f1c`. Their logs are in this file's git history. The fork keeps only `master` and the `macrdp*` branches; a feature branch is deleted once its PR
 is merged (the PR keeps a "Restore branch" button).
 
 To change a divergence: make the commit on the branch, then bump the rev in `Cargo.toml` (every
@@ -66,14 +66,14 @@ Upstream's files, plus macrdp's own files, wired in by hook edits marked `(macrd
 - **Our files:** `macrdp.rs`, which `server.rs` declares as its child module (`#[path]`), so it can
   use `RdpServer` and `ConnectionState` private fields. It holds `MacrdpServerState`,
   `MacrdpChannelFactories`, `install_macrdp_channels`, the dispatch helpers, and the code of (2)(3)(8),
-  (4), (15), (18), (20), (30) and (35). Also `audin.rs` (25), `rdcamera.rs` (19), `rdpdr_drive.rs`
+  (4), (15) and (35). Also `audin.rs` (25), `rdcamera.rs` (19), `rdpdr_drive.rs`
   (11), `rdpeusb.rs` (16), and `mt/` (12): `mod.rs`, `listener.rs`, `dtls.rs`, `audio_dvc.rs`, and
   `session.rs`, which `macrdp.rs` declares as its child module.
 - **Hook edits in upstream files:** `server.rs` (one `macrdp` field on `RdpServer`, one on
   `ConnectionState` with `multitransport`, short calls at each hook point, the `ServerEvent::RdpdrDrive`
-  and `ServerEvent::Urbdrc` variants, the `on_authenticated` and `on_client_fingerprint` trait methods),
+  and `ServerEvent::Urbdrc` variants),
   `builder.rs` (one `macrdp_channels` field, the `with_*` methods, one `install_macrdp_channels` call
-  in `build()`), `lib.rs` (module declarations and exports), `gfx.rs` (14), `sound.rs` (2/8),
+  in `build()`), `lib.rs` (module declarations and exports), `sound.rs` (2/8),
   `autodetect.rs` (35).
 - **Channels attach through upstream's factories.** `install_macrdp_channels` pushes (11)'s RDPDR
   processor as an upstream `StaticChannelFactory`, and the audio DVCs (12), URBDRC (16), camera (19)
@@ -104,17 +104,12 @@ renamed for this (11): `RdpdrDriveServerFactory`, `RdpdrDriveMessage`, `RdpdrDri
 | (4) | Batch priority: CLIPRDR, then EGFX + rest, then RDPDR | `macrdp.rs` `prioritize_batch`, called in `dispatch_server_events` before upstream's deferral loop | — |
 | (11) | Our RDPDR drive + smart card processor | `rdpdr_drive.rs` (`RdpdrDriveChannelFactory`); the `ServerEvent::RdpdrDrive` arm → `macrdp::dispatch_rdpdr_drive` | `with_rdpdr_drive_factory`, `RdpdrHandle` |
 | (12) | Our UDP multitransport (RDPEUDP + DTLS lossy audio + Soft-Sync + watchdog de-migration). The listener answers a SYN with a SYN+ACK no larger than the SYN, drops a peer that sends nothing after its SYN after 5 s, opens flows only on a SYN and keeps at most 256 peers (#308) | `mt/` (`session.rs` holds the server side); hooks in `prepare_pending_connection`, `accept_finalize`, `handle_message_channel_data`, `process_x224`, the `Egfx` arm of `dispatch_server_events`, a tunnel arm in `client_loop_queued` | `set_multitransport_*`, `set_egfx_on_*_handle`, `set_demigrate_request_handle`, `set_migrate_egfx` |
-| (14) | EGFX decline flag (no CapabilitiesConfirm for a no-AVC client). Upstream since Devolutions/IronRDP#2590 (merged 2026-12-03 as `173761a4`) as `GraphicsPipelineHandler::accept_capabilities`; at the rebase, return `client_supports_avc` from that hook in `h264.rs`, drop the bridge flag, and live-check Android or FreeRDP `/gfx:progressive` | `gfx.rs` `GfxDvcBridge::with_decline_flag`, `process` | `GfxDvcBridge::with_decline_flag`, called in macrdp's `GfxServerFactory::build_server_with_handle(GfxContext)` |
 | (15) | Kernel TCP RTT at accept | `macrdp.rs` `tcp_srtt_ms`, `store_link_rtt`; `TcpConnectionSource::accept` → `IncomingConnection.link_rtt_ms`; stored in `serve_connection` (fresh) and `finalize_negotiated` (preemption winner) | `set_link_rtt_handle` |
 | (16) | Our URBDRC USB processor | `rdpeusb.rs` (`UrbdrcChannelFactory`); the `ServerEvent::Urbdrc` arm → `macrdp::dispatch_urbdrc` | `with_urbdrc_factory`, `UsbHandle` |
-| (18) | `ConnectionHandler::on_authenticated`. Upstream since Devolutions/IronRDP#2577 (merged 2026-12-03 as `5d523a31`, closes #1484); drops at the pin that includes it | `complete_security_upgrade`, through `ServerCredentialsHandler.auth_observer` and `macrdp::report_authentication`; candidates through `NegotiationContext.connection_handler` | trait method |
 | (19) | MS-RDPECAM camera | `rdcamera.rs` (`RdCameraChannelFactory`) | `with_camera_factory` |
-| (20) | Client-fingerprint log + `on_client_fingerprint`. Upstream since Devolutions/IronRDP#2604 (merged 2026-12-04 as `a3a8127f`): `ConnectionInfo` carries `client_name`, `client_version`, `client_build` and `client_general_capabilities`; at the rebase, log the fingerprint from `on_connection_info` and drop this hook | top of `client_accepted` (not on reactivation), `macrdp::report_client_fingerprint` | trait method |
 | (25) | Our MS-RDPEAI microphone | `audin.rs` (`AudinChannelFactory`) | `with_audin_factory` |
-| (30) | An auto-reconnect cookie that fails verification falls back to a normal logon instead of denying the connection. Upstream since Devolutions/IronRDP#2465 (glamberson, merged 2026-11-29 as `41e777e4`, fixing our report #2280); drops at the pin that includes it | `client_accepted`, the auto-reconnect check; `macrdp.rs` `is_stale_reconnect_cookie` | — |
 | (35) | Optional Connect-Time Auto-Detection when auto-detect is enabled: an RTT probe, a 256 KiB bandwidth burst and a Network Characteristics Result between Client Info and licensing; later results report this connect-time bandwidth instead of the continuous figure. Based on clintcan/macrdp#235 by @JulyStar-Lv. Pairs with acceptor divergence (7) | `macrdp.rs` `connect_time_autodetect`, `await_autodetect_reply`, `connect_time_autodetect_hook`; the `accept_finalize_with_hooks` call in `accept_finalize`; `autodetect.rs` `connect_time_*`, `PendingBandwidth::ConnectTime`, `build_netchar_result` | `--network-autodetect` (macrdp: `enable_autodetect()` + a 1 s `ServerEvent::AutoDetectRttRequest` ticker) |
 | (36) | Pass the monitor-layout option to every connection and report the adopted layout (multi-monitor, with acceptor (8)); before a reactivation, ask the display for the layout it now serves | `server.rs` `PendingConnection::new`, `RdpServerOptions::honor_client_monitor_layout`, `ConnectionInfo::monitor_layout`, the `DeactivationReactivation` arm, `BoundDisplaySlot::monitor_layout`; `builder.rs`; `display.rs` | `with_honor_client_monitor_layout(bool)`, `ConnectionInfo::monitor_layout`, `RdpServerDisplay::monitor_layout()` |
-| (37) | Negotiate up to 8 preemption candidates at once instead of one, so a few silent connections can't keep the server from negotiating anyone (#307). Backport of Devolutions/IronRDP#2535 (merged 2026-12-02 as `13a0ffaf`); drops at the pin that includes it | `server.rs` `MAX_CONCURRENT_CANDIDATES`, `next_probe`, the `Preempt` arm of `serve_connection` (`probes`) | — |
 
 Notes on the port to 79e763a0. Upstream replaced the per-connection `Rc<Mutex<Self>>` and the
 parallel dispatch futures with one `select!` loop over a FIFO outbound queue (#2349, #2431, #2312),
@@ -188,7 +183,7 @@ says otherwise.
   (`mt_session::tests`).
   Known, not changed by the port: upstream brackets bandwidth only on its own UDP writes
   (#2031, `cb7ca376`), so no measurement runs while EGFX rides macrdp's tunnel.
-- **(14)** Unchanged. Upstream's EGFX server still always confirms, and its handler can't veto.
+- **(14)** Retired at fc998f1c: see "Retired at fc998f1c" below.
 - **(15)** A fresh connection is now sampled in `TcpConnectionSource::accept`, a preemption candidate
   at its accept too (a little earlier than before). The custom-stream entry points (`run_connection*`,
   `run_connection_handshake`) don't touch the cell. The macOS `getsockopt` body is the old one.
@@ -203,32 +198,15 @@ says otherwise.
   test for decode errors. Transfers keep our own `ServerEvent::Urbdrc` arm, which drops a transfer on
   an encode error instead of ending the session. `UrbdrcServerMessage::OpenDeviceChannel` is gone
   (upstream's `CreateDynamicChannel` replaces it).
-- **(18)** Fires for preemption candidates too. Under HYBRID_EX, a credential-validator rejection
-  fails `accept_credssp_with`, so it is reported as `on_authenticated(false, ..)` (macrdp sets no
-  validator).
+- **(18)** Retired at fc998f1c: see "Retired at fc998f1c" below.
 - **(19)** Upstream's new camera server (`ironrdp-rdpecam`, #2445) is not used: it keeps one
   SampleRequest in flight (ours keeps 4, or the stream stalls) and does not prefer H.264. Each device's
   sample sink is built when its channel is created, as before. `CameraServerMessage` and
   `ServerEvent::Camera` are gone.
-- **(20)** On 79e763a0 the log also runs before upstream's connection-binder and "credentials were
-  not prepared" denials, so those attempts are fingerprinted too.
+- **(20)** Retired at fc998f1c: see "Retired at fc998f1c" below.
 - **(25)** Protocol version 1, and it opens the mic by itself from `process()`. Upstream's
   `RdpeaiServer` (version 2, opened by an event from the embedder) is not used.
-- **(30)** **Upstream since #2465 (`41e777e4`):** at the rebase, check that upstream also skips the credential validator for Client Info credentials when a cookie fails (the case below) before dropping ours. Added 2026-10-28 after a live FreeRDP test: restarting macrdp with a client connected made
-  it auto-reconnect with the old process's cookie, which never verifies. Upstream denied it, FreeRDP
-  retried about three times a second, and `auth_guard` locked out the client's address. MS-RDPBCGR
-  3.3.5.3.11: "If logon with the cookie fails, the credentials supplied in the Client Info PDU SHOULD
-  be used". On 79e763a0 the acceptor skips the credential validator for Client Info credentials when
-  the client sent a cookie. So:
-  - with a credential validator, the fallback is denied ("credentials were not prepared before
-    activation") unless CredSSP under HYBRID_EX already validated the credentials (for example
-    TLS-only security + a validator: denied);
-  - with a connection binder, the cookie is still denied, as upstream does (the binder never runs for
-    a reconnect attempt);
-  - macrdp sets neither, so for macrdp the fallback logs on normally, after CredSSP.
-  Tests: `ironrdp-testsuite-core` `tests/server/macrdp_auto_reconnect.rs` (fallback, validator,
-  binder) and macrdp's `conn_test::a_stale_auto_reconnect_cookie_falls_back_to_a_normal_logon`.
-  Upstream candidate (Devolutions/IronRDP#2465 is a fix for our #2280).
+- **(30)** Retired at fc998f1c: see "Retired at fc998f1c" below.
 - **(35)** Added 2026-11-21 (clintcan/IronRDP#2, from clintcan/macrdp#235). Before upstream #2021,
   upstream measured bandwidth only by bracketing ordinary traffic. On a server that sends less than the
   link carries, that reports the send rate: live on a 1 ms LAN (at e258f6a0), mstsc showed 2.90 Mbps
@@ -247,6 +225,61 @@ says otherwise.
   79e763a0) now brackets a single large EGFX write, so in-session measurements are better than before,
   and always preferring the connect-time figure hides them. Changing the rule to "connect-time until a
   bracketed measurement exists" is a separate change (agreed in clintcan/IronRDP#3).
+
+### Rebase onto fc998f1c (2026-12-05)
+
+The 25 divergence commits of `macrdp-79e763a0` were replayed onto upstream fc998f1c, minus the seven
+upstream merged (below). `git range-diff` shows only mechanical changes; what had to be adapted:
+
+- **#2513 borrowed outbound queue:** `QueuedWriter` became `QueuedWriter<'a>` and `QueuedWriter::new`
+  takes `&OutboundQueue`. (2)(3)(8), (11), (12), (16) and (19) take `&mut QueuedWriter<'_>`, and their
+  tests build the writer with `QueuedWriter::new(&queue)`.
+- **#2494 session PDUs encoded in the connection state:** `dispatch_egfx_messages` is gone; EGFX goes
+  through `encode_egfx_messages` + `execute_connection_outputs`. (12)'s two hooks wrap the new code:
+  `mt_route_egfx` before (frames go to the tunnel once EGFX migrated), `mt_soft_sync_on_egfx` after.
+- **#2553 pending UDP accept across a reactivation:** upstream's comment on the client loop changed;
+  (12)'s `let outcome = loop { … }` + `macrdp_tunnel.restore(conn)` is unchanged (it is macrdp's own
+  tunnel, not upstream's accept).
+- **#2610 audio over AUDIO_PLAYBACK_DVC:** `SoundServerFactory` gained `transport()` (default
+  `Static`) next to (2)'s `set_audio_sender`; macrdp keeps the default, since its lag model and the
+  lossy-UDP audio flow are built on the static RDPSND channel. The static path is otherwise unchanged
+  except that a `Close` before the exchange opened is dropped. `start_deferred_rdpsnd` and (12)'s
+  `mt_soft_sync_after_dvc_input` sit side by side in `process_x224`.
+- **#2452 / #2470 EGFX only for a client that advertises it:** the server opens the graphics pipeline
+  only when the client sets `SUPPORT_DYN_VC_GFX_PROTOCOL` in its early capability flags (mstsc, Windows
+  App and FreeRDP with `/gfx` do). macrdp's test client now sets `support_dyn_vc_gfx_protocol` where it
+  uses EGFX.
+- **#2356 several credentials and #2470 the graphics-pipeline offer:** acceptor (8)'s fields and setter
+  sit next to upstream's `set_credential_list` and `offer_graphics_pipeline`.
+- **Also arrived:** rdpdr `1e0313b3` (#2525, never unlink a file renamed onto itself), which drive
+  redirection's rename path benefits from.
+- **Imports:** (35) no longer imports what only the retired (18)/(20)/(30) used, and imports `info`
+  itself.
+
+Regression tests added with this rebase (each checked to fail when its feature is broken):
+macrdp `conn_test::audio_waves_reach_the_client_over_the_static_channel`,
+`an_avc_client_gets_the_graphics_pipeline`, `a_client_without_avc_is_declined_and_stays_connected`
+(real IronRDP client), and the fork's `audin::tests::the_whole_handshake_with_upstream_s_client_delivers_audio`
+(the microphone against upstream's own `RdpeaiClient`, in the spirit of the URBDRC handshake test).
+
+### Retired at fc998f1c (upstream has it; what macrdp calls instead)
+
+- **(14) EGFX decline** → `GraphicsPipelineHandler::accept_capabilities` (#2590, `173761a4`): macrdp's
+  `GfxHandler::accept_capabilities` returns `client_supports_avc` and logs the same "declining the
+  graphics pipeline" warning; `GfxDvcBridge::new` replaces `with_decline_flag`.
+- **(18) `on_authenticated`** → upstream's hook (#2577, `5d523a31`), same signature, so `auth_guard`,
+  `lock_activity` and `display_awake` are unchanged.
+- **(20) client fingerprint** → `ConnectionInfo` `client_name` / `client_version` / `client_build` /
+  `client_general_capabilities` (#2604, `a3a8127f`): macrdp's `conn_hooks::FingerprintLogHook` logs the
+  "client fingerprint" line, `auth_guard` emits the audit event from `on_connection_info`, and the
+  Mac-client check reads `MajorPlatformType::OSX`. The platform text is formatted as before.
+- **(30) stale auto-reconnect cookie** → upstream's fallback (#2465, `41e777e4`). macrdp sets neither a
+  credential validator nor a connection binder, so its fallback is a normal logon;
+  `conn_test::a_stale_auto_reconnect_cookie_falls_back_to_a_normal_logon` passes without the divergence.
+- **(37) concurrent preemption candidates** → upstream (#2535, `13a0ffaf`).
+- **acceptor (4) client identity fields** → `AcceptorResult` / `ConnectionInfo` (#2604).
+- **acceptor (5) requested UDP transport** → `Acceptor::set_multitransport_requested_protocol` (#2606,
+  `822acdc2`, rophy's code).
 
 ### Upstream changes at 79e763a0 that macrdp sees
 
@@ -329,13 +362,7 @@ multitransport client, a successful NLA for (18), and (20)'s placement in `clien
 
 ### Porting notes for the next rebase
 
-- **Drops at the next rebase (merged upstream, 2026-12-03):** (14) → `GraphicsPipelineHandler::accept_capabilities`
-  (#2590; move macrdp's decision there from `on_ready` and delete `GfxDvcBridge::with_decline_flag`), (18) →
-  upstream `on_authenticated` (#2577), (30) (#2465), (37) (#2535). Also arriving: rdpdr `1e0313b3` (never
-  unlink a file renamed onto itself).
-- **Also drops (merged 2026-12-04):** server (20) and acceptor (4) → upstream #2604 (`a3a8127f`). macrdp's
-  `conn_hooks.rs` moves to `on_connection_info`: the fingerprint log and the Mac-client check, which reads
-  `client_general_capabilities.major_platform_type == MajorPlatformType::OSX` instead of matching a string.
+- **Done at fc998f1c (2026-12-05):** see "Rebase onto fc998f1c" and "Retired at fc998f1c" above.
 - Keep upstream code as upstream wrote it. Put macrdp code in macrdp's files (`macrdp.rs` and the
   channel modules) and mark each hook edit in an upstream file with `(macrdp N)`.
 - Prefer upstream extension points (channel factories, `CreateDynamicChannel`, `ConnectionHandler`
@@ -345,30 +372,15 @@ multitransport client, a successful NLA for (18), and (20)'s placement in `clien
 
 ## ironrdp-acceptor
 
-`src/` is upstream 79e763a0 except `connection.rs`, which carries (4), (5), (7) and (8), and `lib.rs`,
+`src/` is upstream fc998f1c except `connection.rs`, which carries (7) and (8), and `lib.rs`,
 which carries (7)'s finalize driver. Every insertion is marked `(macrdp divergence N)`. The crate keeps
 IronRDP's workspace lints and is lint-clean under them.
 
 ### Divergences
 
-(4) **Client-fingerprint identity fields** (added 2026-07-18; **upstream since #2604, `a3a8127f`, 2026-12-04**: `AcceptorResult` `client_name`/`client_version`/`client_build`, the version as `gcc::RdpVersion` instead of a raw `u32`).
-    `Acceptor` captures `client_name: String`, `client_version: u32` (raw
-    `RdpVersion.0`) and `client_build: u32` from the GCC Client Core Data in
-    `BasicSettingsWaitInitial`, next to upstream's own `keyboard_layout` /
-    `keyboard_type` / `ime_file_name` captures, carries them across
-    deactivation–reactivation, and surfaces them as `pub` fields on `AcceptorResult`.
-    Consumed by server divergence (20)'s client-fingerprint log. Same
-    additive shape as #1397 (keyboard layout) — cleanly upstreamable. Heuristics: mstsc
-    sends the real Windows build + its hostname; FreeRDP hardcodes build 2600.
-    Informational only — a client can claim anything.
+(4) Retired at fc998f1c (upstream #2604); see the server section's "Retired at fc998f1c".
 
-(5) **`Acceptor::set_multitransport_requested_protocol(RequestedProtocol)`** (NOT
-    upstreamed; added 2026-10-01). Upstream's offer (#1951) only ever requests reliable
-    UDP: `MultitransportBootstrapping` gates on `TRANSPORT_TYPE_UDP_FECR` and hard-codes
-    `RequestedProtocol::UdpFecR`. macrdp's `--enable-lossy-audio` needs a lossy (`UdpFecL`)
-    request. The setter (default `UdpFecR`, so upstream behaviour is unchanged when it isn't
-    called) makes both gates — our advertised offer and the client's flags — and the request
-    use the chosen protocol's transport flag. Upstream candidate: a natural extension of #1951.
+(5) Retired at fc998f1c (upstream #2606); see the server section's "Retired at fc998f1c".
 
 (7) **Window for connect-time auto-detect** (NOT upstreamed; added 2026-11-21 in
     clintcan/IronRDP#2, from clintcan/macrdp#235). `Acceptor::connect_time_autodetect_window()`
@@ -437,7 +449,7 @@ the server's fingerprint test, and (5) by `mt_session::tests` and macrdp's `conn
 
 ### Shape: upstream verbatim + two new files
 
-`src/` is upstream 79e763a0 **verbatim** except three lines in two files, marked
+`src/` is upstream fc998f1c **verbatim** except three lines in two files, marked
 `(macrdp divergence N)`:
 
 - `pdu/mod.rs`: `mod server_direction;` + `pub use self::server_direction::ScardControlRequest;`
@@ -538,7 +550,7 @@ value.
 
 ## ironrdp-dvc
 
-`src/` is upstream 79e763a0 plus **one** pure addition, divergence (3), in `server.rs`: no upstream
+`src/` is upstream fc998f1c plus **one** pure addition, divergence (3), in `server.rs`: no upstream
 line is deleted or changed. The crate keeps IronRDP's workspace lints and is lint-clean under them.
 Every `ironrdp-*` crate comes from the same fork rev, so the git crates that depend on
 `ironrdp-dvc` (egfx, displaycontrol, echo, rdpeusb) use this copy too; no second patch is needed.

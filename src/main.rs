@@ -4363,6 +4363,7 @@ async fn async_main() -> Result<()> {
     //   released when a connection ends.
     let mut hooks: Vec<Box<dyn ironrdp_server::ConnectionHandler>> = Vec::new();
     hooks.extend(auth_guard::AuthGuardHandler::from_env());
+    hooks.push(Box::new(conn_hooks::FingerprintLogHook));
     hooks.push(Box::new(display_awake::AwakeHook));
     if let Some(activity) = &lock_activity {
         hooks.push(Box::new(lock_activity::ActivityHook(Arc::clone(activity))));
