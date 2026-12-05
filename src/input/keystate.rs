@@ -1,5 +1,5 @@
-//! Pure keyboard state for the input handler: the client's Num Lock, and
-//! the keycode each keypad key went down as.
+//! Pure keyboard state for the input handler: the client's Num Lock, the
+//! keycode each keypad key went down as, and the focus-in Synchronize.
 //!
 //! No platform calls, so it is unit-tested on every target. Ported from
 //! macrdp-v1 (crates/macrdp-input/src/flags.rs and keyboard.rs, commits
@@ -114,9 +114,113 @@ impl KeypadKeys {
     }
 }
 
+/// RDP scancode of Tab (non-extended).
+const SCANCODE_TAB: u8 = 0x0F;
+
+/// How long after its Tab key-up a Synchronize still counts as a focus-in.
+/// Measured at the server: mstsc (Windows 10) sends the Synchronize 0.1-1 ms
+/// after the Tab key-up, FreeRDP 3 0.2 ms. guacd sends its lock Synchronize
+/// only with the next key, a keystroke later, so a typed Tab followed by such
+/// a Synchronize is not taken for a focus-in.
+pub(super) const FOCUS_IN_WINDOW_MS: u64 = 20;
+
+/// Tells a focus-in Synchronize from one that only changes a lock state.
+///
+/// MS-RDPBCGR 2.2.8.1.1.3.1.1.5 says a Synchronize sets all keys up, and the
+/// client then sends key-downs for the keys still down. Clients do not all
+/// work that way:
+/// - mstsc and FreeRDP send it when their window gets the focus back, as Tab
+///   up, Synchronize (mstsc: with the modifier key-ups after it and a key-down
+///   for a modifier still held). mstsc does not send the key-ups of keys
+///   released in another window, so those keys must be released here.
+/// - guacd also sends it in the middle of typing, when the next key needs
+///   another lock state (guacamole-server src/protocols/rdp/keyboard.c
+///   `guac_rdp_keyboard_update_locks`), without a Tab up and without sending
+///   the held keys again. Releasing there would let go of a Ctrl the user
+///   still holds.
+///
+/// So the keys are released only on a Synchronize that follows a Tab key-up
+/// within `FOCUS_IN_WINDOW_MS`, with no key-down in between.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct FocusIn {
+    /// When the last Tab key-up came, if no key went down after it.
+    tab_up_ms: Option<u64>,
+}
+
+impl FocusIn {
+    /// Every scancode key event.
+    pub(super) fn note_key(&mut self, scancode: u8, extended: bool, pressed: bool, now_ms: u64) {
+        if pressed {
+            self.tab_up_ms = None;
+        } else if scancode == SCANCODE_TAB && !extended {
+            self.tab_up_ms = Some(now_ms);
+        }
+    }
+
+    /// Every Unicode key event.
+    pub(super) fn note_unicode(&mut self, pressed: bool) {
+        if pressed {
+            self.tab_up_ms = None;
+        }
+    }
+
+    /// A Synchronize: true when it is a focus-in, so the held keys go up.
+    pub(super) fn synchronize(&mut self, now_ms: u64) -> bool {
+        self.tab_up_ms
+            .take()
+            .is_some_and(|t| now_ms.saturating_sub(t) <= FOCUS_IN_WINDOW_MS)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_synchronize_right_after_a_tab_up_is_a_focus_in() {
+        let mut f = FocusIn::default();
+        f.note_key(SCANCODE_TAB, false, false, 1_000);
+        assert!(f.synchronize(1_000 + FOCUS_IN_WINDOW_MS));
+        // Once only: the next Synchronize (mstsc sends several) needs its own
+        // Tab up.
+        assert!(!f.synchronize(1_000 + FOCUS_IN_WINDOW_MS));
+    }
+
+    #[test]
+    fn a_late_synchronize_is_not_a_focus_in() {
+        let mut f = FocusIn::default();
+        f.note_key(SCANCODE_TAB, false, false, 1_000);
+        assert!(!f.synchronize(1_000 + FOCUS_IN_WINDOW_MS + 1));
+    }
+
+    #[test]
+    fn a_synchronize_without_a_tab_up_is_not_a_focus_in() {
+        // guacd: a lock Synchronize in the middle of typing.
+        let mut f = FocusIn::default();
+        assert!(!f.synchronize(5));
+        f.note_key(0x1D, false, true, 10); // Ctrl down
+        f.note_key(0x1E, false, false, 11); // A up
+        assert!(!f.synchronize(12));
+        // Right Ctrl + 0x0F extended is not Tab.
+        f.note_key(SCANCODE_TAB, true, false, 13);
+        assert!(!f.synchronize(14));
+    }
+
+    #[test]
+    fn a_key_down_after_the_tab_up_cancels_the_focus_in() {
+        let mut f = FocusIn::default();
+        f.note_key(SCANCODE_TAB, false, false, 1);
+        f.note_key(0x1E, false, true, 2);
+        assert!(!f.synchronize(3));
+
+        f.note_key(SCANCODE_TAB, false, false, 4);
+        f.note_unicode(false);
+        assert!(f.synchronize(5), "a Unicode key-up keeps it");
+
+        f.note_key(SCANCODE_TAB, false, false, 6);
+        f.note_unicode(true);
+        assert!(!f.synchronize(7), "a Unicode key-down cancels it");
+    }
 
     #[test]
     fn num_lock_starts_on_and_follows_synchronize() {
