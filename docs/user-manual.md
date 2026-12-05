@@ -247,7 +247,8 @@ Notes:
   sound system briefly. While a session is using it, other user accounts on the same Mac could
   listen in. **FreeRDP on macOS** needs `/microphone:sys:mac,channel:2`: its Mac microphone only
   records in stereo, and with plain `/microphone` it gives up without an error (a FreeRDP bug,
-  [FreeRDP#14489](https://github.com/FreeRDP/FreeRDP/issues/14489)). macOS also asks once whether
+  [FreeRDP#14489](https://github.com/FreeRDP/FreeRDP/issues/14489), fixed in FreeRDP releases after
+  3.34.1; with such a release plain `/microphone` works). macOS also asks once whether
   the app that started FreeRDP (e.g. Terminal) may use the microphone.
 - **Webcam**: after **Enable macrdp Camera…**, macOS asks you to allow it: **System Settings ›
   Privacy & Security**, "System software from … was blocked", **Allow**.
