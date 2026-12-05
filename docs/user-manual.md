@@ -85,7 +85,10 @@ and the port, **3390**. Connect to **`<address>:3390`**, for example `192.168.0.
 - **Remote Desktop Connection (mstsc)** on Windows: type `192.168.0.20:3390` as the computer and
   click **Connect**; it asks for the user name and password.
 - **FreeRDP** on Linux or macOS:
-  `sdl-freerdp /v:192.168.0.20:3390 /u:<mac-user> /gfx:AVC420`
+  `sdl-freerdp /v:192.168.0.20:3390 /u:<mac-user> /gfx:AVC420 /sound`
+  Without `/sound` FreeRDP plays no sound. Add `/drive:<name>,<folder>` to bring a folder and
+  `/microphone` for the microphone (on macOS: `/microphone:sys:mac,channel:2`, see
+  [Bringing your devices along](#bringing-your-devices-along)).
 
 **The certificate prompt.** The first time, the client warns that it can't verify the remote
 computer's identity: macrdp uses its own certificate, named after your Mac. Accept it (most
@@ -242,7 +245,11 @@ PC's **Edit › Devices & Audio** (names vary a little by platform).
 Notes:
 - **Microphone**: installing the driver needs an administrator password and restarts the Mac's
   sound system briefly. While a session is using it, other user accounts on the same Mac could
-  listen in.
+  listen in. **FreeRDP on macOS** needs `/microphone:sys:mac,channel:2`: its Mac microphone only
+  records in stereo, and with plain `/microphone` it gives up without an error (a FreeRDP bug,
+  [FreeRDP#14489](https://github.com/FreeRDP/FreeRDP/issues/14489), fixed in FreeRDP releases after
+  3.34.1; with such a release plain `/microphone` works). macOS also asks once whether
+  the app that started FreeRDP (e.g. Terminal) may use the microphone.
 - **Webcam**: after **Enable macrdp Camera…**, macOS asks you to allow it: **System Settings ›
   Privacy & Security**, "System software from … was blocked", **Allow**.
 - **Smart card**: macOS only loads the handler when a particular USB device is plugged in, so an

@@ -19,7 +19,7 @@ New installs and command-line users now get H.264 video, which needs far less ba
 - CI green on Linux and macOS (fmt, clippy, all tests, `cargo deny`, the IronRDP pin guard).
 - On the Mac mini with #350 (2026-12-04/05): Windows 11 mstsc with AAC over the lossy UDP tunnel, a live resize, a USB Xbox controller, the camera, and the clipboard (text, formatted text, files); Windows App for Android (graphics pipeline declined, bitmap updates, rotation); a client takeover.
 - Drive redirection: an automated read/write/rename/delete run with FreeRDP (byte-exact 5 MB read and 3 MB write), and mounted on the mini.
-- Microphone end to end from FreeRDP on a MacBook to the mini's virtual microphone (Voice Memos recorded and played back). FreeRDP's macOS client needs `/microphone:sys:mac,channel:2` until FreeRDP/FreeRDP#14492 is merged.
+- Microphone end to end from FreeRDP on a MacBook to the mini's virtual microphone (Voice Memos recorded and played back). FreeRDP's macOS client needs `/microphone:sys:mac,channel:2` up to FreeRDP 3.34.1 (fixed upstream after it).
 - #351 and #353: rophy's live tests (Windows 10 mstsc, FreeRDP), plus fmt, clippy and the tests here; not yet run on the mini.
 - **No 48-hour soak for this release.**
 

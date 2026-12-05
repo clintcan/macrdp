@@ -42,11 +42,16 @@ then delete; promote a parked item to *In flight* when work actually starts.
   at the remote screen's right edge, all four hot corners work, and both stay so after the client
   resizes the window. Unverified: an auto-hidden menu bar.
 
+- [x] **v0.15.0 released 2026-12-06** (rophy's #353 H.264 by default, #351, #346; the #350 fork rebase).
+  Notarized `macrdp-0.15.0-usb.dmg` (sha256 fcd96758…9e9153, in SHA256SUMS, mounted checks passed), cask
+  bumped (`brew fetch` + `brew audit` OK). No 48 h soak; #351/#353 not yet run on the mini (it runs 22fa7da).
+  Known CI flake: `conn_test::a_bare_connect_does_not_replace_the_live_h264_context` ("Connection reset by
+  peer", once on macOS CI; passed on re-run and locally 40/40 + 15 full suites) — fix the port-probe race.
 - [x] **IronRDP fork rebased onto upstream fc998f1c — merged 2026-12-05 (#350, 2c6c55e).** Branch
   `macrdp-fc998f1c` @ 31007d94; divergences 22 → 15 (see docs/ironrdp-divergences.md). New regression tests:
   audio over the static channel, the EGFX accept/decline paths, the AUDIN handshake (fork). Live-verified on
   the mini: mstsc AAC over lossy UDP, resize, Android (EGFX declined, rotation), USB Xbox controller, takeover,
-  the new client-fingerprint hook. Not yet live-tested: clipboard, drive, camera/mic. Unreleased; no soak.
+  the new client-fingerprint hook. Clipboard, drive, camera and mic then verified 2026-12-05; shipped in v0.15.0.
 - [x] **v0.14.0 released 2026-12-04** (rophy's #341 lossless text, #342, #343, #344; pin-project-lite 0.2.19 after
   a yank). Notarized `macrdp-0.14.0-usb.dmg` (sha256 4dc2bf73…2bda, in SHA256SUMS, mounted checks passed), cask
   bumped (`brew fetch` OK). No 48 h soak. The mini isn't on it (not on main); this MacBook runs main at 7054992.
