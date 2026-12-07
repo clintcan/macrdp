@@ -299,6 +299,10 @@ Retina option. Heavy work on the Mac itself (a big compile, for instance) also s
 sizing** is on and scaled the session into a one-monitor window. Turn Smart sizing off (the
 window's system menu, then save the connection), or for now restore the window and maximize it.
 
+**mstsc shows scrollbars, or the desktop doesn't resize when you maximize the window or move it
+to another monitor.** mstsc saved a fixed size the last time it was closed while windowed. In
+mstsc's **Display** tab, move the size slider back to **Full Screen**, then connect.
+
 **Some windows are missing.** Press **Ctrl+Alt+G** to bring them onto the remote display.
 
 **Keys type the wrong characters.** Pick your keyboard layout in Advanced, or check the client's
