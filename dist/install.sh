@@ -44,7 +44,9 @@ else
 fi
 
 echo "==> Writing $PLIST_PATH"
-sed "s|BINARY_PATH|$BIN_PATH|g" "$REPO_ROOT/dist/com.user.macrdp.plist.template" > "$PLIST_PATH"
+mkdir -p "$HOME/Library/Logs"
+sed -e "s|BINARY_PATH|$BIN_PATH|g" -e "s|LOG_DIR|$HOME/Library/Logs|g" \
+    "$REPO_ROOT/dist/com.user.macrdp.plist.template" > "$PLIST_PATH"
 
 # Unload first in case it was already loaded.
 launchctl bootout "gui/$UID/$LABEL" 2>/dev/null || true

@@ -37,6 +37,7 @@ mod health;
 mod input;
 mod keyboard_layout;
 mod last_size;
+mod local_socket;
 mod lock_activity;
 mod logging;
 mod main_display;
@@ -984,7 +985,7 @@ struct Args {
 #[cfg(target_os = "macos")]
 fn prevent_sleep() {
     let pid = std::process::id().to_string();
-    let res = std::process::Command::new("caffeinate")
+    let res = std::process::Command::new("/usr/bin/caffeinate")
         .args(["-dimsu", "-w", &pid])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -996,57 +997,92 @@ fn prevent_sleep() {
     }
 }
 
-/// Locate the `macrdphud` app-switcher overlay helper: `MACRDP_HUD_HELPER` env
-/// override, else the bundled copy next to us (`../Resources/macrdphud` from
-/// `Contents/MacOS/macrdp`), else the dev build (`gui/.build/release/macrdphud`
-/// up the repo tree from `target/<profile>/macrdp`).
+/// The largest message a client may send on a static channel. Without it a
+/// message is bounded only by its declared length, up to 4 GiB. The largest
+/// legitimate ones are clipboard content, which arrives whole (an 8K
+/// screenshot as a DIB is about 127 MiB); drive reads (at most the 256 KiB NFS
+/// read size) and clipboard file chunks (at most 1 MiB) are far smaller. A
+/// larger message ends the session.
+const MAX_STATIC_CHANNEL_MESSAGE: usize = 256 * 1024 * 1024;
+
+/// The largest message a client may send on a dynamic channel. The largest
+/// legitimate ones are a raw camera frame (about 4 MB at 1080p), a USB
+/// transfer and an EGFX cache import offer (65,542 bytes). A larger message
+/// closes its channel; the session goes on.
+const MAX_DYNAMIC_CHANNEL_MESSAGE: usize = 64 * 1024 * 1024;
+
+// The caps must stay above the largest legitimate messages named above.
+const _: () = {
+    assert!(MAX_STATIC_CHANNEL_MESSAGE > 7680 * 4320 * 4 + 124); // an 8K DIB
+    assert!(MAX_STATIC_CHANNEL_MESSAGE > 1024 * 1024); // a clipboard file chunk
+    assert!(MAX_DYNAMIC_CHANNEL_MESSAGE > 1920 * 1080 * 2); // a raw 1080p frame
+    assert!(MAX_DYNAMIC_CHANNEL_MESSAGE > 65_542); // an EGFX cache import offer
+};
+
+/// Locate the `macrdphud` app-switcher overlay helper; see [`locate_helper`].
 #[cfg(target_os = "macos")]
 fn locate_hud_helper() -> Option<std::path::PathBuf> {
-    if let Some(p) = std::env::var_os("MACRDP_HUD_HELPER") {
-        let p = std::path::PathBuf::from(p);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    let exe = std::env::current_exe().ok()?;
-    // Bundled: .../macrdp.app/Contents/MacOS/macrdp -> .../Contents/Resources/macrdphud
-    if let Some(macos_dir) = exe.parent() {
-        let bundled = macos_dir.join("../Resources/macrdphud");
-        if bundled.is_file() {
-            return Some(bundled);
-        }
-    }
-    // Dev: .../<repo>/target/<profile>/macrdp -> .../<repo>/gui/.build/release/macrdphud
-    let dev = exe
-        .ancestors()
-        .nth(3)
-        .map(|root| root.join("gui/.build/release/macrdphud"));
-    dev.filter(|p| p.is_file())
+    locate_helper("macrdphud", "MACRDP_HUD_HELPER")
 }
 
-/// Locate the `macrdpshield` blanking helper. Same search order as
-/// [`locate_hud_helper`]: `MACRDP_SHIELD_HELPER` env override, else the bundled
-/// copy (`../Resources/macrdpshield`), else the dev build.
+/// Locate the `macrdpshield` blanking helper; see [`locate_helper`].
 #[cfg(target_os = "macos")]
 fn locate_shield_helper() -> Option<std::path::PathBuf> {
-    if let Some(p) = std::env::var_os("MACRDP_SHIELD_HELPER") {
-        let p = std::path::PathBuf::from(p);
-        if p.is_file() {
-            return Some(p);
+    locate_helper("macrdpshield", "MACRDP_SHIELD_HELPER")
+}
+
+/// Locate a helper binary `name`, which macrdp runs as its child, so it gets
+/// macrdp's Screen Recording and Accessibility permissions. The search is:
+/// the bundled copy next to us (`../Resources/<name>` from
+/// `Contents/MacOS/macrdp`), else, for a Cargo build in `target/<profile>/`,
+/// the dev build (`gui/.build/release/<name>` in the repo). The `env_override`
+/// variable names a path to use instead, honoured in debug builds only: in a
+/// release build anything that could set the server's environment (the
+/// LaunchAgent plist) could otherwise point it at any program.
+#[cfg(target_os = "macos")]
+fn locate_helper(name: &str, env_override: &str) -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os(env_override) {
+        if cfg!(debug_assertions) {
+            let p = std::path::PathBuf::from(p);
+            if p.is_file() {
+                return Some(p);
+            }
+        } else {
+            warn!(
+                var = env_override,
+                "ignoring the helper path override: release builds use the bundled helper"
+            );
         }
     }
     let exe = std::env::current_exe().ok()?;
-    if let Some(macos_dir) = exe.parent() {
-        let bundled = macos_dir.join("../Resources/macrdpshield");
-        if bundled.is_file() {
-            return Some(bundled);
+    helper_candidates(&exe, name)
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+/// Where [`locate_helper`] looks for `name`, given the server's own path: the
+/// bundle's `Contents/Resources`, and only when `exe` is a Cargo build
+/// (`<repo>/target/<profile>/<exe>`) the repo's `gui/.build/release`. The
+/// installed app is never a Cargo build, so a directory an admin could
+/// create next to it (`/Applications/gui/...`) is never consulted. Pure.
+#[cfg(target_os = "macos")]
+fn helper_candidates(exe: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let Some(exe_dir) = exe.parent() else {
+        return out;
+    };
+    if exe_dir.file_name().is_some_and(|n| n == "MacOS") {
+        out.push(exe_dir.join("../Resources").join(name));
+    }
+    let profile_dir = exe_dir;
+    if let Some(target) = profile_dir.parent() {
+        if target.file_name().is_some_and(|n| n == "target") {
+            if let Some(repo) = target.parent() {
+                out.push(repo.join("gui/.build/release").join(name));
+            }
         }
     }
-    let dev = exe
-        .ancestors()
-        .nth(3)
-        .map(|root| root.join("gui/.build/release/macrdpshield"));
-    dev.filter(|p| p.is_file())
+    out
 }
 
 /// Spawn the shield helper. Unlike the HUD helper (cosmetic, so a miss is a
@@ -1064,22 +1100,26 @@ fn spawn_shield_helper() -> Result<std::process::Child> {
              fully visible while the session claims to be headless."
         )
     })?;
+    // The helper's only channel is its stdin: one end of a socket pair whose
+    // other end shield.rs keeps. Nothing listens on a port.
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair()
+        .context("creating the shield helper's socket pair")?;
     let mut cmd = std::process::Command::new(&path);
     cmd.env("MACRDP_SHIELD_PARENT", std::process::id().to_string());
-    if let Some(port) = std::env::var_os("MACRDP_SHIELD_PORT") {
-        cmd.env("MACRDP_SHIELD_PORT", port);
-    }
     // stderr is INHERITED, not nulled (the HUD helper nulls all three). Every
     // helper-side diagnostic — bind failure, a display it could not shield, the
     // achieved count — goes to stderr, and nulling it made macrdp structurally
     // blind to exactly the failures that leave the desktop visible. Inheriting
     // lands them in macrdp.err.log under the LaunchAgent.
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::inherit());
+    cmd.stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
+        theirs,
+    )))
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::inherit());
     let child = cmd
         .spawn()
         .with_context(|| format!("spawning the shield helper {}", path.display()))?;
+    shield::set_stream(ours);
     info!(
         shield_pid = child.id(),
         helper = %path.display(),
@@ -1088,8 +1128,9 @@ fn spawn_shield_helper() -> Result<std::process::Child> {
     Ok(child)
 }
 
-/// Spawn the app-switcher HUD helper. Passes the loopback port and our pid (so it
-/// self-exits if we die). Returns the child handle to hold for our lifetime.
+/// Spawn the app-switcher HUD helper, with one end of a socket pair as its
+/// stdin (its only channel; switcher_hud.rs keeps the other end) and our pid
+/// (so it self-exits if we die). Returns the child handle to hold for our lifetime.
 #[cfg(target_os = "macos")]
 fn spawn_hud_helper() -> Option<std::process::Child> {
     let Some(path) = locate_hud_helper() else {
@@ -1100,16 +1141,23 @@ fn spawn_hud_helper() -> Option<std::process::Child> {
         );
         return None;
     };
+    let (ours, theirs) = match std::os::unix::net::UnixStream::pair() {
+        Ok(pair) => pair,
+        Err(e) => {
+            warn!("could not create the app-switcher HUD helper's socket pair: {e}");
+            return None;
+        }
+    };
     let mut cmd = std::process::Command::new(&path);
     cmd.env("MACRDP_HUD_PARENT", std::process::id().to_string());
-    if let Some(port) = std::env::var_os("MACRDP_HUD_PORT") {
-        cmd.env("MACRDP_HUD_PORT", port);
-    }
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+    cmd.stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
+        theirs,
+    )))
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
     match cmd.spawn() {
         Ok(child) => {
+            switcher_hud::set_stream(ours);
             info!(hud_pid = child.id(), helper = %path.display(), "app-switcher HUD helper spawned");
             Some(child)
         }
@@ -1260,7 +1308,7 @@ fn check_password_file_access(mode: u32, owner: u32, euid: u32) -> Result<()> {
 /// which prints the password on stdout. The Keychain entry has to be
 /// created out-of-band; this never prompts the user interactively.
 fn read_password_from_keychain(username: &str) -> Result<Zeroizing<String>> {
-    let out = std::process::Command::new("security")
+    let out = std::process::Command::new("/usr/bin/security")
         .args([
             "find-generic-password",
             "-s",
@@ -3004,6 +3052,8 @@ fn args_from_config(path: &Path) -> Result<Args> {
             "MACRDP_GUARD_COOLDOWN_BASE_SECS",
         ),
         ("GUARD_COOLDOWN_MAX_SECS", "MACRDP_GUARD_COOLDOWN_MAX_SECS"),
+        ("GUARD_MAX_PENDING", "MACRDP_GUARD_MAX_PENDING"),
+        ("GUARD_EXEMPT_LOOPBACK", "MACRDP_GUARD_EXEMPT_LOOPBACK"),
         // Health-check watchdog (env-driven like the auth guard; on by default
         // when headless). See src/health.rs.
         ("HEALTH_CHECK", "MACRDP_HEALTHCHECK"),
@@ -3105,10 +3155,6 @@ fn args_from_config(path: &Path) -> Result<Args> {
             "LOCK_ON_DISCONNECT_DELAY_MS",
             "MACRDP_LOCK_ON_DISCONNECT_DELAY_MS",
         ),
-        // Loopback live-telemetry endpoint port (--stats-endpoint). Read via
-        // getenv() in stats::default_port(); bridged like the USB/camera knobs
-        // above so STATS_PORT can be set from config.env.
-        ("STATS_PORT", "MACRDP_STATS_PORT"),
         // --multi-monitor: the most monitors a mid-session layout may have
         // (CaptureDisplay::monitor_count).
         ("MULTI_MONITOR_MAX", "MACRDP_MULTI_MONITOR_MAX"),
@@ -3294,8 +3340,12 @@ async fn async_main() -> Result<()> {
         stats
             .aac
             .store(args.enable_aac, std::sync::atomic::Ordering::Relaxed);
-        let port = crate::stats::default_port();
-        tokio::spawn(crate::stats::serve(port, stats));
+        match crate::stats::socket_path() {
+            Some(path) => {
+                tokio::spawn(crate::stats::serve(path, stats));
+            }
+            None => warn!("stats endpoint: HOME is not set, so there is no socket path"),
+        }
     }
 
     if args.multi_monitor {
@@ -4368,7 +4418,9 @@ async fn async_main() -> Result<()> {
     // - the input release, so keys, buttons and modifiers still down are
     //   released when a connection ends.
     let mut hooks: Vec<Box<dyn ironrdp_server::ConnectionHandler>> = Vec::new();
-    hooks.extend(auth_guard::AuthGuardHandler::from_env());
+    hooks.extend(auth_guard::AuthGuardHandler::from_env(
+        args.bind.ip().is_loopback(),
+    ));
     hooks.push(Box::new(conn_hooks::FingerprintLogHook));
     hooks.push(Box::new(display_awake::AwakeHook));
     if let Some(activity) = &lock_activity {
@@ -4473,6 +4525,8 @@ async fn async_main() -> Result<()> {
         // over. Without this the default (Queue) leaves the second client hanging
         // in the listen backlog until the first disconnects.
         .with_connection_policy(ironrdp_server::ConnectionPolicy::Preempt)
+        .with_max_static_channel_message_size(MAX_STATIC_CHANNEL_MESSAGE)
+        .with_max_dynamic_channel_message_size(MAX_DYNAMIC_CHANNEL_MESSAGE)
         .build();
     if let Some(deferred) = &deferred_setup {
         let _ = deferred
@@ -4519,8 +4573,9 @@ async fn async_main() -> Result<()> {
         }
     }
     let _udp_listener = if args.enable_udp_multitransport || args.enable_lossy_audio {
-        // The server ISN isn't client-validated; seed it from the clock to avoid a
-        // new RNG dependency (the security-relevant value is the cookie, not this).
+        // A fallback only: the listener gives each peer a random ISN (the RDPEUDP
+        // open completes when the peer acknowledges it), and uses this seed only
+        // if the OS RNG fails.
         let isn_seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
@@ -4709,6 +4764,33 @@ mod detach_restart_tests {
 
 #[cfg(test)]
 mod lock_on_disconnect_tests {
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn helpers_are_found_only_in_the_bundle_or_a_cargo_build() {
+        use std::path::{Path, PathBuf};
+        assert_eq!(
+            super::helper_candidates(
+                Path::new("/Applications/macrdp.app/Contents/MacOS/macrdp"),
+                "macrdphud"
+            ),
+            vec![PathBuf::from(
+                "/Applications/macrdp.app/Contents/MacOS/../Resources/macrdphud"
+            )],
+            "the installed app never looks outside its bundle"
+        );
+        assert_eq!(
+            super::helper_candidates(
+                Path::new("/src/macrdp/target/release/macrdp"),
+                "macrdpshield"
+            ),
+            vec![PathBuf::from("/src/macrdp/gui/.build/release/macrdpshield")]
+        );
+        assert!(
+            super::helper_candidates(Path::new("/usr/local/bin/macrdp"), "macrdphud").is_empty()
+        );
+    }
+
     use super::{parse_lock_on_disconnect_delay_ms, LOCK_ON_DISCONNECT_DELAY_DEFAULT_MS};
 
     #[test]

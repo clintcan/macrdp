@@ -9,7 +9,8 @@
 // It must be a separate process because AppKit UI needs the main thread + a pumped
 // runloop, and macrdp's main thread is owned by tokio with no AppKit runloop.
 //
-// IPC: listens on 127.0.0.1:$MACRDP_HUD_PORT (default 40243). macrdp connects and
+// IPC: stdin is one end of a Unix socket pair macrdp created when it spawned us;
+// nothing listens on a port, so no other process can reach this helper. macrdp
 // pushes framed commands (opcode u8, big-endian lengths):
 //   SHOW(1):    [display_id:u32][cursor:u16][count:u16] then count×([pid:i32][name_len:u16][name_utf8])
 //   ADVANCE(2): [cursor:u16]
@@ -22,13 +23,6 @@
 import AppKit
 import Darwin
 import UniformTypeIdentifiers
-
-let HUD_PORT: UInt16 = {
-    if let s = ProcessInfo.processInfo.environment["MACRDP_HUD_PORT"], let p = UInt16(s) {
-        return p
-    }
-    return 40243
-}()
 
 // Parent (macrdp) pid to watch; if set and the parent dies, we exit so no stray
 // helper lingers. macrdp passes MACRDP_HUD_PARENT.
@@ -267,7 +261,7 @@ final class HudController {
     }
 }
 
-// MARK: - Loopback IPC server (BSD sockets on a background thread)
+// MARK: - IPC server (macrdp's socket on stdin, on a background thread)
 
 final class IpcServer {
     private let onCommand: (HudCommand) -> Void
@@ -280,35 +274,13 @@ final class IpcServer {
         Thread.detachNewThread { [weak self] in self?.run() }
     }
 
+    /// Serve macrdp's commands from stdin until it closes (macrdp exited, or
+    /// dropped the stream after a failed write), then exit: no one else can
+    /// ever reach this helper.
     private func run() {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { FileHandle.standardError.write("hud: socket() failed\n".data(using: .utf8)!); return }
-        var yes: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = HUD_PORT.bigEndian
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let bound = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        guard bound == 0 else {
-            FileHandle.standardError.write("hud: bind(\(HUD_PORT)) failed: \(String(cString: strerror(errno)))\n".data(using: .utf8)!)
-            close(fd)
-            return
-        }
-        guard listen(fd, 4) == 0 else { close(fd); return }
-        FileHandle.standardError.write("hud: listening on 127.0.0.1:\(HUD_PORT)\n".data(using: .utf8)!)
-
-        while true {
-            let conn = accept(fd, nil, nil)
-            if conn < 0 { continue }
-            serve(conn)
-            close(conn)
-        }
+        serve(STDIN_FILENO)
+        FileHandle.standardError.write("hud: macrdp closed the channel — exiting\n".data(using: .utf8)!)
+        exit(0)
     }
 
     private func readFull(_ fd: Int32, _ count: Int) -> Data? {
@@ -363,7 +335,7 @@ final class IpcServer {
             case 3: // HIDE
                 emit(.hide)
             default:
-                return // unknown opcode → resync by dropping the connection
+                return // unknown opcode: the stream can't be resynced, so stop (and exit)
             }
         }
     }

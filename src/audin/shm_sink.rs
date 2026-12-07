@@ -14,7 +14,9 @@
 //! (any stale segment is unlinked first, and a segment that can't be replaced is
 //! refused rather than reused), **mode 0644**, and it is **wiped and unlinked**
 //! when the session ends. The plug-in opens it read-only and keeps its read
-//! position privately, so no other account can write (inject) audio. Other local
+//! position privately, so no other account can write into it, and accepts only a
+//! segment the console user owns, so another account can't substitute its own
+//! (the name is global). Other local
 //! accounts can still read it while a session is live — POSIX shm has no finer
 //! grant than owner/group/other, and the reader is a different user; see
 //! `docs/macos-gotchas.md`.

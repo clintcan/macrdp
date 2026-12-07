@@ -124,9 +124,22 @@ static void ensure_log(void) {
     }
 }
 
+// The console user (owner of /dev/console), or -1 at the login window. macrdp
+// runs in that user's session, so only a feed that user owns is macrdp's: the
+// segment name is global, and any account can create a well-formed one.
+static int console_uid(void) {
+    struct stat st;
+    if (stat("/dev/console", &st) != 0 || st.st_uid == 0) {
+        return -1;
+    }
+    return (int)st.st_uid;
+}
+
 // Read-only map of the segment the name currently refers to, or NULL. Rejects
 // anything that isn't a well-formed version-2 ring: wrong size, writable by
-// anyone but its owner, or a header whose sizes differ from this build's. The IO
+// anyone but its owner, not owned by the console user (another account could
+// otherwise feed audio into the device), or a header whose sizes differ from
+// this build's. The IO
 // path then indexes with the compile-time constants, never the header's values.
 // Runs on the feed queue — blocking syscalls are fine here.
 static MacrdpMicRing* feed_map(void) {
@@ -142,10 +155,12 @@ static MacrdpMicRing* feed_map(void) {
     }
     // Log a rejection once, not on every tick while it persists.
     static Boolean sLoggedReject = false;
-    if ((size_t)st.st_size < sizeof(MacrdpMicRing) || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+    int console = console_uid();
+    if ((size_t)st.st_size < sizeof(MacrdpMicRing) || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0 ||
+        console < 0 || st.st_uid != (uid_t)console) {
         if (!sLoggedReject) {
-            os_log(gLog, "macrdp-mic: ignoring a feed with size %lld / mode %o",
-                   (long long)st.st_size, (unsigned)(st.st_mode & 0777));
+            os_log(gLog, "macrdp-mic: ignoring a feed with size %lld / mode %o / owner %d (console %d)",
+                   (long long)st.st_size, (unsigned)(st.st_mode & 0777), (int)st.st_uid, console);
             sLoggedReject = true;
         }
         close(fd);

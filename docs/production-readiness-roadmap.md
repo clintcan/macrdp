@@ -37,12 +37,12 @@ are scope limits, not gaps to close.
    macrdp now does per-source-IP connection **rate-limiting** + escalating auto-expiring
    **failed-attempt lockout** + a greppable **auth audit log** (`macrdp::audit` lines:
    who connected, from where, accept/reject/disconnect + outcome). On by default with
-   conservative tunable thresholds (env / `config.env`); **loopback is exempt** so you
-   can't self-lock. Lives in `src/auth_guard.rs` (a pure, unit-tested decision core) wired
-   through the existing `ConnectionHandler` seam — **zero vendored divergence**. The lockout is deliberately **heuristic**
-   (errored/very-short ⇒ failure; clean long session resets), so a benign disconnect never
-   locks anyone out. Not done here: precise CredSSP-failure classification (would need a
-   vendored signal — intentionally avoided).
+   conservative tunable thresholds (env / `config.env`); **loopback is exempt** when the server is bound to
+   loopback, so you can't self-lock. Lives in `src/auth_guard.rs` (a pure, unit-tested decision core) wired
+   through the existing `ConnectionHandler` seam. The lockout counts refused NLA logons,
+   reported with the client's address (fork divergence 38), takeover attempts included, and
+   only an accepted logon resets it. It was first a heuristic on how a connection ended,
+   which a client could use to clear its count between guesses.
 3. **Document the posture honestly — DONE.** Even hardened, internet-facing RDP is a bad
    idea for *any* server — the production answer is "behind a VPN or an RD Gateway." This is
    stated in the README **§Production readiness** (the "Short version" line: don't put it on a
@@ -206,6 +206,25 @@ are scope limits, not gaps to close.
     (`ironrdp-async`, `ironrdp-rdpeusb`); five remain (`ironrdp-acceptor`, `-dvc`, `-rdpdr`,
     `-rdpeudp`, `-server`), and the next bump can drop more divergences that have since landed
     upstream (e.g. the `accept_finalize` bound, and the microphone via `ironrdp-rdpeai`).
+
+## Road to 1.0
+
+macrdp already has real users, so 1.0 is a promise about **stability and
+compatibility**, not about being finished. v0.16.0 is a security release that also
+changes some behaviour (removed environment variables, new lockout rules, a smart-card
+handler that must be reinstalled); those belong in a 0.x release. 1.0 follows within
+weeks, once these hold:
+
+1. **0.16.x has settled in real use** — a couple of weeks, with fixes shipped as patch
+   releases.
+2. **A written compatibility promise** — which CLI flags, `config.env` keys and
+   audit-log fields (already versioned by `schema_version`) are stable, and how a
+   deprecation works: warned about in one release, removed only in a later major one.
+3. **A copy on the client no longer aborts a file paste in progress** — the one
+   paste problem a typical user hits.
+
+Not gates: an outside security review (valuable follow-up; anything it finds ships as
+1.0.x) and auto-update (Tier 3).
 
 ## The honest NO-GOs
 

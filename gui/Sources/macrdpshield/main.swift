@@ -33,27 +33,16 @@
 // instead makes "everything else" the invariant, so the helper re-derives the
 // full set from NSScreen.screens on every screen-layout change.
 //
-// Unknown opcode -> drop the connection so the stream resyncs (same rule as
+// Unknown opcode -> the stream can't be resynced, so exit (same rule as
 // macrdphud). Nothing here is persistent state: no gamma, no display capture,
 // so if this process dies the shields simply vanish and the panel is normal.
 //
-// TRUST BOUNDARY: this is an unauthenticated loopback listener, like macrdp's
-// other helper channels — but unlike the HUD it controls a PRIVACY mechanism,
-// so any local process running as this user can un-blank the panel with a
-// single byte. That is consistent with macrdp's documented local security model
-// (a hostile same-user process is out of scope: it could read a shared secret
-// out of our environment anyway), but it is a real difference in consequence
-// and is written up in docs/macos-gotchas.md.
+// IPC: stdin is one end of a Unix socket pair macrdp created when it spawned us.
+// Nothing listens on a port, so no other process, of this user or another, can
+// lower the shields. End-of-file on stdin means macrdp is gone or gave up on
+// us, and we exit, which removes the shields.
 
 import Cocoa
-
-let SHIELD_PORT: UInt16 = {
-    if let s = ProcessInfo.processInfo.environment["MACRDP_SHIELD_PORT"],
-       let v = UInt16(s) {
-        return v
-    }
-    return 40244
-}()
 
 let PARENT_PID: Int32? = ProcessInfo.processInfo.environment["MACRDP_SHIELD_PARENT"]
     .flatMap { Int32($0) }
@@ -185,57 +174,14 @@ final class IpcServer {
         Thread.detachNewThread { [weak self] in self?.run() }
     }
 
+    /// Serve macrdp's requests from stdin until it closes (macrdp exited, or
+    /// dropped the stream after a failed request), then exit, which removes
+    /// the shields: no one else can ever reach this helper, so staying up
+    /// would only leave a black screen nothing can dismiss.
     private func run() {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else {
-            logLine("socket() failed — exiting")
-            exit(1)
-        }
-        var yes: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = SHIELD_PORT.bigEndian
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-
-        let bound = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        // EXIT, don't limp on. A helper that stays alive with no listener is
-        // worse than no helper at all: macrdp's connect would land on whatever
-        // process DID get the port (a stale helper from a previous run, or a
-        // squatter), its write would succeed, and macrdp would report a
-        // successfully shielded desktop that is in fact fully visible. Exiting
-        // makes the failure loud — macrdp's connect then fails outright.
-        guard bound == 0 else {
-            logLine("bind(127.0.0.1:\(SHIELD_PORT)) failed — port already in use? exiting")
-            close(fd)
-            exit(1)
-        }
-        guard listen(fd, 4) == 0 else {
-            logLine("listen() failed — exiting")
-            close(fd)
-            exit(1)
-        }
-        logLine("listening on 127.0.0.1:\(SHIELD_PORT)")
-
-        while true {
-            let conn = accept(fd, nil, nil)
-            if conn < 0 { continue }
-            // Bound every blocking recv on this connection. Without it, ONE
-            // peer that connects and never writes (a port scanner, a stray nc,
-            // or macrdp SIGKILLed between connect and write) wedges this
-            // single-threaded accept loop forever — and because the kernel
-            // still completes handshakes into the backlog, macrdp's later
-            // SHOW/HIDE would appear to succeed while nothing ever applied.
-            var tv = timeval(tv_sec: 5, tv_usec: 0)
-            setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-            serve(conn)
-            close(conn)
-        }
+        serve(STDIN_FILENO)
+        logLine("macrdp closed the channel — exiting")
+        exit(0)
     }
 
     private func readFull(_ fd: Int32, _ count: Int) -> [UInt8]? {
@@ -281,7 +227,7 @@ final class IpcServer {
             case 3:  // HIDE
                 reply(conn, count: emit(.hide))
             default:
-                // Unknown opcode: drop the connection so the stream resyncs.
+                // Unknown opcode: the stream can't be resynced, so stop (and exit).
                 return
             }
         }

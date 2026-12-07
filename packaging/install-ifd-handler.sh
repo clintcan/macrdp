@@ -44,16 +44,22 @@ run_admin() {
 # administrator privileges`, that osascript's OWN command line literally contains
 # the string "com.apple.ifdreader", so `pkill -f` matches and SIGKILLs its own
 # osascript (exit 137 → the install falsely reports failure even though the copy
-# already happened). Instead resolve slotd's PID(s) HERE with pgrep (which excludes
-# its own process and runs before any osascript exists) and SIGKILL those explicit
-# numeric PIDs in the privileged command — nothing there for it to self-match.
-# Best-effort + grouped so it never masks a failed copy (a separate `&&` step).
-SLOTD_PIDS="$(pgrep -f com.apple.ifdreader 2>/dev/null | tr '\n' ' ' || true)"
+# already happened).
+#
+# So restart it through launchd by job label, as install-audio-plugin.sh does
+# for coreaudiod: no process-name matching at all. If that fails, fall back to
+# explicit PIDs resolved HERE, before any osascript exists, and only ROOT-owned
+# ones (`pgrep -U 0`): slotd runs as root, and a user process named like it must
+# never be SIGKILLed by the privileged command. Best-effort + grouped so it
+# never masks a failed copy (a separate `&&` step).
+SLOTD_PIDS="$(pgrep -U 0 -f com.apple.ifdreader 2>/dev/null | tr '\n' ' ' || true)"
+# No double quotes in it: it ends up inside run_admin's AppleScript string.
 if [ -n "${SLOTD_PIDS// /}" ]; then
-    RESTART_SLOTD="{ kill -9 $SLOTD_PIDS 2>/dev/null || true; }"
+    KILL_FALLBACK="kill -9 $SLOTD_PIDS 2>/dev/null"
 else
-    RESTART_SLOTD="true"
+    KILL_FALLBACK="false"
 fi
+RESTART_SLOTD="{ launchctl kill SIGKILL system/com.apple.ifdreader 2>/dev/null || $KILL_FALLBACK || true; }"
 
 if [ "${1:-}" = "--uninstall" ]; then
     echo "==> Removing $DEST (admin required)"

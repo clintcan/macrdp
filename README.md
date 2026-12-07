@@ -18,10 +18,11 @@ This is the macOS equivalent of `xrdp`. Not a client, not a VNC bridge.
 
 v0 — daily-driver usable on a trusted LAN and over a VPN (ZeroTier, high-latency and mobile links included). Scope and limits: [Production readiness](#production-readiness).
 
-**Latest: [v0.15.0](https://github.com/clintcan/macrdp/releases/latest)** — H.264 video by default, keys released in another window no longer stay down, and macrdp built on current upstream IronRDP.
+**Latest: [v0.16.0](https://github.com/clintcan/macrdp/releases/latest)** — a security release (two advisories): UDP multitransport and the login lockout hardened, and local channels closed to other accounts on the Mac. Smart-card users: reinstall the handler after upgrading.
 
 **Recent releases**
 
+- **v0.15.0** (2026-12-06) — H.264 video by default, keys released in another window no longer stay down, macrdp built on current upstream IronRDP
 - **v0.14.0** (2026-12-04) — sharp text over H.264, sound about 25 ms sooner, steadier blank recovery on Windows 10 mstsc
 - **v0.13.0** (2026-12-01) — snappier sessions (no longer a background daemon), a faster first connect, a simpler controller with a user manual
 - **v0.12.0** (2026-11-27) — four security fixes, a quicker first connect after a restart, HiDPI with multi-monitor, the Dock and menu bar on the remote screen

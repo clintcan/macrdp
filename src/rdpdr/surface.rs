@@ -23,13 +23,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use ironrdp_server::{DirEntry as RdpEntry, RdpdrHandle, RdpdrStatus};
 use nfsserve::nfs::{
-    fattr3, fileid3, filename3, ftype3, nfspath3, nfsstat3, nfsstring, nfstime3, sattr3, set_size3,
+    fattr3, fileid3, filename3, ftype3, nfs_fh3, nfspath3, nfsstat3, nfsstring, nfstime3, sattr3,
+    set_size3,
 };
 use nfsserve::tcp::{NFSTcp, NFSTcpListener};
 use nfsserve::vfs::{DirEntry as NfsDirEntry, NFSFileSystem, ReadDirResult, VFSCapabilities};
@@ -42,6 +44,91 @@ use tracing::{debug, info, warn};
 
 /// The root directory's NFS fileid (1 by NFS convention).
 const ROOT_ID: fileid3 = 1;
+
+// ---------------------------------------------------------------------------
+// Who may use a mount's NFS server
+// ---------------------------------------------------------------------------
+//
+// The server listens on 127.0.0.1, which every account on the Mac can reach,
+// and NFSv3 has no credentials worth trusting (AUTH_UNIX is the client's
+// claim). So the server is closed to everyone but the one mount macrdp makes:
+//
+// 1. Every file handle carries a random 16-byte key ([`MountKey`]), so no
+//    handle can be forged; the library's default handle is a start timestamp
+//    and a small file id, both guessable.
+// 2. The export path is a random name ([`Surface::start`]), so the MOUNT
+//    request that hands out the root handle only succeeds for someone who
+//    knows it. It is visible in mount_nfs's arguments, and in `mount` output
+//    once mounted.
+// 3. MOUNT answers once ([`RdpdrFs::path_to_id`]). Once macrdp's own mount has
+//    the root handle, nobody else gets one, even knowing the path.
+// 4. If macrdp's own mount fails (someone else got the one answer first), and
+//    whenever the drive goes away, every handle is revoked and the server
+//    stops: connections are detached tasks in the library, so stopping the
+//    accept loop alone wouldn't cut off one already open.
+
+/// The random key every file handle of one mount carries.
+#[derive(Clone, Copy)]
+struct MountKey([u8; 16]);
+
+impl MountKey {
+    fn random() -> Option<Self> {
+        let mut k = [0u8; 16];
+        getrandom::getrandom(&mut k).ok()?;
+        Some(Self(k))
+    }
+}
+
+/// A file handle for `id` under `key`: the key, then the id.
+fn encode_fh(key: &MountKey, id: fileid3) -> nfs_fh3 {
+    let mut data = Vec::with_capacity(24);
+    data.extend_from_slice(&key.0);
+    data.extend_from_slice(&id.to_le_bytes());
+    nfs_fh3 { data }
+}
+
+/// The file id a handle names, unless the mount is revoked or the handle
+/// doesn't carry this mount's key.
+fn handle_to_id(key: &MountKey, fh: &nfs_fh3, revoked: &AtomicBool) -> Result<fileid3, nfsstat3> {
+    if revoked.load(Ordering::SeqCst) {
+        return Err(nfsstat3::NFS3ERR_STALE);
+    }
+    decode_fh(key, fh)
+}
+
+/// MOUNT's answer for `path` (relative to the export): the root id, once.
+fn answer_mount(
+    path: &[u8],
+    answered: &AtomicBool,
+    revoked: &AtomicBool,
+) -> Result<fileid3, nfsstat3> {
+    if path != b"/" {
+        return Err(nfsstat3::NFS3ERR_NOENT);
+    }
+    if revoked.load(Ordering::SeqCst) || answered.swap(true, Ordering::SeqCst) {
+        warn!("rdpdr nfs: refusing a second MOUNT request for this drive");
+        return Err(nfsstat3::NFS3ERR_ACCES);
+    }
+    Ok(ROOT_ID)
+}
+
+/// The file id in `fh`, if it carries `key` (compared in constant time).
+fn decode_fh(key: &MountKey, fh: &nfs_fh3) -> Result<fileid3, nfsstat3> {
+    if fh.data.len() != 24 {
+        return Err(nfsstat3::NFS3ERR_BADHANDLE);
+    }
+    let diff = key
+        .0
+        .iter()
+        .zip(&fh.data[..16])
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b));
+    if diff != 0 {
+        return Err(nfsstat3::NFS3ERR_BADHANDLE);
+    }
+    Ok(fileid3::from_le_bytes(
+        fh.data[16..24].try_into().expect("8 bytes"),
+    ))
+}
 
 /// Delay the `mount_nfs` + Finder open after a device is announced, to keep them
 /// off the connect-time critical path. With `--virtual-display` +
@@ -219,10 +306,16 @@ pub struct RdpdrFs {
     /// doesn't model per-file times, so it only feeds the client's attr cache.
     created_secs: u32,
     cache: Mutex<FsCache>,
+    /// Carried by every file handle; see "Who may use a mount's NFS server".
+    key: MountKey,
+    /// Set once MOUNT has handed out the root handle.
+    mount_answered: AtomicBool,
+    /// Set when the mount failed or the drive went away: every handle is refused.
+    revoked: Arc<AtomicBool>,
 }
 
 impl RdpdrFs {
-    fn new(handle: RdpdrHandle, device_id: u32) -> Self {
+    fn new(handle: RdpdrHandle, device_id: u32, key: MountKey, revoked: Arc<AtomicBool>) -> Self {
         let created_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as u32)
@@ -232,6 +325,9 @@ impl RdpdrFs {
             device_id,
             created_secs,
             cache: Mutex::new(FsCache::new()),
+            key,
+            mount_answered: AtomicBool::new(false),
+            revoked,
         }
     }
 
@@ -328,6 +424,21 @@ impl NFSFileSystem for RdpdrFs {
 
     fn root_dir(&self) -> fileid3 {
         ROOT_ID
+    }
+
+    fn id_to_fh(&self, id: fileid3) -> nfs_fh3 {
+        encode_fh(&self.key, id)
+    }
+
+    fn fh_to_id(&self, fh: &nfs_fh3) -> Result<fileid3, nfsstat3> {
+        handle_to_id(&self.key, fh, &self.revoked)
+    }
+
+    /// Called only by MOUNT (with the path under the export), and answered
+    /// once: the first request for the root gets it, every later one is
+    /// refused. See "Who may use a mount's NFS server".
+    async fn path_to_id(&self, path: &[u8]) -> Result<fileid3, nfsstat3> {
+        answer_mount(path, &self.mount_answered, &self.revoked)
     }
 
     async fn lookup(&self, dirid: fileid3, filename: &filename3) -> Result<fileid3, nfsstat3> {
@@ -631,6 +742,9 @@ pub struct Surface {
     mountpoint: Option<PathBuf>,
     /// The task running the NFS accept loop; aborting it stops the server.
     serve: Option<JoinHandle<()>>,
+    /// Revokes every file handle of this mount (see "Who may use a mount's NFS
+    /// server"); set when the drive goes away.
+    revoked: Arc<AtomicBool>,
 }
 
 impl Surface {
@@ -639,28 +753,40 @@ impl Surface {
     /// Returns immediately; the bind + mount run on the current tokio runtime.
     /// Must be called from an async (runtime) context.
     pub fn start(handle: RdpdrHandle, device_id: u32, drive_label: &str) -> Self {
+        let revoked = Arc::new(AtomicBool::new(false));
+        let none = |revoked| Self {
+            mountpoint: None,
+            serve: None,
+            revoked,
+        };
+        let (Some(key), Some(export)) = (MountKey::random(), MountKey::random()) else {
+            warn!("rdpdr nfs: no random bytes for the mount's key — not mounting the drive");
+            return none(revoked);
+        };
+        // The export path the MOUNT request must name; see "Who may use a
+        // mount's NFS server".
+        let export: String = export.0.iter().map(|b| format!("{b:02x}")).collect();
         let label = sanitize_label(drive_label);
         let mountpoint = match prepare_mountpoint(&label) {
             Ok(p) => p,
             Err(e) => {
                 warn!(label, error = %e, "rdpdr nfs: could not create mountpoint");
-                return Self {
-                    mountpoint: None,
-                    serve: None,
-                };
+                return none(revoked);
             }
         };
 
         let mp = mountpoint.clone();
+        let fs_revoked = revoked.clone();
         let serve = tokio::spawn(async move {
-            let fs = RdpdrFs::new(handle, device_id);
-            let listener = match NFSTcpListener::bind("127.0.0.1:0", fs).await {
+            let fs = RdpdrFs::new(handle, device_id, key, fs_revoked.clone());
+            let mut listener = match NFSTcpListener::bind("127.0.0.1:0", fs).await {
                 Ok(l) => l,
                 Err(e) => {
                     warn!(error = %e, "rdpdr nfs: failed to bind NFS server");
                     return;
                 }
             };
+            listener.with_export_name(&export);
             let port = listener.get_listen_port();
             info!(port, mountpoint = ?mp, "rdpdr nfs: server listening");
 
@@ -671,27 +797,44 @@ impl Surface {
             // Surface::Drop (no orphaned mount). The bind already happened, so
             // mount_nfs's connection queues in the backlog until handle_forever
             // (below) accepts it.
-            tokio::time::sleep(MOUNT_DEFER).await;
             let mount_mp = mp.clone();
-            tokio::task::spawn_blocking(move || {
-                if run_mount(port, &mount_mp) {
+            let mount = async move {
+                tokio::time::sleep(MOUNT_DEFER).await;
+                tokio::task::spawn_blocking(move || run_mount(port, &export, &mount_mp))
+                    .await
+                    .unwrap_or(false)
+            };
+            let server = listener.handle_forever();
+            tokio::pin!(server);
+            tokio::select! {
+                r = &mut server => {
+                    if let Err(e) = r {
+                        warn!(error = %e, "rdpdr nfs: server loop ended");
+                    }
+                    return;
+                }
+                mounted = mount => {
+                    if !mounted {
+                        // Possibly someone else took the one MOUNT answer: cut
+                        // off every handle and stop the server.
+                        fs_revoked.store(true, Ordering::SeqCst);
+                        warn!(mountpoint = ?mp, "rdpdr nfs: mount_nfs failed — revoked the drive's NFS handles and stopped its server");
+                        return;
+                    }
                     // Track it so a signal-exit (process::exit skips Drop) can
                     // still unmount it — see shutdown_cleanup().
-                    register_mount(&mount_mp);
-                    info!(mountpoint = ?mount_mp, "rdpdr nfs: drive mounted — opening in Finder (background)");
+                    register_mount(&mp);
+                    info!(mountpoint = ?mp, "rdpdr nfs: drive mounted — opening in Finder (background)");
                     // `-g`: open the window WITHOUT bringing Finder to the
                     // foreground — foregrounding it mid-reflow steals focus and
                     // breaks the desktop's migration to the virtual display.
                     let _ = std::process::Command::new("/usr/bin/open")
                         .arg("-g")
-                        .arg(&mount_mp)
+                        .arg(&mp)
                         .spawn();
-                } else {
-                    warn!(mountpoint = ?mount_mp, "rdpdr nfs: mount_nfs failed");
                 }
-            });
-
-            if let Err(e) = listener.handle_forever().await {
+            }
+            if let Err(e) = server.await {
                 warn!(error = %e, "rdpdr nfs: server loop ended");
             }
         });
@@ -699,12 +842,16 @@ impl Surface {
         Self {
             mountpoint: Some(mountpoint),
             serve: Some(serve),
+            revoked,
         }
     }
 }
 
 impl Drop for Surface {
     fn drop(&mut self) {
+        // Connections are detached tasks in nfsserve: cut every handle off
+        // before stopping the accept loop.
+        self.revoked.store(true, Ordering::SeqCst);
         if let Some(h) = self.serve.take() {
             h.abort();
         }
@@ -981,14 +1128,14 @@ pub fn reap_stale() {
 /// All" in macOS's "Server connections interrupted" dialog, and any `stat()` on
 /// it hung. A live session only trips it if the client stops answering drive
 /// requests for over a minute, by which point the session is gone too.
-fn run_mount(port: u16, mountpoint: &Path) -> bool {
+fn run_mount(port: u16, export: &str, mountpoint: &Path) -> bool {
     let opts = format!(
         "nolocks,vers=3,tcp,rsize=262144,wsize=262144,readahead=4,port={port},mountport={port},actimeo=5,deadtimeout={DEAD_TIMEOUT_SECS}"
     );
     match std::process::Command::new("/sbin/mount_nfs")
         .arg("-o")
         .arg(&opts)
-        .arg("localhost:/")
+        .arg(format!("localhost:/{export}"))
         .arg(mountpoint)
         .status()
     {
@@ -1005,29 +1152,52 @@ fn run_mount(port: u16, mountpoint: &Path) -> bool {
 }
 
 /// Pick + create an empty mountpoint for `label`, preferring `/Volumes/<label>`
-/// (so it shows as a real volume in Finder's sidebar). Appends a numeric suffix
-/// on collision, and falls back to a temp dir if `/Volumes` isn't writable.
+/// (so it shows as a real volume in Finder's sidebar), else
+/// `$TMPDIR/macrdp-rdpdr-<pid>/<label>`. Either way the mountpoint is a new
+/// directory directly inside that base (see [`create_unique_dir`]), and
+/// `label` must already be [`sanitize_label`]d.
 fn prepare_mountpoint(label: &str) -> std::io::Result<PathBuf> {
-    let base = Path::new("/Volumes");
-    let mut candidate = base.join(label);
-    let mut n = 1;
-    while candidate.exists() && n < 50 {
-        candidate = base.join(format!("{label}-{n}"));
-        n += 1;
+    if let Ok(dir) = create_unique_dir(Path::new("/Volumes"), label) {
+        return Ok(dir);
     }
-    match std::fs::create_dir(&candidate) {
-        Ok(()) => Ok(candidate),
-        Err(_) => {
-            let tmp = std::env::temp_dir()
-                .join(format!("macrdp-rdpdr-{}", std::process::id()))
-                .join(label);
-            std::fs::create_dir_all(&tmp)?;
-            Ok(tmp)
-        }
-    }
+    let parent = std::env::temp_dir().join(format!("macrdp-rdpdr-{}", std::process::id()));
+    std::fs::create_dir_all(&parent)?;
+    create_unique_dir(&parent, label)
 }
 
-/// Make a drive label safe for a single path component (no `/`, `:` etc.).
+/// Create a new directory `base/label`, or `base/label-1`, `-2`, … when that
+/// name is taken, and return it. `create_dir` fails on an existing name, so
+/// the directory is always new: two drives with the same label never share a
+/// mountpoint, and nothing already there is mounted over.
+fn create_unique_dir(base: &Path, label: &str) -> std::io::Result<PathBuf> {
+    for n in 0..50 {
+        let name = if n == 0 {
+            label.to_owned()
+        } else {
+            format!("{label}-{n}")
+        };
+        let candidate = base.join(name);
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!(
+            "no free mountpoint name for {label:?} in {}",
+            base.display()
+        ),
+    ))
+}
+
+/// The longest label kept, in characters.
+const MAX_LABEL_CHARS: usize = 64;
+
+/// Make a client-supplied drive label a safe, ordinary name for one path
+/// component: no separators, NUL or control characters, no leading dot (so
+/// never `.` or `..`, and never hidden), at most [`MAX_LABEL_CHARS`] long.
 fn sanitize_label(label: &str) -> String {
     let trimmed = label.trim().trim_end_matches(':');
     let cleaned: String = trimmed
@@ -1040,7 +1210,12 @@ fn sanitize_label(label: &str) -> String {
             }
         })
         .collect();
-    if cleaned.is_empty() {
+    let cleaned: String = cleaned
+        .trim_start_matches('.')
+        .chars()
+        .take(MAX_LABEL_CHARS)
+        .collect();
+    if cleaned.trim().is_empty() {
         "drive".to_owned()
     } else {
         cleaned
@@ -1050,6 +1225,119 @@ fn sanitize_label(label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `nfsstat3` has no `PartialEq`; compare by its code.
+    fn code(r: Result<fileid3, nfsstat3>) -> Result<fileid3, u32> {
+        r.map_err(|e| e as u32)
+    }
+
+    #[test]
+    fn a_handle_needs_this_mounts_key() {
+        let key = MountKey([7; 16]);
+        let other = MountKey([8; 16]);
+        let revoked = AtomicBool::new(false);
+        let fh = encode_fh(&key, 42);
+        assert_eq!(code(handle_to_id(&key, &fh, &revoked)), Ok(42));
+        assert_eq!(
+            code(handle_to_id(&other, &fh, &revoked)),
+            Err(nfsstat3::NFS3ERR_BADHANDLE as u32)
+        );
+        // The library's default handle shape (8-byte generation + 8-byte id).
+        let guessed = nfs_fh3 {
+            data: [0u8; 16].to_vec(),
+        };
+        assert_eq!(
+            code(handle_to_id(&key, &guessed, &revoked)),
+            Err(nfsstat3::NFS3ERR_BADHANDLE as u32)
+        );
+        let mut flipped = fh.clone();
+        flipped.data[3] ^= 1;
+        assert_eq!(
+            code(handle_to_id(&key, &flipped, &revoked)),
+            Err(nfsstat3::NFS3ERR_BADHANDLE as u32)
+        );
+    }
+
+    #[test]
+    fn a_revoked_mount_refuses_every_handle() {
+        let key = MountKey([7; 16]);
+        let revoked = AtomicBool::new(false);
+        let fh = encode_fh(&key, ROOT_ID);
+        assert!(handle_to_id(&key, &fh, &revoked).is_ok());
+        revoked.store(true, Ordering::SeqCst);
+        assert_eq!(
+            code(handle_to_id(&key, &fh, &revoked)),
+            Err(nfsstat3::NFS3ERR_STALE as u32)
+        );
+    }
+
+    #[test]
+    fn mount_answers_once() {
+        let answered = AtomicBool::new(false);
+        let revoked = AtomicBool::new(false);
+        // A wrong path doesn't use up the one answer.
+        assert_eq!(
+            code(answer_mount(b"/x", &answered, &revoked)),
+            Err(nfsstat3::NFS3ERR_NOENT as u32)
+        );
+        assert_eq!(code(answer_mount(b"/", &answered, &revoked)), Ok(ROOT_ID));
+        assert_eq!(
+            code(answer_mount(b"/", &answered, &revoked)),
+            Err(nfsstat3::NFS3ERR_ACCES as u32)
+        );
+        // A revoked mount answers nobody.
+        let fresh = AtomicBool::new(false);
+        revoked.store(true, Ordering::SeqCst);
+        assert_eq!(
+            code(answer_mount(b"/", &fresh, &revoked)),
+            Err(nfsstat3::NFS3ERR_ACCES as u32)
+        );
+    }
+
+    #[test]
+    fn labels_cannot_name_a_parent_or_a_hidden_directory() {
+        assert_eq!(sanitize_label(".."), "drive");
+        assert_eq!(sanitize_label("."), "drive");
+        assert_eq!(sanitize_label("..:"), "drive");
+        assert_eq!(sanitize_label(" .. "), "drive");
+        assert_eq!(sanitize_label("../x"), "_x");
+        assert_eq!(sanitize_label(".hidden"), "hidden");
+        assert_eq!(sanitize_label("a/b\\c\0d"), "a_b_c_d");
+        assert_eq!(sanitize_label("C:"), "C");
+        assert_eq!(sanitize_label(""), "drive");
+        assert_eq!(
+            sanitize_label(&"x".repeat(500)).chars().count(),
+            MAX_LABEL_CHARS
+        );
+        assert_eq!(
+            sanitize_label(&"é".repeat(500)).chars().count(),
+            MAX_LABEL_CHARS
+        );
+    }
+
+    #[test]
+    fn mountpoints_are_new_directories_directly_inside_the_base() {
+        let base = std::env::temp_dir().join(format!("macrdp-mp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let first = create_unique_dir(&base, "C").unwrap();
+        let second = create_unique_dir(&base, "C").unwrap();
+        assert_eq!(first, base.join("C"));
+        assert_eq!(
+            second,
+            base.join("C-1"),
+            "a second drive with the same label gets its own directory"
+        );
+        for label in ["..", ".", "../..", ".hidden"] {
+            let dir = create_unique_dir(&base, &sanitize_label(label)).unwrap();
+            assert_eq!(
+                dir.parent(),
+                Some(base.as_path()),
+                "{label:?} escaped to {}",
+                dir.display()
+            );
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     fn path_of(c: &FsCache, id: fileid3) -> &str {
         &c.id_to_node[&id].remote_path

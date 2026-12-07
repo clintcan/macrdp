@@ -244,13 +244,13 @@ mod tests {
             Box::new(ActivityHook(activity.clone())),
         ]);
         assert!(!guarded.on_accept(peer), "the guard's verdict is preserved");
-        guarded.on_authenticated(false, Some("bad password"));
+        guarded.on_authenticated_from(Some(peer), false, Some("bad password"));
         assert_eq!(activity.last_accept_ms.load(Ordering::SeqCst), 0);
         assert_eq!(activity.last_auth_ms.load(Ordering::SeqCst), 0);
 
         let mut open = ConnectionHooks::new(vec![Box::new(ActivityHook(activity.clone()))]);
         assert!(open.on_accept(peer));
-        open.on_authenticated(true, None);
+        open.on_authenticated_from(Some(peer), true, None);
         assert_ne!(activity.last_accept_ms.load(Ordering::SeqCst), 0);
         assert_ne!(activity.last_auth_ms.load(Ordering::SeqCst), 0);
         assert_eq!(

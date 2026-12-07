@@ -3,8 +3,9 @@
 //! The connecting RDP client redirects its physical smart-card reader as an
 //! RDPDR `Smartcard` device; this bridge makes that reader usable by **macOS**
 //! apps. macrdp's own PC/SC IFD handler (the `ifd-macrdp.bundle` cdylib loaded by
-//! `com.apple.ifdreader.slotd`) dials this bridge over loopback TCP and speaks a
-//! tiny request/reply protocol; the bridge translates each request into an
+//! `com.apple.ifdreader.slotd`) connects to this bridge's Unix socket,
+//! `~/Library/Application Support/macrdp/scard.sock`, and speaks a tiny
+//! request/reply protocol; the bridge translates each request into an
 //! MS-RDPESC call to the client's reader via [`RdpdrHandle`]'s `scard_*` methods
 //! and hands the result back.
 //!
@@ -14,6 +15,11 @@
 //!   POWER_OFF (2)                → `[status:u8]`
 //!   TRANSMIT  (3)[send_len:u32][apdu…][recv_len:u32] → `[status:u8]`; if 0: `[resp_len:u32][resp…]`
 //!   PRESENCE  (4)                → `[present:u8]`  (1 = card present)
+//!
+//! The socket is mode 0600 and the bridge serves only root (`slotd` runs as root)
+//! or the user macrdp runs as; the handler in turn talks only to a server
+//! running as the console user. It used to be 127.0.0.1:40242, where any
+//! account could drive the redirected card or stand in for the bridge.
 //!
 //! One [`SmartcardBridge`] per connection (the device id comes from the announced
 //! `Smartcard` device); dropping it aborts the listener and every in-flight
@@ -25,18 +31,22 @@ use anyhow::{anyhow, Result};
 use ironrdp_rdpdr::pdu::esc::{
     CardProtocol, CardStateFlags, ScardContext, ScardHandle as ScardCardHandle,
 };
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ironrdp_server::{RdpdrHandle, SCARD_LEAVE_CARD, SCARD_SHARE_SHARED};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpSocket, TcpStream};
+use tokio::net::UnixStream;
 use tokio::task::{JoinHandle, JoinSet};
 use tracing::{debug, info, warn};
 
-/// Default loopback port the IFD handler dials (overridable, in lockstep with the
-/// handler, via `MACRDP_SCARD_PORT`).
-const DEFAULT_PORT: u16 = 40242;
+/// The socket's name next to config.env — must match `ifd-handler/src/lib.rs`.
+const SOCKET_NAME: &str = "scard.sock";
+
+/// How long a new bridge keeps trying to take the socket from the previous
+/// connection's bridge, which may still be winding down on a quick reconnect.
+const BIND_RETRY: Duration = Duration::from_millis(200);
+const BIND_ATTEMPTS: usize = 10;
 
 // Protocol opcodes — must match `ifd-handler/src/lib.rs`.
 const CMD_POWER_ON: u8 = 1;
@@ -44,20 +54,11 @@ const CMD_POWER_OFF: u8 = 2;
 const CMD_TRANSMIT: u8 = 3;
 const CMD_PRESENCE: u8 = 4;
 
-/// Upper bound on a `CMD_TRANSMIT` command-APDU length. The bridge listens on
-/// loopback with no authentication (see the unauthenticated-loopback-IPC note in
-/// `docs/macos-gotchas.md`), so an untrusted local process could send an
-/// arbitrary 32-bit `send_len`; cap it before allocating so a bogus length can't
-/// force a multi-gigabyte allocation. No real APDU exceeds the ISO 7816
+/// Upper bound on a `CMD_TRANSMIT` command-APDU length: the handler's 32-bit
+/// `send_len` is capped before allocating, so a bogus length can't force a
+/// multi-gigabyte allocation. No real APDU exceeds the ISO 7816
 /// extended-APDU maximum (4-byte header + 3-byte Lc + 65535 data + 2-byte Le).
 const MAX_APDU_LEN: usize = 65_544;
-
-fn port() -> u16 {
-    std::env::var("MACRDP_SCARD_PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_PORT)
-}
 
 /// A running smart-card bridge. Holds the listener task; dropping it aborts the
 /// task (and, via the task's `JoinSet`, every in-flight session).
@@ -70,9 +71,12 @@ impl SmartcardBridge {
     /// Bind the loopback listener and start serving the IFD handler. `device_id`
     /// is the announced `Smartcard` device the calls are routed to.
     pub fn start(handle: RdpdrHandle, device_id: u32) -> Self {
-        let listen_port = port();
         let task = tokio::spawn(async move {
-            if let Err(e) = serve(handle, device_id, listen_port).await {
+            let Some(path) = crate::local_socket::app_support_path(SOCKET_NAME) else {
+                warn!("smart card: HOME is not set, so there is no socket path for the IFD bridge");
+                return;
+            };
+            if let Err(e) = serve(handle, device_id, path).await {
                 warn!(error = %e, "smart card: IFD bridge listener stopped");
             }
         });
@@ -86,20 +90,21 @@ impl Drop for SmartcardBridge {
     }
 }
 
-async fn serve(handle: RdpdrHandle, device_id: u32, listen_port: u16) -> Result<()> {
-    // SO_REUSEADDR so a quick client reconnect can rebind the fixed port even if
-    // the previous bridge's listener is still winding down (or in TIME_WAIT).
-    let socket = TcpSocket::new_v4().map_err(|e| anyhow!("socket: {e}"))?;
-    socket
-        .set_reuseaddr(true)
-        .map_err(|e| anyhow!("set_reuseaddr: {e}"))?;
-    let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, listen_port));
-    socket.bind(addr).map_err(|e| anyhow!("bind {addr}: {e}"))?;
-    let listener = socket.listen(16).map_err(|e| anyhow!("listen: {e}"))?;
-    info!(
-        port = listen_port,
-        device_id, "smart card: IFD bridge listening"
-    );
+async fn serve(handle: RdpdrHandle, device_id: u32, path: PathBuf) -> Result<()> {
+    // On a quick reconnect the previous connection's bridge may still hold the
+    // socket for a moment; keep trying briefly before giving up.
+    let mut attempt = 0;
+    let listener = loop {
+        match crate::local_socket::bind_private(&path) {
+            Ok(l) => break l,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && attempt + 1 < BIND_ATTEMPTS => {
+                attempt += 1;
+                tokio::time::sleep(BIND_RETRY).await;
+            }
+            Err(e) => return Err(anyhow!("bind {}: {e}", path.display())),
+        }
+    };
+    info!(path = %path.display(), device_id, "smart card: IFD bridge listening");
 
     // Sessions live in a JoinSet so aborting this task (bridge Drop) cancels them.
     let mut sessions: JoinSet<()> = JoinSet::new();
@@ -107,6 +112,11 @@ async fn serve(handle: RdpdrHandle, device_id: u32, listen_port: u16) -> Result<
         tokio::select! {
             accepted = listener.accept() => {
                 let (stream, _) = accepted.map_err(|e| anyhow!("accept: {e}"))?;
+                // slotd runs as root; anything else must be this user.
+                if !crate::local_socket::peer_allowed(&stream, true) {
+                    warn!("smart card: refusing an IFD bridge connection from another user");
+                    continue;
+                }
                 debug!("smart card: IFD handler connected");
                 let handle = handle.clone();
                 sessions.spawn(async move {
@@ -156,7 +166,7 @@ impl Session {
         }
     }
 
-    async fn run(&mut self, mut stream: TcpStream) -> Result<()> {
+    async fn run(&mut self, mut stream: UnixStream) -> Result<()> {
         loop {
             // A read error here is the handler closing the connection (EOF) — a
             // clean end, not a failure.

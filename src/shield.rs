@@ -1,32 +1,28 @@
 //! Shield-window IPC client.
 //!
 //! Drives the `macrdpshield` helper process, which draws an opaque black window
-//! over each physical panel for the headless blanking modes. The helper LISTENS
-//! on `127.0.0.1:$MACRDP_SHIELD_PORT` (default 40244); we CONNECT and push.
+//! over each physical panel for the headless blanking modes. macrdp spawns the
+//! helper with one end of a connected Unix socket pair as its stdin and keeps
+//! the other end here ([`set_stream`]). Nothing listens on a port, so no other
+//! process, of this user or another, can reach the helper.
 //!
 //! **This is deliberately NOT modelled on [`crate::switcher_hud`].** The HUD is
 //! cosmetic, so it fires and forgets onto a bounded channel and drops commands
 //! when the helper is down. A shield is a *privacy* mechanism: a dropped SHOW
 //! means the physical panel keeps displaying the desktop while the operator
 //! believes it is blanked. So every call here is **synchronous, waits for the
-//! helper's reply, and returns the number of displays actually shielded**.
+//! helper's reply, and returns the number of displays actually shielded**: a
+//! successful write proves only that bytes reached a socket buffer, not that
+//! any display was covered (one absent from `NSScreen.screens` is skipped).
 //!
-//! Waiting for the reply is the whole point and was a real bug when it was
-//! missing: a successful `write_all` proves only that bytes reached a kernel
-//! socket buffer. It does *not* prove the helper read them (its accept loop can
-//! be wedged by an unrelated peer), that it is even listening (a stale helper or
-//! a squatter may hold the port), or that any display was covered (a display
-//! absent from `NSScreen.screens` is skipped). All three of those return a
-//! cheerful `Ok` from a write-only protocol while the desktop stays fully
-//! visible. The achieved count closes that gap.
-//!
-//! Failure mode on helper death is *fail-open*: the panel becomes visible.
-//! Fail-open is the right default — the alternative, a black screen with no live
-//! process to dismiss it, would strand the machine. But be precise about what it
-//! is **not** equivalent to: when a `--capture-primary` macrdp is SIGKILLed its
-//! gamma reverts *and the session ends with it*. Here macrdp keeps serving the
-//! remote user while the local panel goes clear, and **nothing supervises or
-//! restarts the helper**. That asymmetry is a real gap, not a wash.
+//! Any error (a timeout included) drops the stream: a late reply would
+//! otherwise be read as the answer to the next request. The helper then sees
+//! end-of-file and exits, which removes its shields. Failure is therefore
+//! *fail-open*: the panel becomes visible. The alternative, a black screen with
+//! no live process to dismiss it, would strand the machine. But be precise: when
+//! a `--capture-primary` macrdp is SIGKILLed its gamma reverts *and the session
+//! ends with it*; here macrdp keeps serving the remote user while the local
+//! panel goes clear, and **nothing restarts the helper**.
 //!
 //! Wire framing mirrors [`crate::switcher_hud`] (opcode `u8` + big-endian):
 //!   SHOW(1): [exclude_count:u16] then exclude_count×[display_id:u32]
@@ -40,82 +36,53 @@
 
 use anyhow::{anyhow, Context, Result};
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
+use std::os::unix::net::UnixStream;
+use std::sync::Mutex;
 use std::time::Duration;
 
-const DEFAULT_PORT: u16 = 40244;
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 /// Bounded so a wedged helper cannot hang the caller (which is a tokio worker).
 const READ_TIMEOUT: Duration = Duration::from_millis(1000);
 
-/// Retry budget for reaching the helper.
-///
-/// **Kept deliberately small because these calls block a tokio worker.**
-/// `ShieldedPrimary::install` is invoked from `spawn_primary_overlay_watcher`,
-/// which is a `tokio::spawn`ed task (see main.rs) — so every millisecond spent
-/// here is a millisecond a runtime worker is not serving anything else. The
-/// worst case is `CONNECT_ATTEMPTS × (CONNECT_TIMEOUT + CONNECT_RETRY_DELAY)`,
-/// which at these values is ~1 s, in line with the `TX_SETTLE` sleeps the same
-/// path already performs.
-///
-/// A generous budget would be pointless anyway: the helper is spawned at
-/// **startup**, long before the first client connects, so by the time anything
-/// calls `show` its listener has been up for seconds-to-hours. The retries only
-/// cover a cold race, not a slow start.
-const CONNECT_ATTEMPTS: usize = 3;
-const CONNECT_RETRY_DELAY: Duration = Duration::from_millis(100);
+/// macrdp's end of the socket pair whose other end is the helper's stdin.
+static STREAM: Mutex<Option<UnixStream>> = Mutex::new(None);
 
-fn port() -> u16 {
-    std::env::var("MACRDP_SHIELD_PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_PORT)
-}
-
-fn addr() -> SocketAddr {
-    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port()))
-}
-
-fn connect() -> Result<TcpStream> {
-    let a = addr();
-    let mut last: Option<std::io::Error> = None;
-    for attempt in 0..CONNECT_ATTEMPTS {
-        match TcpStream::connect_timeout(&a, CONNECT_TIMEOUT) {
-            Ok(s) => {
-                s.set_write_timeout(Some(WRITE_TIMEOUT)).ok();
-                s.set_nodelay(true).ok();
-                return Ok(s);
-            }
-            Err(e) => {
-                last = Some(e);
-                if attempt + 1 < CONNECT_ATTEMPTS {
-                    std::thread::sleep(CONNECT_RETRY_DELAY);
-                }
-            }
-        }
-    }
-    Err(anyhow!(
-        "could not reach the macrdpshield helper on {a} after {CONNECT_ATTEMPTS} attempts: {}",
-        last.map(|e| e.to_string())
-            .unwrap_or_else(|| "unknown".into())
-    ))
+/// Hand over macrdp's end of the helper's socket pair. Called once, right after
+/// the helper is spawned.
+pub fn set_stream(stream: UnixStream) {
+    stream.set_write_timeout(Some(WRITE_TIMEOUT)).ok();
+    stream.set_read_timeout(Some(READ_TIMEOUT)).ok();
+    *STREAM.lock().unwrap_or_else(|e| e.into_inner()) = Some(stream);
 }
 
 /// Send a frame and wait for the helper's `[status:u8][count:u16]` reply.
 /// Returns the number of displays the helper reports it actually shielded.
 fn send(frame: &[u8]) -> Result<u16> {
-    let mut s = connect()?;
-    s.set_read_timeout(Some(READ_TIMEOUT)).ok();
-    s.write_all(frame)
-        .context("writing to the macrdpshield helper")?;
-    s.flush().context("flushing to the macrdpshield helper")?;
+    let mut guard = STREAM.lock().unwrap_or_else(|e| e.into_inner());
+    let stream = guard.as_mut().ok_or_else(|| {
+        anyhow!(
+            "the macrdpshield helper is not connected (it exited, or a previous request failed)"
+        )
+    })?;
+    let result = exchange(stream, frame);
+    if result.is_err() {
+        // A late reply must never answer the next request: drop the stream.
+        *guard = None;
+    }
+    result
+}
 
+fn exchange(stream: &mut (impl Read + Write), frame: &[u8]) -> Result<u16> {
+    stream
+        .write_all(frame)
+        .context("writing to the macrdpshield helper")?;
+    stream
+        .flush()
+        .context("flushing to the macrdpshield helper")?;
     let mut reply = [0u8; 3];
-    s.read_exact(&mut reply).context(
-        "no reply from the macrdpshield helper — it may be wedged, or another \
-         process may hold its port",
-    )?;
+    stream
+        .read_exact(&mut reply)
+        .context("no reply from the macrdpshield helper — it may be wedged or gone")?;
     if reply[0] != 0 {
         return Err(anyhow!("macrdpshield reported failure status {}", reply[0]));
     }
@@ -184,6 +151,38 @@ mod tests {
     #[test]
     fn hide_frame_is_bare_opcode() {
         assert_eq!(encode_hide(), vec![3]);
+    }
+
+    #[test]
+    fn a_request_reads_the_helpers_reply() {
+        let (mut ours, mut helper) = UnixStream::pair().unwrap();
+        let h = std::thread::spawn(move || {
+            let mut op = [0u8; 7];
+            helper.read_exact(&mut op).unwrap();
+            assert_eq!(op, [1, 0, 1, 0, 0, 0, 7]);
+            helper.write_all(&[0, 0, 2]).unwrap();
+        });
+        assert_eq!(exchange(&mut ours, &encode_show(&[7])).unwrap(), 2);
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn a_failed_request_drops_the_stream() {
+        // The helper never answers: the request times out, and the stream is
+        // dropped so a late reply can't answer the next request.
+        let (ours, helper) = UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let mut guard = STREAM.lock().unwrap();
+        *guard = Some(ours);
+        drop(guard);
+        assert!(send(&encode_hide()).is_err());
+        assert!(STREAM.lock().unwrap().is_none(), "the stream was dropped");
+        assert!(
+            send(&encode_hide()).is_err(),
+            "and later requests fail fast"
+        );
+        drop(helper);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! macrdp PC/SC **IFD handler** — the user-space reader driver macOS's
 //! SmartCardServices (`com.apple.ifdreader.slotd`) loads. It implements the
 //! public **IFDHandler v3.0** C ABI and forwards every card operation to the
-//! macrdp process over a tiny loopback-TCP protocol; macrdp turns those into
+//! macrdp process over a tiny Unix-socket protocol; macrdp turns those into
 //! MS-RDPESC calls to the *client's* real reader. Written from scratch so we
 //! don't ship the GPL `vpcd` from vsmartcard.
 //!
@@ -11,8 +11,14 @@
 //! thread-safe (see `IFDHGetCapabilities`) so slotd serializes the calls, and a
 //! single global `Mutex` guards the connection + cached ATR.
 //!
-//! Protocol (handler → macrdp request / macrdp → handler reply), all on
-//! `127.0.0.1:MACRDP_SCARD_PORT`:
+//! The socket is `~/Library/Application Support/macrdp/scard.sock` in the
+//! console user's home, and the handler talks to it only if the server runs as
+//! that user (`getpeereid`): whoever answers acts as the card reader for macOS,
+//! so another account must not be able to. macrdp in turn serves only root
+//! (slotd) or its own user. (It used to be 127.0.0.1:40242, open to every
+//! account.)
+//!
+//! Protocol (handler → macrdp request / macrdp → handler reply):
 //!   POWER_ON  (1)            → [status:u8]; if 0: [atr_len:u8][atr…]  (1 = no card)
 //!   POWER_OFF (2)            → [status:u8]
 //!   TRANSMIT  (3)[send_len:u32][apdu…][recv_len:u32] → [status:u8]; if 0: [resp_len:u32][resp…]
@@ -26,8 +32,8 @@
 #![allow(non_snake_case)]
 
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::os::raw::c_char;
+use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -64,7 +70,6 @@ const TAG_IFD_SLOTS_NUMBER: Dword = 0x0FAE;
 const TAG_IFD_SIMULTANEOUS_ACCESS: Dword = 0x0FAF;
 
 const MAX_ATR: usize = 33;
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
 const IO_TIMEOUT: Duration = Duration::from_millis(5000);
 
 // ---- protocol opcodes ----
@@ -73,18 +78,55 @@ const CMD_POWER_OFF: u8 = 2;
 const CMD_TRANSMIT: u8 = 3;
 const CMD_PRESENCE: u8 = 4;
 
-/// The loopback port macrdp listens on. Overridable via `MACRDP_SCARD_PORT`
-/// (read once at load) so a non-default macrdp build still connects.
-fn port() -> u16 {
-    std::env::var("MACRDP_SCARD_PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(40242)
+/// The bridge's socket, under the console user's home — must match
+/// `src/rdpdr/smartcard.rs` in macrdp.
+const SOCKET: &str = "Library/Application Support/macrdp/scard.sock";
+
+/// The console user (the owner of /dev/console), or `None` at the login window.
+/// macrdp runs in that user's session.
+fn console_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = std::fs::metadata("/dev/console").ok()?.uid();
+    (uid != 0).then_some(uid)
+}
+
+/// `uid`'s home directory.
+fn home_of(uid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0 as libc::c_char; 4096];
+    let mut out: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: every pointer is valid for the call; `out` is null on failure.
+    let rc = unsafe { libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) };
+    if rc != 0 || out.is_null() || pw.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: pw_dir points into `buf`, NUL-terminated.
+    let dir = unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) };
+    Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(
+        dir.to_bytes(),
+    )))
+}
+
+/// The user at the other end of a connected Unix socket.
+fn peer_uid(s: &UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: a connected socket and two valid out-pointers.
+    (unsafe { libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) } == 0).then_some(uid)
+}
+
+/// Connect to the bridge of the console user's macrdp, refusing a socket served
+/// by anyone else: whoever answers acts as the card reader for macOS.
+fn connect_bridge() -> Option<UnixStream> {
+    let uid = console_uid()?;
+    let stream = UnixStream::connect(home_of(uid)?.join(SOCKET)).ok()?;
+    (peer_uid(&stream) == Some(uid)).then_some(stream)
 }
 
 #[derive(Default)]
 struct State {
-    stream: Option<TcpStream>,
+    stream: Option<UnixStream>,
     atr: Vec<u8>,
 }
 
@@ -96,18 +138,12 @@ fn state() -> &'static Mutex<State> {
 impl State {
     /// Ensure a live connection to macrdp, dialing on demand. Returns the stream
     /// or `None` if macrdp isn't listening (no client / no redirected reader).
-    fn conn(&mut self) -> Option<&mut TcpStream> {
+    fn conn(&mut self) -> Option<&mut UnixStream> {
         if self.stream.is_none() {
-            let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port());
-            match TcpStream::connect_timeout(&addr.into(), CONNECT_TIMEOUT) {
-                Ok(s) => {
-                    let _ = s.set_read_timeout(Some(IO_TIMEOUT));
-                    let _ = s.set_write_timeout(Some(IO_TIMEOUT));
-                    let _ = s.set_nodelay(true);
-                    self.stream = Some(s);
-                }
-                Err(_) => return None,
-            }
+            let s = connect_bridge()?;
+            let _ = s.set_read_timeout(Some(IO_TIMEOUT));
+            let _ = s.set_write_timeout(Some(IO_TIMEOUT));
+            self.stream = Some(s);
         }
         self.stream.as_mut()
     }
@@ -122,7 +158,7 @@ impl State {
 /// Run `f` with a live connection; on any I/O error, reset and yield `Err(())`.
 fn with_conn<T>(
     s: &mut State,
-    f: impl FnOnce(&mut TcpStream) -> std::io::Result<T>,
+    f: impl FnOnce(&mut UnixStream) -> std::io::Result<T>,
 ) -> Result<T, ()> {
     let Some(stream) = s.conn() else {
         return Err(());
@@ -136,22 +172,38 @@ fn with_conn<T>(
     }
 }
 
-fn read_u8(s: &mut TcpStream) -> std::io::Result<u8> {
+fn read_u8(s: &mut UnixStream) -> std::io::Result<u8> {
     let mut b = [0u8; 1];
     s.read_exact(&mut b)?;
     Ok(b[0])
 }
 
-fn read_u32(s: &mut TcpStream) -> std::io::Result<u32> {
+fn read_u32(s: &mut UnixStream) -> std::io::Result<u32> {
     let mut b = [0u8; 4];
     s.read_exact(&mut b)?;
     Ok(u32::from_be_bytes(b))
 }
 
-fn read_vec(s: &mut TcpStream, len: usize) -> std::io::Result<Vec<u8>> {
+fn read_vec(s: &mut impl Read, len: usize) -> std::io::Result<Vec<u8>> {
     let mut v = vec![0u8; len];
     s.read_exact(&mut v)?;
     Ok(v)
+}
+
+/// The largest response APDU: 65,536 data bytes plus the two status bytes.
+const MAX_RESPONSE: usize = 65_538;
+
+/// Read a `len`-byte response the peer announced, refusing (before allocating)
+/// one longer than `max` or [`MAX_RESPONSE`]: a peer's length is not trusted
+/// before it's checked.
+fn read_response(s: &mut impl Read, len: usize, max: usize) -> std::io::Result<Vec<u8>> {
+    if len > max.min(MAX_RESPONSE) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "response longer than the receive buffer",
+        ));
+    }
+    read_vec(s, len)
 }
 
 // ---- IFDHandler v3.0 entry points ----
@@ -351,7 +403,7 @@ pub extern "C" fn IFDHTransmitToICC(
             return Ok(None);
         }
         let len = read_u32(c)? as usize;
-        Ok(Some(read_vec(c, len)?))
+        Ok(Some(read_response(c, len, cap)?))
     });
 
     match result {
@@ -400,5 +452,40 @@ pub extern "C" fn IFDHICCPresence(_Lun: Dword) -> ResponseCode {
         Ok(1) => IFD_ICC_PRESENT,
         Ok(_) => IFD_ICC_NOT_PRESENT,
         Err(()) => IFD_ICC_NOT_PRESENT, // macrdp not listening → no card
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_socket_pairs_peer_is_this_user() {
+        let (a, _b) = UnixStream::pair().unwrap();
+        // SAFETY: getuid has no preconditions.
+        assert_eq!(peer_uid(&a), Some(unsafe { libc::getuid() }));
+    }
+
+    #[test]
+    fn home_of_finds_this_users_home() {
+        // SAFETY: getuid has no preconditions.
+        let me = unsafe { libc::getuid() };
+        let home = home_of(me).expect("a home directory");
+        assert_eq!(Some(home.as_os_str()), std::env::var_os("HOME").as_deref());
+    }
+
+    #[test]
+    fn a_response_longer_than_the_buffer_is_refused_unread() {
+        let mut src: &[u8] = &[1, 2, 3, 4];
+        assert_eq!(read_response(&mut src, 4, 4).unwrap(), vec![1, 2, 3, 4]);
+        let mut src: &[u8] = &[1, 2, 3, 4];
+        assert!(read_response(&mut src, 4, 3).is_err());
+        assert_eq!(src.len(), 4, "nothing was read");
+        // A huge announced length fails before any allocation, whatever the buffer.
+        let mut src: &[u8] = &[];
+        let err = read_response(&mut src, u32::MAX as usize, usize::MAX).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        let mut src: &[u8] = &[];
+        assert!(read_response(&mut src, MAX_RESPONSE + 1, usize::MAX).is_err());
     }
 }

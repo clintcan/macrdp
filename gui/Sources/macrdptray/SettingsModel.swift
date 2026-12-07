@@ -280,6 +280,12 @@ final class SettingsModel: ObservableObject {
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url,
               let bundle = Bundle(url: url)?.bundleIdentifier else { return }
+        // The id is the app's own claim; refuse one that isn't a plain bundle
+        // id rather than write it into config.env (see ConfigSafety.swift).
+        guard isValidBundleIdentifier(bundle) else {
+            NSSound.beep()
+            return
+        }
         var list = excludeList()
         list.append(bundle)
         setExcludeList(list)

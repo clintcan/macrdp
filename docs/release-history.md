@@ -4,6 +4,37 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v0.16.0 — security release
+
+A security release. It fixes the issues in two advisories, [GHSA-hj29-c88f-pgxc](https://github.com/clintcan/macrdp/security/advisories/GHSA-hj29-c88f-pgxc) (network) and [GHSA-cq74-q9j5-33c7](https://github.com/clintcan/macrdp/security/advisories/GHSA-cq74-q9j5-33c7) (other accounts on the same Mac), found in an internal security review. Please upgrade, especially if you turned on UDP multitransport or your Mac has more than one user account. **Smart-card users: reinstall the smart-card handler after upgrading** (the menu-bar controller offers it).
+
+- **UDP multitransport (off by default).** A peer now counts as connected only once it acknowledges the server's random sequence number, so a forged source address gets nothing back but one small reply, and the server's buffering is bounded. Before, a sender could make macrdp flood a third party, or grow its memory without limit.
+- **Login lockout.** The lockout now counts refused logons, including attempts made while another session is live, and only a successful logon resets it; how a connection ends no longer touches it. IPv6 is counted per /64. An address may have at most 3 connections waiting for a login verdict at once (`GUARD_MAX_PENDING`). **Loopback is exempt only when macrdp is bound to loopback** (`GUARD_EXEMPT_LOOPBACK` overrides). A client that drops in the middle of the login exchange counts as one refusal, which the next successful logon clears.
+- **Local channels closed to other accounts.** A redirected drive's NFS server now serves only macrdp's own mount (a random per-mount key in every file handle, a secret export path, one mount answer). The smart-card bridge and the stats endpoint are Unix sockets in your Library folder with a check of the connecting user; the app-switcher HUD and the screen shield talk over a private socket pair with no port. The "macrdp Microphone" device accepts audio only from the logged-in user. Ports 40242–40245 are gone, with `MACRDP_SCARD_PORT`, `MACRDP_HUD_PORT`, `MACRDP_SHIELD_PORT`, `MACRDP_STATS_PORT` and `STATS_PORT`.
+- **Input from a connected client is bounded.** Drive labels can't name a parent or hidden folder, and two drives with the same name get separate mountpoints; a pasted file larger than the free disk space is refused; channel messages are capped (256 MiB static, 64 MiB dynamic); directory listings stop at 100,000 entries.
+- **Helpers and settings.** Release builds use only the helpers inside the app (the `MACRDP_*_HELPER` overrides work in debug builds only), and system tools run from `/usr/bin`. The controller keeps every `config.env` value on its own line and checks an app's bundle ID before adding it.
+- **Pasted files are marked as downloaded,** as AirDrop and browsers do, so Gatekeeper checks a pasted app or script before it runs. Documents open as usual.
+- **Smart-card handler and microphone driver updates.** The controller detects an outdated smart-card handler (it can't reach the new bridge) and offers the update at launch and in Settings, and offers the updated microphone driver as before.
+- **IronRDP updated** to fork commits with the UDP listener changes, the client's address reported with the login result, and the bounded drive listing.
+- **Docs:** the security model is stated plainly (any process running as your own user can read the login password macrdp keeps in the Keychain), and the roadmap has a "Road to 1.0" section.
+
+**Verified before release**
+
+- fmt, clippy (stable and nightly) and all tests; each security fix has a test that fails when the fix is removed.
+- Attack checks against the fixed code: UDP amplification from 57–220× down to one 20-byte reply, and memory flat (6.6 → 6.8 MB) under a 200,000-datagram flood, spoofed and handshake-completing, in and out of order.
+- Live with Windows 11 mstsc on a MacBook: UDP multitransport (reliable and lossy tunnels, H.264 over UDP, AAC); the lockout with wrong passwords against v0.15.0 as a control, including takeover attempts while a session was live; a redirected drive's read/write/rename/delete and mount attacks refused (with and without the export path); a 574 MB file pasted both ways byte-exact; the screen shield and the app switcher; the smart-card bridge read a TPM virtual smart card as the user and as root and refused another account; the microphone refused another account's feed.
+- On the Mac mini (2026-12-06/07, about 19 h of daily use with Windows 11 mstsc over the LAN, UDP on with AAC on the lossy tunnel, multi-monitor, YouTube): no errors from the changes. Frame delivery measured the same as v0.15.0 with the same video pinned (47.8 vs 44.8 fps sent). The issues it surfaced also occur on earlier releases and are listed below.
+
+**Known issues**
+
+- mstsc can end the session with a protocol error (0xd06) when it resumes after a long idle at a 2x-scale size (e.g. 3024x1898) and the window is then resized; its graphics decoder reports an invalid argument. Seen on v0.11.2 too; being investigated.
+- After a burst of congestion (a resize, say) the adaptive bitrate can stay low for a while, so video looks blocky; on an all-wired setup, turning adaptive bitrate off and setting a fixed bitrate avoids it.
+- Sound can crackle for the first minute of an mstsc session, before audio moves to the UDP tunnel.
+- Copying anything on the client while a large file is being pasted onto the Mac aborts the paste; copying files over 2 GB through the clipboard fails at 2 GB (a Windows limit; use drive redirection).
+- With fast user switching, if a different user is at the Mac's console, smart cards and the redirected microphone don't work.
+- mstsc with **Smart sizing** on can squeeze a multi-monitor session into one monitor's width; turn Smart sizing off (see the manual).
+- A cursor hidden with macOS's hidden flag (Firefox's full-screen video) still shows on the client.
+
 ## v0.15.0 — H.264 by default
 
 New installs and command-line users now get H.264 video, which needs far less bandwidth than bitmaps once the screen moves and enables lossless text, adaptive bitrate and blank recovery. Keys released in another window no longer stay down, and macrdp now builds on current upstream IronRDP.

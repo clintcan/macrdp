@@ -18,26 +18,33 @@
 //!   that wires [`AuthGuardCore`] into the server's per-connection
 //!   pre-handshake / post-disconnect seam.
 //!
-//! ## Heuristic lockout (deliberate)
-//! `on_disconnected` only sees `Option<&anyhow::Error>`, which can't cleanly
-//! distinguish a wrong-password CredSSP failure from a benign disconnect. Rather
-//! than carry a vendored-server signal, we classify by a **fail-fast heuristic**
-//! (see [`classify_outcome`]): only a connection that errored *and* ended within
-//! the fail-fast window — i.e. never got past the handshake, the brute-force
-//! signature — counts as a `Failure`. Any connection that ran longer (even if it
-//! later errored) is a `Success` that resets the counter, because it authenticated
-//! and is a legitimate client with session trouble, not a login attack. This is
-//! forgiving by design: a reconnecting real client (e.g. the mstsc reconnect-blank
-//! or a flaky link, which errors a few seconds *into* a session) is never locked
-//! out — the pre-fix `errored || short` rule was too aggressive and locked out
-//! legit clients (observed in a soak 2026-07-01).
+//! ## Lockout from the CredSSP verdict
+//! The lockout counts refused CredSSP logons, reported by the server's
+//! `on_authenticated_from` hook with the client's address, including preemption
+//! candidates that negotiate while another session is live. Only an accepted
+//! logon clears the count. How an unauthenticated connection ended (cleanly,
+//! slowly, before or after TLS) doesn't touch it: that is the client's to
+//! choose, so letting it reset the count let a brute-forcer clear it between
+//! guesses. Such connections still count toward the rate limit.
+//!
+//! [`classify_outcome`] still labels each disconnect for the audit log, with
+//! the fail-fast heuristic it always used.
 //!
 //! ## Scope
-//! Loopback (`127.0.0.1`/`::1`, incl. IPv4-mapped) is **exempt** (the default
-//! `BIND` is `127.0.0.1:3390`, so the operator can never lock themselves out
-//! locally). The auxiliary **UDP multitransport** listener is out of scope: a UDP
-//! peer only binds *after* a full TCP+TLS+cookie-bound session already exists, so
-//! it is unreachable without first passing this guarded TCP accept.
+//! Loopback (`127.0.0.1`/`::1`, incl. IPv4-mapped) is **exempt only when the
+//! server is bound to loopback** (the default `BIND` is `127.0.0.1:3390`, so the
+//! operator can't lock themselves out locally). Bound to any other address, a
+//! loopback connection may come through a local tunnel (`ssh -L`, cloudflared)
+//! from anywhere, so it counts like any other. `MACRDP_GUARD_EXEMPT_LOOPBACK`
+//! overrides either way. Counts are kept per IPv4 address and per IPv6 /64
+//! ([`guard_key`]), and an address may have at most `MACRDP_GUARD_MAX_PENDING`
+//! connections waiting for a login verdict at once. The auxiliary **UDP multitransport** listener is out of scope for this
+//! guard. Binding a UDP tunnel to a session needs a cookie that only an
+//! authenticated TCP session receives, but the RDPEUDP handshake and the
+//! TLS/DTLS handshake before that bind are open to anyone who can reach the UDP
+//! port. The listener protects those itself: a peer counts as connected only once
+//! it has acknowledged the server's random ISN (so a spoofed source can't make it
+//! send anything but one SYN+ACK), and its buffers are bounded.
 //!
 //! Everything is **on by default** with conservative thresholds, tunable via
 //! `MACRDP_*` env vars and fully disable-able (see [`GuardConfig::from_env`]).
@@ -86,6 +93,26 @@ fn canonical_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// The address the guard keeps its counts under: IPv4 (and IPv4-mapped IPv6)
+/// as is, other IPv6 folded to its /64. A host usually holds a whole /64 and
+/// can pick any address in it, so counting per address would let it rotate
+/// past the rate limit and the lockout. Loopback is never folded (`::1` masked
+/// to /64 would stop being loopback).
+fn guard_key(ip: IpAddr) -> IpAddr {
+    match canonical_ip(ip) {
+        IpAddr::V6(v6) if !v6.is_loopback() => {
+            let bits = u128::from(v6) & !((1u128 << 64) - 1);
+            IpAddr::V6(std::net::Ipv6Addr::from(bits))
+        }
+        other => other,
+    }
+}
+
+/// How long a connection may stay pending: the server gives a takeover
+/// candidate at most 10 s to negotiate (`CANDIDATE_NEGOTIATION_TIMEOUT` in the
+/// IronRDP fork), so a connection older than this holds no candidate slot.
+const PENDING_WINDOW: Duration = Duration::from_secs(10);
+
 /// Resolved thresholds (read once at startup from the environment).
 #[derive(Debug, Clone, Copy)]
 pub struct GuardConfig {
@@ -96,24 +123,33 @@ pub struct GuardConfig {
     max_attempts: usize,
     /// Consecutive failures before the first lockout. `0` disables lockout.
     failure_threshold: u32,
-    /// Fail-fast window: an errored connection counts as a lockout **failure**
-    /// only if it ended *within* this window — i.e. it never got past the
-    /// TLS/CredSSP handshake, the brute-force / port-scan signature. A connection
-    /// that ran *longer* than this (even if it later errored) is assumed to have
-    /// authenticated — a legitimate client with session trouble — and resets the
-    /// counter instead of accruing toward a lockout. Keep it short (a few
-    /// seconds), just past the handshake.
+    /// Fail-fast window: an unauthenticated connection that errored within it
+    /// is audited as a `failure`, otherwise as a `success` (see
+    /// [`classify_outcome`]). It no longer affects the lockout, which counts
+    /// CredSSP refusals.
     failfast_window: Duration,
     /// First lockout length; doubles per failure past the threshold.
     base_cooldown: Duration,
     /// Cap on the escalated cooldown.
     max_cooldown: Duration,
+    /// Most connections an address may have pending at once: accepted less
+    /// than [`PENDING_WINDOW`] ago and without a login verdict yet. The server
+    /// negotiates at most eight takeover candidates at a time, so without this
+    /// one address could fill them all with stalled handshakes. `0` disables.
+    max_pending: usize,
+    /// Whether loopback connections bypass the guard. Only safe when the
+    /// server itself is bound to loopback: otherwise a local tunnel (`ssh -L`,
+    /// cloudflared) turns remote attempts into unthrottled loopback ones.
+    exempt_loopback: bool,
 }
 
 impl GuardConfig {
     /// Resolve thresholds from `MACRDP_GUARD_*` env vars, falling back to the
     /// conservative defaults documented in `docs/cli.md` / `config.env.example`.
-    pub fn from_env() -> Self {
+    /// `bind_is_loopback`: the server listens only on loopback, which makes
+    /// exempting loopback connections safe (overridable with
+    /// `MACRDP_GUARD_EXEMPT_LOOPBACK`).
+    pub fn from_env(bind_is_loopback: bool) -> Self {
         Self {
             window: Duration::from_secs(env_u64("MACRDP_GUARD_RL_WINDOW_SECS", 60)),
             max_attempts: env_u64("MACRDP_GUARD_RL_MAX", 10) as usize,
@@ -121,7 +157,14 @@ impl GuardConfig {
             failfast_window: Duration::from_secs(env_u64("MACRDP_GUARD_FAILFAST_SECS", 3)),
             base_cooldown: Duration::from_secs(env_u64("MACRDP_GUARD_COOLDOWN_BASE_SECS", 30)),
             max_cooldown: Duration::from_secs(env_u64("MACRDP_GUARD_COOLDOWN_MAX_SECS", 900)),
+            max_pending: env_u64("MACRDP_GUARD_MAX_PENDING", 3) as usize,
+            exempt_loopback: env_on("MACRDP_GUARD_EXEMPT_LOOPBACK", bind_is_loopback),
         }
+    }
+
+    /// Whether `ip` bypasses the guard.
+    fn exempt(&self, ip: IpAddr) -> bool {
+        self.exempt_loopback && canonical_ip(ip).is_loopback()
     }
 
     fn rate_limit_enabled(&self) -> bool {
@@ -144,6 +187,8 @@ struct PerIp {
     cooldown_until: Option<Instant>,
     /// Last time this entry was touched, for stale-entry eviction.
     last_touch: Instant,
+    /// Connections accepted without a login verdict yet, with when.
+    pending: VecDeque<(Instant, std::net::SocketAddr)>,
 }
 
 impl PerIp {
@@ -153,12 +198,25 @@ impl PerIp {
             consecutive_failures: 0,
             cooldown_until: None,
             last_touch: now,
+            pending: VecDeque::new(),
+        }
+    }
+
+    /// Drop pending connections older than [`PENDING_WINDOW`].
+    fn prune_pending(&mut self, now: Instant) {
+        while let Some(&(at, _)) = self.pending.front() {
+            if now.saturating_duration_since(at) >= PENDING_WINDOW {
+                self.pending.pop_front();
+            } else {
+                break;
+            }
         }
     }
 
     /// True once this entry carries no useful state and may be evicted.
     fn is_idle(&self, now: Instant) -> bool {
         self.attempts.is_empty()
+            && self.pending.is_empty()
             && self.consecutive_failures == 0
             && self.cooldown_until.is_none_or(|t| now >= t)
     }
@@ -173,6 +231,8 @@ pub enum Decision {
     RejectRateLimit { window_attempts: usize },
     /// Reject: the IP is in an active lockout cooldown.
     RejectCooldown { retry_after: Duration },
+    /// Reject: the IP already has the most connections pending a login verdict.
+    RejectPending { pending: usize },
 }
 
 /// The classified result of a finished connection.
@@ -191,7 +251,10 @@ pub enum Outcome {
     Authenticated,
 }
 
-/// Classify a finished connection for lockout accounting.
+/// Classify a finished connection for the audit log and the rate-limit refund.
+/// Only [`Outcome::ServerError`] and [`Outcome::Authenticated`] (both after an
+/// accepted logon) reset the lockout; [`Outcome::Success`] and
+/// [`Outcome::Failure`] are labels only (see [`AuthGuardCore::record_outcome`]).
 ///
 /// A [`Outcome::Failure`] (which accrues toward a lockout) is recorded **only**
 /// when the connection both errored *and* ended within `failfast_window` — i.e.
@@ -237,11 +300,11 @@ impl AuthGuardCore {
     /// Build a core from the environment, or `None` if the master switch
     /// (`MACRDP_CONN_GUARD`) is off — callers then skip the guard entirely
     /// (zero overhead, vendored default accept-all path).
-    pub fn from_env() -> Option<Self> {
+    pub fn from_env(bind_is_loopback: bool) -> Option<Self> {
         if !env_on("MACRDP_CONN_GUARD", true) {
             return None;
         }
-        Some(Self::with_config(GuardConfig::from_env()))
+        Some(Self::with_config(GuardConfig::from_env(bind_is_loopback)))
     }
 
     fn with_config(cfg: GuardConfig) -> Self {
@@ -258,10 +321,10 @@ impl AuthGuardCore {
 
     /// Decide whether to accept a fresh attempt from `ip` at `now`.
     pub fn decide(&mut self, now: Instant, ip: IpAddr) -> Decision {
-        let ip = canonical_ip(ip);
-        if ip.is_loopback() {
+        if self.cfg.exempt(ip) {
             return Decision::Accept;
         }
+        let ip = guard_key(ip);
 
         self.evict_stale(now);
 
@@ -302,43 +365,89 @@ impl AuthGuardCore {
             };
         }
 
+        // evict_stale (above) already dropped pending connections past PENDING_WINDOW.
+        if cfg.max_pending > 0 && entry.pending.len() >= cfg.max_pending {
+            return Decision::RejectPending {
+                pending: entry.pending.len(),
+            };
+        }
+
         entry.attempts.push_back(now);
         Decision::Accept
     }
 
     /// Record the classified outcome of a finished connection from `ip`.
     pub fn record_outcome(&mut self, now: Instant, ip: IpAddr, outcome: Outcome) {
-        let ip = canonical_ip(ip);
-        if ip.is_loopback() {
+        if self.cfg.exempt(ip) {
             return;
         }
-        let cfg = self.cfg;
+        let ip = guard_key(ip);
         let entry = self.ips.entry(ip).or_insert_with(|| PerIp::new(now));
         entry.last_touch = now;
 
         match outcome {
-            Outcome::Success => {
-                entry.consecutive_failures = 0;
-                entry.cooldown_until = None;
-            }
+            // Neutral for the lockout, which only the CredSSP verdict drives
+            // ([`Self::record_auth`]): how an unauthenticated connection ended
+            // is the client's to choose. Letting a clean or slow end reset the
+            // counter let a brute-forcer clear it between guesses (a garbage
+            // ClientHello, or a stall before NTLM AUTHENTICATE); and the
+            // refused guesses themselves are already counted by the verdict.
+            Outcome::Success | Outcome::Failure => {}
             Outcome::ServerError | Outcome::Authenticated => {
                 entry.consecutive_failures = 0;
                 entry.cooldown_until = None;
                 // The newest attempt may be another connection's behind the same NAT; the count is what matters.
                 entry.attempts.pop_back();
             }
-            Outcome::Failure => {
-                entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
-                if cfg.lockout_enabled() && entry.consecutive_failures >= cfg.failure_threshold {
-                    let cooldown = escalated_cooldown(
-                        entry.consecutive_failures,
-                        cfg.failure_threshold,
-                        cfg.base_cooldown,
-                        cfg.max_cooldown,
-                    );
-                    entry.cooldown_until = Some(now + cooldown);
-                }
-            }
+        }
+    }
+
+    /// Record a CredSSP verdict for `ip`: a refusal is a strike toward a
+    /// lockout, and only an accepted logon clears the strikes. Preemption
+    /// candidates report one too, so attempts made while a session is live
+    /// count like any other.
+    pub fn record_auth(&mut self, now: Instant, ip: IpAddr, success: bool) {
+        if self.cfg.exempt(ip) {
+            return;
+        }
+        let ip = guard_key(ip);
+        let cfg = self.cfg;
+        let entry = self.ips.entry(ip).or_insert_with(|| PerIp::new(now));
+        entry.last_touch = now;
+        if success {
+            entry.consecutive_failures = 0;
+            entry.cooldown_until = None;
+            return;
+        }
+        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        if cfg.lockout_enabled() && entry.consecutive_failures >= cfg.failure_threshold {
+            let cooldown = escalated_cooldown(
+                entry.consecutive_failures,
+                cfg.failure_threshold,
+                cfg.base_cooldown,
+                cfg.max_cooldown,
+            );
+            entry.cooldown_until = Some(now + cooldown);
+        }
+    }
+
+    /// Count `peer` as pending a login verdict (call after an accepted decision).
+    pub fn add_pending(&mut self, now: Instant, peer: std::net::SocketAddr) {
+        if self.cfg.exempt(peer.ip()) {
+            return;
+        }
+        let entry = self
+            .ips
+            .entry(guard_key(peer.ip()))
+            .or_insert_with(|| PerIp::new(now));
+        entry.last_touch = now;
+        entry.pending.push_back((now, peer));
+    }
+
+    /// `peer` has its verdict, or is gone: it no longer counts as pending.
+    pub fn pending_done(&mut self, peer: std::net::SocketAddr) {
+        if let Some(entry) = self.ips.get_mut(&guard_key(peer.ip())) {
+            entry.pending.retain(|&(_, p)| p != peer);
         }
     }
 
@@ -349,6 +458,7 @@ impl AuthGuardCore {
         // which carries no failure/cooldown state — becomes idle and is dropped.
         let cutoff = now.checked_sub(self.cfg.window);
         self.ips.retain(|_, v| {
+            v.prune_pending(now);
             if let Some(c) = cutoff {
                 while let Some(&front) = v.attempts.front() {
                     if front < c {
@@ -477,6 +587,18 @@ pub fn audit_reject(ip: IpAddr, decision: Decision) {
                 reason = "lockout",
                 src_ip = %ip,
                 retry_after_secs = retry_after.as_secs(),
+            );
+        }
+        Decision::RejectPending { pending } => {
+            tracing::warn!(
+                target: "macrdp::audit",
+                schema_version = AUDIT_SCHEMA_VERSION,
+                macrdp_version = env!("CARGO_PKG_VERSION"),
+                host = host(),
+                event = "reject",
+                reason = "pending",
+                src_ip = %ip,
+                pending,
             );
         }
         Decision::Accept => {}
@@ -628,10 +750,9 @@ pub fn audit_fingerprint(
 /// the single-process server path. Constructed via [`AuthGuardHandler::from_env`].
 pub struct AuthGuardHandler {
     core: AuthGuardCore,
-    /// The most recently accepted peer, stashed in `on_accept` so `on_authenticated`
-    /// (whose vendored hook takes no peer) can correlate the auth event. Reliable
-    /// because the single-process accept loop is serial — `on_accept` always runs
-    /// immediately before the connection it belongs to.
+    /// The most recently accepted peer: a fallback for the hooks when the
+    /// server reports no address. Not reliable on its own, since preemption
+    /// candidates negotiate concurrently.
     last_peer: Option<std::net::SocketAddr>,
     /// Peers whose CredSSP exchange succeeded, until they disconnect.
     authenticated: std::collections::HashSet<std::net::SocketAddr>,
@@ -643,8 +764,10 @@ const MAX_AUTHENTICATED_PEERS: usize = 64;
 impl AuthGuardHandler {
     /// Build the boxed handler, or `None` when the guard is disabled (so the
     /// builder gets `None` and the vendored default accept-all path runs).
-    pub fn from_env() -> Option<Box<dyn ironrdp_server::ConnectionHandler>> {
-        AuthGuardCore::from_env().map(|core| {
+    /// `bind_is_loopback`: the server listens only on loopback (see
+    /// [`GuardConfig::from_env`]).
+    pub fn from_env(bind_is_loopback: bool) -> Option<Box<dyn ironrdp_server::ConnectionHandler>> {
+        AuthGuardCore::from_env(bind_is_loopback).map(|core| {
             Box::new(Self {
                 core,
                 last_peer: None,
@@ -658,8 +781,10 @@ impl ironrdp_server::ConnectionHandler for AuthGuardHandler {
     fn on_accept(&mut self, peer: std::net::SocketAddr) -> bool {
         self.last_peer = Some(peer);
         self.authenticated.remove(&peer);
-        match self.core.decide(Instant::now(), peer.ip()) {
+        let now = Instant::now();
+        match self.core.decide(now, peer.ip()) {
             Decision::Accept => {
+                self.core.add_pending(now, peer);
                 audit_accept(peer.ip(), peer.port());
                 true
             }
@@ -670,24 +795,37 @@ impl ironrdp_server::ConnectionHandler for AuthGuardHandler {
         }
     }
 
-    fn on_authenticated(&mut self, success: bool, reason: Option<&str>) {
-        // `last_peer` is always set here in single-process operation (on_accept
-        // precedes the connection); guard defensively rather than assume it.
-        if let Some(peer) = self.last_peer {
-            if success {
-                if self.authenticated.len() >= MAX_AUTHENTICATED_PEERS {
-                    self.authenticated.clear();
-                }
-                self.authenticated.insert(peer);
+    fn on_authenticated_from(
+        &mut self,
+        peer: Option<std::net::SocketAddr>,
+        success: bool,
+        reason: Option<&str>,
+    ) {
+        // The server reports the address on every path macrdp uses. Without
+        // one, the verdict changes no state: the latest accepted peer may be
+        // another client (preemption candidates negotiate concurrently), and
+        // charging it a strike, or clearing its strikes, would be wrong.
+        let Some(peer) = peer else {
+            if let Some(last) = self.last_peer {
+                audit_auth(last.ip(), last.port(), success, reason);
             }
-            audit_auth(peer.ip(), peer.port(), success, reason);
+            return;
+        };
+        self.core.pending_done(peer);
+        if success {
+            if self.authenticated.len() >= MAX_AUTHENTICATED_PEERS {
+                self.authenticated.clear();
+            }
+            self.authenticated.insert(peer);
         }
+        self.core.record_auth(Instant::now(), peer.ip(), success);
+        audit_auth(peer.ip(), peer.port(), success, reason);
     }
 
     /// The client fingerprint, once per served connection (not on a
     /// reactivation), from the identity the server reports in `ConnectionInfo`.
     fn on_connection_info(&mut self, info: &ironrdp_server::ConnectionInfo) {
-        if let Some(peer) = self.last_peer {
+        if let Some(peer) = info.peer_addr.or(self.last_peer) {
             audit_fingerprint(
                 peer.ip(),
                 peer.port(),
@@ -705,6 +843,7 @@ impl ironrdp_server::ConnectionHandler for AuthGuardHandler {
         duration: Duration,
         error: Option<&ironrdp_server::ServerError>,
     ) -> ironrdp_server::PostConnectionAction {
+        self.core.pending_done(peer);
         let authenticated = self.authenticated.remove(&peer);
         let outcome = classify_outcome(
             error.is_some(),
@@ -732,6 +871,8 @@ mod tests {
             failfast_window: Duration::from_secs(3),
             base_cooldown: Duration::from_secs(30),
             max_cooldown: Duration::from_secs(900),
+            max_pending: 0,
+            exempt_loopback: true,
         }
     }
 
@@ -812,20 +953,22 @@ mod tests {
         for k in 0..30u16 {
             let peer = std::net::SocketAddr::new(peer.ip(), 51000 + k);
             assert!(handler.on_accept(peer), "attempt {k} rejected");
-            handler.on_authenticated(true, None);
+            handler.on_authenticated_from(Some(peer), true, None);
             handler.on_disconnected(peer, Duration::from_millis(300), Some(&err));
         }
-        // Without authentication the same pattern still locks out.
-        let mut locked = false;
+        // Refused logons with the same pattern lock out at the threshold (5),
+        // well before the rate limit (10) could reject anything.
+        let mut rejected_at = None;
         for k in 0..30u16 {
             let peer = std::net::SocketAddr::new(peer.ip(), 52000 + k);
             if !handler.on_accept(peer) {
-                locked = true;
+                rejected_at = Some(k);
                 break;
             }
+            handler.on_authenticated_from(Some(peer), false, Some("logon denied"));
             handler.on_disconnected(peer, Duration::from_millis(300), Some(&err));
         }
-        assert!(locked);
+        assert_eq!(rejected_at, Some(5));
     }
 
     #[test]
@@ -847,7 +990,7 @@ mod tests {
                 handler.on_accept(peer),
                 "authenticated reconnect {k} was rate-limited"
             );
-            handler.on_authenticated(true, None);
+            handler.on_authenticated_from(Some(peer), true, None);
             handler.on_disconnected(peer, Duration::from_secs(20), None);
         }
         // Connections that never authenticate still spend it.
@@ -864,6 +1007,208 @@ mod tests {
             limited,
             "unauthenticated connections were never rate-limited"
         );
+    }
+
+    fn lockout_only_handler() -> AuthGuardHandler {
+        AuthGuardHandler {
+            core: AuthGuardCore::with_config(GuardConfig {
+                max_attempts: 0, // rate limit off: only the lockout can reject
+                ..test_cfg()
+            }),
+            last_peer: None,
+            authenticated: Default::default(),
+        }
+    }
+
+    #[test]
+    fn unauthenticated_disconnects_do_not_reset_the_lockout() {
+        // A brute-forcer used to clear its strikes between guesses with a
+        // connection that ended cleanly or slowly without authenticating (a
+        // garbage ClientHello, or a stall before NTLM AUTHENTICATE).
+        let _audit = AUDIT_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+        use ironrdp_server::{ConnectionHandler, ServerError, ServerErrorExt};
+        let mut handler = lockout_only_handler();
+        let ip = Ipv4Addr::new(203, 0, 113, 30);
+        let err = ServerError::reason("accept", "bad ClientHello");
+        let mut port = 50000u16;
+        let mut next = || {
+            port += 1;
+            std::net::SocketAddr::from((ip, port))
+        };
+        for guess in 0..4 {
+            let peer = next();
+            assert!(handler.on_accept(peer), "guess {guess}");
+            handler.on_authenticated_from(Some(peer), false, Some("logon denied"));
+            handler.on_disconnected(peer, Duration::from_millis(200), Some(&err));
+            // The resets the old heuristic allowed: a clean end, and a slow error.
+            let peer = next();
+            assert!(handler.on_accept(peer));
+            handler.on_disconnected(peer, Duration::from_secs(5), None);
+            let peer = next();
+            assert!(handler.on_accept(peer));
+            handler.on_disconnected(peer, Duration::from_secs(5), Some(&err));
+        }
+        let peer = next();
+        assert!(handler.on_accept(peer));
+        handler.on_authenticated_from(Some(peer), false, Some("logon denied"));
+        assert!(!handler.on_accept(next()), "the fifth refusal locks out");
+    }
+
+    #[test]
+    fn the_guard_behind_the_hook_chain_counts_refusals() {
+        // The server reports the verdict to the chain with `on_authenticated_from`;
+        // the chain must hand that call (and the address) to the guard.
+        let _audit = AUDIT_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+        use ironrdp_server::ConnectionHandler;
+        let mut chain =
+            crate::conn_hooks::ConnectionHooks::new(vec![Box::new(lockout_only_handler())]);
+        let ip = Ipv4Addr::new(203, 0, 113, 33);
+        for k in 0..5u16 {
+            let peer = std::net::SocketAddr::from((ip, 43000 + k));
+            assert!(chain.on_accept(peer), "attempt {k}");
+            chain.on_authenticated_from(Some(peer), false, Some("logon denied"));
+        }
+        assert!(!chain.on_accept(std::net::SocketAddr::from((ip, 43100))));
+    }
+
+    #[test]
+    fn a_verdict_without_an_address_changes_no_lockout_state() {
+        // It must not land on the latest accepted peer, which may be another client.
+        let _audit = AUDIT_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+        use ironrdp_server::ConnectionHandler;
+        let mut handler = lockout_only_handler();
+        let peer = std::net::SocketAddr::from((Ipv4Addr::new(203, 0, 113, 34), 44000));
+        for _ in 0..10 {
+            assert!(handler.on_accept(peer));
+            handler.on_authenticated_from(None, false, Some("logon denied"));
+        }
+        assert!(handler.on_accept(peer), "no strike without an address");
+        assert!(handler.authenticated.is_empty());
+    }
+
+    #[test]
+    fn refused_preemption_candidates_lock_out_their_own_address() {
+        // A candidate negotiating while a session is live never reaches
+        // `on_disconnected`, and `last_peer` may be another client's.
+        let _audit = AUDIT_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+        use ironrdp_server::ConnectionHandler;
+        let mut handler = lockout_only_handler();
+        let live = std::net::SocketAddr::from((Ipv4Addr::new(203, 0, 113, 31), 40000));
+        let attacker = Ipv4Addr::new(203, 0, 113, 32);
+        assert!(handler.on_accept(live));
+        handler.on_authenticated_from(Some(live), true, None);
+        for k in 0..5u16 {
+            let cand = std::net::SocketAddr::from((attacker, 41000 + k));
+            assert!(handler.on_accept(cand), "candidate {k}");
+            // Another connection is accepted before the candidate's verdict.
+            assert!(handler.on_accept(std::net::SocketAddr::from((live.ip(), 40001 + k))));
+            handler.on_authenticated_from(Some(cand), false, Some("logon denied"));
+        }
+        assert!(
+            !handler.on_accept(std::net::SocketAddr::from((attacker, 42000))),
+            "five refused candidates lock the attacker out"
+        );
+        assert!(
+            handler.on_accept(std::net::SocketAddr::from((live.ip(), 40100))),
+            "the strikes went to the candidate, not the latest accepted peer"
+        );
+    }
+
+    #[test]
+    fn ipv6_addresses_in_one_64_share_the_lockout() {
+        // A host can pick any address in its /64: rotating must not reset the count.
+        let mut c = core();
+        let t0 = Instant::now();
+        let net = |host: u16| IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 0, 0, 0, host));
+        for host in 1..=5 {
+            assert_eq!(c.decide(t0, net(host)), Decision::Accept);
+            c.record_auth(t0, net(host), false);
+        }
+        assert!(matches!(
+            c.decide(t0, net(99)),
+            Decision::RejectCooldown { .. }
+        ));
+        // Another /64 is a different client.
+        let other = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 1, 3, 0, 0, 0, 1));
+        assert_eq!(c.decide(t0, other), Decision::Accept);
+        // ::1 stays loopback (exempt here), not folded into ::/64.
+        assert_eq!(
+            guard_key(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+            IpAddr::V6(Ipv6Addr::LOCALHOST)
+        );
+    }
+
+    #[test]
+    fn loopback_counts_when_not_exempt() {
+        // Bound to a LAN address, a loopback connection may be a local tunnel.
+        let mut c = AuthGuardCore::with_config(GuardConfig {
+            exempt_loopback: false,
+            ..test_cfg()
+        });
+        let t0 = Instant::now();
+        let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        for _ in 0..5 {
+            assert_eq!(c.decide(t0, lo), Decision::Accept);
+            c.record_auth(t0, lo, false);
+        }
+        assert!(matches!(c.decide(t0, lo), Decision::RejectCooldown { .. }));
+    }
+
+    #[test]
+    fn an_address_may_hold_only_a_few_pending_connections() {
+        let mut c = AuthGuardCore::with_config(GuardConfig {
+            max_pending: 3,
+            max_attempts: 0,
+            ..test_cfg()
+        });
+        let t0 = Instant::now();
+        let ip = Ipv4Addr::new(203, 0, 113, 40);
+        let peer = |port| std::net::SocketAddr::from((ip, port));
+        for port in 1..=3 {
+            assert_eq!(c.decide(t0, ip.into()), Decision::Accept);
+            c.add_pending(t0, peer(port));
+        }
+        assert_eq!(
+            c.decide(t0, ip.into()),
+            Decision::RejectPending { pending: 3 }
+        );
+        // A verdict frees its slot.
+        c.pending_done(peer(2));
+        assert_eq!(c.decide(t0, ip.into()), Decision::Accept);
+        c.add_pending(t0, peer(4));
+        assert_eq!(
+            c.decide(t0, ip.into()),
+            Decision::RejectPending { pending: 3 }
+        );
+        // A connection past the server's negotiation timeout holds no slot.
+        assert_eq!(c.decide(t0 + PENDING_WINDOW, ip.into()), Decision::Accept);
+    }
+
+    #[test]
+    fn the_handler_frees_a_pending_slot_at_the_verdict() {
+        let _audit = AUDIT_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+        use ironrdp_server::ConnectionHandler;
+        let mut handler = AuthGuardHandler {
+            core: AuthGuardCore::with_config(GuardConfig {
+                max_pending: 2,
+                max_attempts: 0,
+                ..test_cfg()
+            }),
+            last_peer: None,
+            authenticated: Default::default(),
+        };
+        let ip = Ipv4Addr::new(203, 0, 113, 41);
+        let peer = |port| std::net::SocketAddr::from((ip, port));
+        assert!(handler.on_accept(peer(1)));
+        assert!(handler.on_accept(peer(2)));
+        assert!(
+            !handler.on_accept(peer(3)),
+            "two stalled handshakes fill the cap"
+        );
+        handler.on_authenticated_from(Some(peer(1)), true, None);
+        assert!(handler.on_accept(peer(4)), "a verdict frees a slot");
+        handler.on_disconnected(peer(2), Duration::from_millis(5), None);
+        assert!(handler.on_accept(peer(5)), "so does a disconnect");
     }
 
     #[test]
@@ -964,7 +1309,7 @@ mod tests {
         let peer = ip(3);
         // 5 consecutive failures → first lockout (base = 30s).
         for _ in 0..5 {
-            c.record_outcome(t0, peer, Outcome::Failure);
+            c.record_auth(t0, peer, false);
         }
         match c.decide(t0, peer) {
             Decision::RejectCooldown { retry_after } => {
@@ -973,7 +1318,7 @@ mod tests {
             other => panic!("expected cooldown, got {other:?}"),
         }
         // One more failure → escalate to 60s (measured from the new failure time).
-        c.record_outcome(t0, peer, Outcome::Failure);
+        c.record_auth(t0, peer, false);
         match c.decide(t0, peer) {
             Decision::RejectCooldown { retry_after } => {
                 assert_eq!(retry_after, Duration::from_secs(60));
@@ -1001,12 +1346,12 @@ mod tests {
         let peer = ip(4);
         // 4 failures (below threshold), then a success.
         for _ in 0..4 {
-            c.record_outcome(t0, peer, Outcome::Failure);
+            c.record_auth(t0, peer, false);
         }
-        c.record_outcome(t0, peer, Outcome::Success);
+        c.record_auth(t0, peer, true);
         // 4 more failures still below threshold → no lockout.
         for _ in 0..4 {
-            c.record_outcome(t0, peer, Outcome::Failure);
+            c.record_auth(t0, peer, false);
         }
         assert_eq!(c.decide(t0, peer), Decision::Accept);
     }
@@ -1020,8 +1365,8 @@ mod tests {
         // session, repeated many times. Must never reach lockout.
         for k in 0..50 {
             let t = t0 + Duration::from_secs(k * 20);
-            c.record_outcome(t, peer, Outcome::Failure);
-            c.record_outcome(t + Duration::from_secs(1), peer, Outcome::Success);
+            c.record_auth(t, peer, false);
+            c.record_auth(t + Duration::from_secs(1), peer, true);
             assert_eq!(
                 c.decide(t + Duration::from_secs(2), peer),
                 Decision::Accept,
@@ -1041,7 +1386,7 @@ mod tests {
             IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()),
         ] {
             for _ in 0..100 {
-                c.record_outcome(t0, lo, Outcome::Failure);
+                c.record_auth(t0, lo, false);
             }
             for _ in 0..100 {
                 assert_eq!(c.decide(t0, lo), Decision::Accept);
@@ -1058,7 +1403,7 @@ mod tests {
         let mapped = IpAddr::V6(Ipv4Addr::new(198, 51, 100, 7).to_ipv6_mapped());
         // Failures recorded under the mapped form must count toward the V4 key.
         for _ in 0..5 {
-            c.record_outcome(t0, mapped, Outcome::Failure);
+            c.record_auth(t0, mapped, false);
         }
         assert!(matches!(c.decide(t0, v4), Decision::RejectCooldown { .. }));
     }
@@ -1084,7 +1429,7 @@ mod tests {
         let t0 = Instant::now();
         let peer = ip(8);
         for _ in 0..50 {
-            c.record_outcome(t0, peer, Outcome::Failure);
+            c.record_auth(t0, peer, false);
         }
         assert_eq!(c.decide(t0, peer), Decision::Accept);
     }
@@ -1199,8 +1544,8 @@ mod tests {
             };
             // on_accept stashes the peer for on_authenticated to correlate.
             assert!(handler.on_accept(peer));
-            handler.on_authenticated(true, None);
-            handler.on_authenticated(false, Some("logon denied"));
+            handler.on_authenticated_from(None, true, None);
+            handler.on_authenticated_from(None, false, Some("logon denied"));
         });
 
         let out = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
@@ -1281,7 +1626,7 @@ mod tests {
             authenticated: Default::default(),
         };
         // No preceding on_accept → last_peer is None; must be a graceful no-op.
-        handler.on_authenticated(true, None);
-        handler.on_authenticated(false, Some("x"));
+        handler.on_authenticated_from(None, true, None);
+        handler.on_authenticated_from(None, false, Some("x"));
     }
 }

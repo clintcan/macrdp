@@ -81,8 +81,11 @@ Then verify the reader registered with `system_profiler SPSmartCardsDataType`.
 > matching the bundle's VID/PID, so a headless server needs a USB device
 > permanently attached (any stick works as the trigger — pick it during install
 > or bind it with `IFD_VID`/`IFD_PID`); after installing, unplug/replug it so
-> `slotd` loads the driver. The handler talks to macrdp on loopback port 40242
-> (`MACRDP_SCARD_PORT`). No physical card needed to try it: create a Windows
+> `slotd` loads the driver. The handler talks to macrdp on a private Unix socket,
+> `~/Library/Application Support/macrdp/scard.sock` (only root and your user).
+> **After upgrading from a release that used port 40242, reinstall the handler**
+> (the controller offers it): an older handler can't find the bridge and reports no
+> reader. No physical card needed to try it: create a Windows
 > **TPM virtual smart card** (`tpmvscmgr create …`) and redirect that.
 
 > **Reloading after an upgrade.** `slotd` keeps the loaded handler in memory for

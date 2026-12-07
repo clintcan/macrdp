@@ -2,15 +2,17 @@
 //!
 //! Pushes SHOW/ADVANCE/HIDE commands to the `macrdphud` helper process (which
 //! draws a non-activating overlay panel the SCK capture picks up, so the remote
-//! client sees a visual Cmd+Tab/Option+Tab switcher). The helper LISTENS on
-//! `127.0.0.1:$MACRDP_HUD_PORT` (default 40243); we CONNECT and push.
+//! client sees a visual Cmd+Tab/Option+Tab switcher). macrdp spawns the helper
+//! with one end of a connected Unix socket pair as its stdin and keeps the other
+//! end ([`set_stream`]); nothing listens on a port, so no other process can
+//! reach the helper.
 //!
 //! Strictly best-effort and non-blocking from the caller's side: the input/RDP
 //! path calls [`show`]/[`advance`]/[`hide`], which only `try_send` onto a bounded
-//! channel and return immediately. A dedicated worker thread owns the TCP socket
-//! (lazy connect, reconnect on error) and does the blocking writes off the input
-//! path. If the helper is down or the channel is full, commands are dropped — the
-//! switch itself always proceeds (the HUD is purely cosmetic).
+//! channel and return immediately. A dedicated worker thread owns the stream and
+//! does the blocking writes off the input path. If the helper is gone (a failed
+//! write drops the stream for good) or the channel is full, commands are
+//! dropped — the switch itself always proceeds (the HUD is purely cosmetic).
 //!
 //! Wire framing mirrors the smart-card bridge (opcode `u8` + big-endian lengths):
 //!   SHOW(1):    [display_id:u32][cursor:u16][count:u16] then count×([pid:i32][name_len:u16][name])
@@ -18,15 +20,24 @@
 //!   HIDE(3):    (no payload)
 
 use std::io::Write;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-const DEFAULT_PORT: u16 = 40243;
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// macrdp's end of the socket pair whose other end is the helper's stdin,
+/// until the worker thread takes it.
+static STREAM: Mutex<Option<UnixStream>> = Mutex::new(None);
+
+/// Hand over macrdp's end of the helper's socket pair. Called once, right after
+/// the helper is spawned, before any switch can send.
+pub fn set_stream(stream: UnixStream) {
+    stream.set_write_timeout(Some(WRITE_TIMEOUT)).ok();
+    *STREAM.lock().unwrap_or_else(|e| e.into_inner()) = Some(stream);
+}
 
 enum HudMsg {
     Show {
@@ -52,39 +63,21 @@ pub fn set_display_id(id: u32) {
     DISPLAY_ID.store(id, Ordering::Relaxed);
 }
 
-fn port() -> u16 {
-    std::env::var("MACRDP_HUD_PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_PORT)
-}
-
 /// Get-or-start the worker thread, returning its sender. Spawns on first use, so
 /// nothing happens unless the feature is enabled and a switch occurs.
 fn sender() -> &'static SyncSender<HudMsg> {
     SENDER.get_or_init(|| {
         let (tx, rx) = sync_channel::<HudMsg>(64);
-        let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port()));
         std::thread::Builder::new()
             .name("macrdp-hud".into())
             .spawn(move || {
-                let mut stream: Option<TcpStream> = None;
                 while let Ok(msg) = rx.recv() {
-                    if stream.is_none() {
-                        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
-                            Ok(s) => {
-                                let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
-                                let _ = s.set_nodelay(true);
-                                stream = Some(s);
-                            }
-                            Err(_) => continue, // helper not up — drop, retry next msg
-                        }
-                    }
-                    let frame = encode(&msg);
-                    if let Some(s) = stream.as_mut() {
-                        if s.write_all(&frame).is_err() {
-                            stream = None; // reconnect on the next message
-                        }
+                    let mut guard = STREAM.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(s) = guard.as_mut() else { continue };
+                    if s.write_all(&encode(&msg)).is_err() {
+                        // A partial frame may have gone out, so the stream can't
+                        // be trusted again; the helper exits on end-of-file.
+                        *guard = None;
                     }
                 }
             })

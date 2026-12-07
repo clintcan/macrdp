@@ -103,13 +103,14 @@ renamed for this (11): `RdpdrDriveServerFactory`, `RdpdrDriveMessage`, `RdpdrDri
 | (2)(3)(8) | Audio on its own bounded channel (50); drop-stale lag model with resync after a writer stall; per-wave duration for AAC | `macrdp.rs` `AudioDispatch` (one more arm in `server.rs` `client_loop_queued`), `AudioLagModel`, `discard_stale_macrdp_audio` (called from `discard_stale_session_events`); `sound.rs` `AudioWave`, `set_audio_sender` | `SoundServerFactory::set_audio_sender` |
 | (4) | Batch priority: CLIPRDR, then EGFX + rest, then RDPDR | `macrdp.rs` `prioritize_batch`, called in `dispatch_server_events` before upstream's deferral loop | — |
 | (11) | Our RDPDR drive + smart card processor | `rdpdr_drive.rs` (`RdpdrDriveChannelFactory`); the `ServerEvent::RdpdrDrive` arm → `macrdp::dispatch_rdpdr_drive` | `with_rdpdr_drive_factory`, `RdpdrHandle` |
-| (12) | Our UDP multitransport (RDPEUDP + DTLS lossy audio + Soft-Sync + watchdog de-migration). The listener answers a SYN with a SYN+ACK no larger than the SYN, drops a peer that sends nothing after its SYN after 5 s, opens flows only on a SYN and keeps at most 256 peers (#308) | `mt/` (`session.rs` holds the server side); hooks in `prepare_pending_connection`, `accept_finalize`, `handle_message_channel_data`, `process_x224`, the `Egfx` arm of `dispatch_server_events`, a tunnel arm in `client_loop_queued` | `set_multitransport_*`, `set_egfx_on_*_handle`, `set_demigrate_request_handle`, `set_migrate_egfx` |
+| (12) | Our UDP multitransport (RDPEUDP + DTLS lossy audio + Soft-Sync + watchdog de-migration). The listener answers a SYN with a SYN+ACK no larger than the SYN, drops a peer that sends nothing after its SYN after 5 s, opens flows only on a SYN and keeps at most 256 peers (#308). Each peer gets a random ISN and counts as connected only once it acknowledges it; the tunnel's reassembly buffers are bounded | `mt/` (`session.rs` holds the server side); hooks in `prepare_pending_connection`, `accept_finalize`, `handle_message_channel_data`, `process_x224`, the `Egfx` arm of `dispatch_server_events`, a tunnel arm in `client_loop_queued` | `set_multitransport_*`, `set_egfx_on_*_handle`, `set_demigrate_request_handle`, `set_migrate_egfx` |
 | (15) | Kernel TCP RTT at accept | `macrdp.rs` `tcp_srtt_ms`, `store_link_rtt`; `TcpConnectionSource::accept` → `IncomingConnection.link_rtt_ms`; stored in `serve_connection` (fresh) and `finalize_negotiated` (preemption winner) | `set_link_rtt_handle` |
 | (16) | Our URBDRC USB processor | `rdpeusb.rs` (`UrbdrcChannelFactory`); the `ServerEvent::Urbdrc` arm → `macrdp::dispatch_urbdrc` | `with_urbdrc_factory`, `UsbHandle` |
 | (19) | MS-RDPECAM camera | `rdcamera.rs` (`RdCameraChannelFactory`) | `with_camera_factory` |
 | (25) | Our MS-RDPEAI microphone | `audin.rs` (`AudinChannelFactory`) | `with_audin_factory` |
 | (35) | Optional Connect-Time Auto-Detection when auto-detect is enabled: an RTT probe, a 256 KiB bandwidth burst and a Network Characteristics Result between Client Info and licensing; later results report this connect-time bandwidth instead of the continuous figure. Based on clintcan/macrdp#235 by @JulyStar-Lv. Pairs with acceptor divergence (7) | `macrdp.rs` `connect_time_autodetect`, `await_autodetect_reply`, `connect_time_autodetect_hook`; the `accept_finalize_with_hooks` call in `accept_finalize`; `autodetect.rs` `connect_time_*`, `PendingBandwidth::ConnectTime`, `build_netchar_result` | `--network-autodetect` (macrdp: `enable_autodetect()` + a 1 s `ServerEvent::AutoDetectRttRequest` ticker) |
 | (36) | Pass the monitor-layout option to every connection and report the adopted layout (multi-monitor, with acceptor (8)); before a reactivation, ask the display for the layout it now serves | `server.rs` `PendingConnection::new`, `RdpServerOptions::honor_client_monitor_layout`, `ConnectionInfo::monitor_layout`, the `DeactivationReactivation` arm, `BoundDisplaySlot::monitor_layout`; `builder.rs`; `display.rs` | `with_honor_client_monitor_layout(bool)`, `ConnectionInfo::monitor_layout`, `RdpServerDisplay::monitor_layout()` |
+| (38) | Report the client's address with the CredSSP outcome | `server.rs` `ConnectionHandler::on_authenticated_from` (default calls `on_authenticated`), `ServerCredentialsHandler::peer`, set in `negotiate_candidate` and `prepare_pending_connection` | `on_authenticated_from` |
 
 Notes on the port to 79e763a0. Upstream replaced the per-connection `Rc<Mutex<Self>>` and the
 parallel dispatch futures with one `select!` loop over a FIFO outbound queue (#2349, #2431, #2312),
@@ -143,6 +144,8 @@ says otherwise.
   1600 bytes, and Windows drops a multi-chunk RDPDR PDU that carries it. `decode_write_response` keeps
   `DR_WRITE_RSP`'s padding byte optional, as MS-RDPEFS 2.2.1.5.4 says; upstream's decoder requires it.
   Upstream-issue candidate. Upstream's `RdpdrServer` has no smart card path, so it cannot replace ours.
+  `list_dir` stops at 100,000 entries and skips names no Windows file can have (empty, `/`, `\`,
+  NUL, over 255 UTF-16 units), since the client decides both how many entries it sends and their names.
 - **(12)** Configuration stays on `RdpServer` (`MtState`); each connection's state is an
   `MtConnection` in `ConnectionState`, and its `Drop` retires the tunnel (lowers the handles and the
   bound flag, evicts the cookie) on every entry point. The offer uses acceptor (5): `OfferRng`
@@ -225,6 +228,15 @@ says otherwise.
   79e763a0) now brackets a single large EGFX write, so in-session measurements are better than before,
   and always preferring the connect-time figure hides them. Changing the rule to "connect-time until a
   bracketed measurement exists" is a separate change (agreed in clintcan/IronRDP#3).
+- **(38)** Added 2026-12-06. Upstream's `on_authenticated` (#2577) takes no address, and under
+  `Preempt` candidates negotiate concurrently, so the latest `on_accept` may be another client's.
+  macrdp's auth guard keys its lockout by address and counts refused logons from this hook, takeover
+  candidates included (they never reach `on_disconnected`). The fan-out `conn_hooks::ConnectionHooks`
+  must forward `on_authenticated_from`, not `on_authenticated`, or the address is lost. Additive
+  (the default keeps every existing handler working), so an upstream candidate. Tests:
+  `on_authenticated_from_reports_the_refused_clients_address`,
+  `on_authenticated_from_reports_a_refused_preemption_candidate` (testsuite-extra), and macrdp's
+  `auth_guard` tests.
 
 ### Rebase onto fc998f1c (2026-12-05)
 

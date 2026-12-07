@@ -334,15 +334,16 @@ packaging side, see [../packaging/README.md](../packaging/README.md).
                           dedups), so an independent-loss link of rate p drops a
                           payload only at p^2. Verified smooth on mstsc at
                           5/10/15% loss where single-send glitches. Off by default.
---stats-endpoint          Expose a loopback (127.0.0.1) READ-ONLY live-telemetry
+--stats-endpoint          Expose a READ-ONLY live-telemetry
                           endpoint the menu-bar controller's Status pane reads:
                           current H.264 bitrate + ceiling, link RTT, standing
                           queue, fps, frames sent, session size. One JSON line per
                           connect, then closes — NO disk writes (the snapshot is
                           in-memory, updated in the encode path). Default OFF; the
                           runtime path is a byte-identical no-op when off. Carries
-                          no client IP/hostname. Port MACRDP_STATS_PORT (40245).
-                          Config keys: STATS_ENDPOINT, STATS_PORT.
+                          no client IP/hostname. A Unix socket next to config.env
+                          (stats.sock, mode 0600, this user only).
+                          Config key: STATS_ENDPOINT.
 ```
 
 `RUST_LOG=debug` for verbose logging. Under `RUST_LOG`, `rustls=error` is added unless the value
@@ -363,19 +364,20 @@ MACRDP_CONN_GUARD=1               # master switch (0/off = disable rate-limit + 
 MACRDP_AUDIT_LOG=1                # connection audit log (independent of the guard)          [AUDIT_LOG]
 MACRDP_GUARD_RL_MAX=10            # max attempts per window per IP (0 = no rate-limit)        [GUARD_RL_MAX]
 MACRDP_GUARD_RL_WINDOW_SECS=60    # rate-limit sliding window                                 [GUARD_RL_WINDOW_SECS]
-MACRDP_GUARD_FAIL_THRESHOLD=5     # consecutive failures before lockout (0 = no lockout)      [GUARD_FAIL_THRESHOLD]
-MACRDP_GUARD_FAILFAST_SECS=3      # only errored connections that fail this fast (pre-handshake) count toward lockout  [GUARD_FAILFAST_SECS]
+MACRDP_GUARD_FAIL_THRESHOLD=5     # consecutive refused logons before lockout (0 = no lockout) [GUARD_FAIL_THRESHOLD]
+MACRDP_GUARD_FAILFAST_SECS=3      # audit label only: unauthenticated errors this fast log as failures  [GUARD_FAILFAST_SECS]
 MACRDP_GUARD_COOLDOWN_BASE_SECS=30  # first lockout length, doubles per extra failure          [GUARD_COOLDOWN_BASE_SECS]
 MACRDP_GUARD_COOLDOWN_MAX_SECS=900  # lockout escalation cap (15 min)                          [GUARD_COOLDOWN_MAX_SECS]
+MACRDP_GUARD_MAX_PENDING=3        # connections per address awaiting a login verdict (0 = no cap)  [GUARD_MAX_PENDING]
+MACRDP_GUARD_EXEMPT_LOOPBACK=     # loopback bypasses the guard; default: only when BIND is loopback  [GUARD_EXEMPT_LOOPBACK]
 ```
 
 The lockout **escalates and auto-expires** (no manual unlock): with the defaults it triggers
 at the 5th consecutive failure, then 30s → 60 → 120 → 240 → 480 → 900s (cap) as the IP keeps
-failing past each cooldown; **a clean session — or any connection that got past the handshake
-— resets that IP to 0**. It's heuristic: only a connection that errored *and* failed within
-the fail-fast window (~3s, i.e. never authenticated) counts as a failure, so a reconnecting
-real client (mstsc reconnect-blank, flaky link) and a single benign disconnect (mstsc's
-first-connect cert-prompt "Broken pipe") never lock you out. Audit lines are
+failing past each cooldown. A failure is a **refused NLA logon** (including a takeover
+attempt while another session is live), and **only an accepted logon resets that IP to 0**;
+how an unauthenticated connection ends neither counts nor resets. A client that authenticated
+and then errored (mstsc reconnect-blank, flaky link) never counts. Audit lines are
 tagged `macrdp::audit`: `grep 'macrdp::audit' ~/Library/Logs/macrdp.log` shows
 `event="accept|reject|auth|disconnect"` with `src_ip`/`src_port`, and (for rejects) the reason
 and retry-after. The `auth` event is the explicit CredSSP/NLA login verdict

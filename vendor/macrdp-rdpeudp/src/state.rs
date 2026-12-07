@@ -138,6 +138,14 @@ enum ConnState {
     Listen,
     /// Client, SYN sent, awaiting SYN+ACK.
     SynSent,
+    /// Server, SYN+ACK sent, awaiting a datagram that acknowledges our ISN.
+    ///
+    /// A SYN alone proves only that someone can send from the source address,
+    /// which is trivially spoofed. Until the peer acknowledges the ISN we sent in
+    /// the SYN+ACK (which it can only know if it received it), the server
+    /// delivers nothing upward and sends nothing but SYN+ACKs answering SYNs,
+    /// so a spoofed source can't make it do work or send traffic for it.
+    SynReceived,
     Established,
 }
 
@@ -145,7 +153,13 @@ struct Unacked {
     seq: u32,
     payload: Vec<u8>,
     last_sent_ms: u64,
+    /// RTO retransmissions so far; each doubles the wait before the next.
+    retries: u32,
 }
+
+/// The largest RTO backoff shift: the wait grows to `rto_ms << MAX_RTO_BACKOFF_SHIFT`
+/// (16x, 4.8 s at the default 300 ms) and stays there.
+const MAX_RTO_BACKOFF_SHIFT: u32 = 4;
 
 /// A reliable RDPEUDP v1 transport endpoint.
 pub struct RdpeudpState {
@@ -181,6 +195,12 @@ pub struct RdpeudpState {
 /// `a <= b` in 32-bit wrapping sequence space (RFC 793 style).
 fn seq_leq(a: u32, b: u32) -> bool {
     b.wrapping_sub(a) < 0x8000_0000
+}
+
+/// Whether a cumulative ack covers our SYN (`isn`) without acknowledging
+/// anything we haven't sent: `isn <= ack < send_next`.
+fn acks_our_isn(ack: u32, isn: u32, send_next: u32) -> bool {
+    seq_leq(isn, ack) && ack != send_next && seq_leq(ack, send_next)
 }
 
 impl RdpeudpState {
@@ -280,20 +300,38 @@ impl RdpeudpState {
                 self.have_peer_seq = true;
             }
             match self.role {
-                // Server: a (possibly duplicate) SYN — (re)send SYN+ACK and be established.
+                // Server: a (possibly duplicate) SYN — (re)send SYN+ACK. The open
+                // completes only when the peer acknowledges our ISN (`SynReceived`).
                 Role::Server => {
-                    self.state = ConnState::Established;
+                    if self.state != ConnState::Established {
+                        self.state = ConnState::SynReceived;
+                    }
                     out.to_send.push(self.encode_syn_ack());
                 }
-                // Client: the SYN+ACK completes our open.
+                // Client: the SYN+ACK completes our open. Acknowledge it at once,
+                // as the three-way handshake requires: the server waits for that
+                // acknowledgement before it treats the connection as open.
                 Role::Client => {
                     if self.state == ConnState::SynSent {
                         self.state = ConnState::Established;
+                        self.need_ack = true;
                     }
                 }
             }
         } else {
             self.peer_recv_window = dg.fec.recv_window.max(1);
+            if self.state == ConnState::SynReceived {
+                // Return routability: only a peer that received our SYN+ACK knows
+                // the ISN it carried. Anything else is dropped unprocessed.
+                if !acks_our_isn(
+                    dg.fec.snd_source_ack as u32,
+                    self.cfg.initial_seq,
+                    self.send_next,
+                ) {
+                    return;
+                }
+                self.state = ConnState::Established;
+            }
         }
 
         // Release packets the peer has cumulatively acknowledged.
@@ -349,8 +387,13 @@ impl RdpeudpState {
                 out.delivered.push(payload);
                 self.recv_next = self.recv_next.wrapping_add(1);
             }
-        } else if seq_leq(self.recv_next, seq) {
-            // Future datagram within/after the window: buffer it (dedup by seq).
+        } else if seq_leq(self.recv_next, seq)
+            && seq.wrapping_sub(self.recv_next) < u32::from(self.cfg.recv_window.max(1))
+        {
+            // Future datagram inside the receive window we advertise: buffer it
+            // (dedup by seq). A peer may not send past that window, so anything
+            // further ahead is dropped rather than held: buffering every future
+            // sequence number would let a peer grow memory without bound.
             self.reorder
                 .entry(seq)
                 .or_insert_with(|| src.payload.clone());
@@ -380,10 +423,14 @@ impl RdpeudpState {
         let ack_vector = self.ack_vector();
         let mut sent_data = false;
 
-        // Retransmit unacked packets whose RTO elapsed.
+        // Retransmit unacked packets whose RTO elapsed. Each retransmission of the
+        // same packet doubles its wait (up to `MAX_RTO_BACKOFF_SHIFT`), so a peer
+        // that stops acknowledging gets less and less traffic, not a steady stream.
         for entry in &mut self.unacked {
-            if now_ms.wrapping_sub(entry.last_sent_ms) >= self.cfg.rto_ms {
+            let rto = self.cfg.rto_ms << entry.retries.min(MAX_RTO_BACKOFF_SHIFT);
+            if now_ms.wrapping_sub(entry.last_sent_ms) >= rto {
                 entry.last_sent_ms = now_ms;
+                entry.retries = entry.retries.saturating_add(1);
                 out.to_send.push(encode_data(
                     self.recv_next,
                     self.have_peer_seq,
@@ -430,6 +477,7 @@ impl RdpeudpState {
                     seq,
                     payload,
                     last_sent_ms: now_ms,
+                    retries: 0,
                 });
             }
             sent_data = true;
@@ -585,6 +633,155 @@ mod tests {
         }
     }
 
+    /// A DATA datagram whose cumulative ack is `ack`, carrying `payload` at `seq`.
+    fn data_with_ack(ack: u32, seq: u32, payload: &[u8]) -> Vec<u8> {
+        // `encode_data` acks `recv_next - 1`.
+        encode_data(
+            ack.wrapping_add(1),
+            true,
+            8,
+            seq,
+            payload,
+            AckVectorHeader {
+                elements: Vec::new(),
+            },
+        )
+    }
+
+    /// A server that has answered a SYN from a client with ISN 1000, and the ISN
+    /// it put in its SYN+ACK.
+    fn server_after_syn(server_isn: u32) -> RdpeudpState {
+        let mut client = RdpeudpState::new(Role::Client, cfg(1000));
+        let mut server = RdpeudpState::new(Role::Server, cfg(server_isn));
+        for syn in client.start(0).to_send {
+            let out = server.step(0, Some(&syn));
+            assert_eq!(out.to_send.len(), 1, "a SYN is answered with one SYN+ACK");
+        }
+        server
+    }
+
+    /// Return routability: a spoofed source never sees the SYN+ACK, so it can't
+    /// acknowledge the server's ISN. Until something does, the server delivers
+    /// nothing and sends nothing, whatever arrives.
+    #[test]
+    fn server_waits_for_an_ack_of_its_isn() {
+        let isn = 0x5eed_0001;
+        let mut server = server_after_syn(isn);
+        assert!(!server.is_established());
+
+        // A blind sender's guesses: no ack, a wrong ack, and an ack of data the
+        // server never sent. None opens the connection or gets anything back.
+        for ack in [
+            u32::MAX,
+            isn.wrapping_sub(1),
+            isn.wrapping_add(1),
+            isn.wrapping_add(100),
+        ] {
+            let out = server.step(1, Some(&data_with_ack(ack, 1001, b"\x16\x03\x01hello")));
+            assert!(
+                !server.is_established(),
+                "ack {ack:#x} must not open the connection"
+            );
+            assert!(
+                out.delivered.is_empty(),
+                "nothing may be delivered before the open"
+            );
+            assert!(
+                out.to_send.is_empty(),
+                "nothing may be sent for an unproven peer"
+            );
+        }
+        // Nor do timer ticks make it send anything (no keepalive, no retransmit).
+        for now in [1_000, 20_000, 60_000] {
+            assert!(server.step(now, None).to_send.is_empty());
+        }
+
+        // The real client's ack of the ISN opens it, and its data is delivered.
+        let out = server.step(
+            60_001,
+            Some(&data_with_ack(isn, 1001, b"\x16\x03\x01hello")),
+        );
+        assert!(server.is_established());
+        assert_eq!(out.delivered, vec![b"\x16\x03\x01hello".to_vec()]);
+    }
+
+    /// A duplicate SYN (a client retransmit) is answered again but doesn't open
+    /// the connection either.
+    #[test]
+    fn a_repeated_syn_does_not_open_the_connection() {
+        let mut client = RdpeudpState::new(Role::Client, cfg(1000));
+        let mut server = RdpeudpState::new(Role::Server, cfg(9000));
+        let syn = client.start(0).to_send.remove(0);
+        for now in 0..3 {
+            assert_eq!(server.step(now, Some(&syn)).to_send.len(), 1);
+            assert!(!server.is_established());
+        }
+    }
+
+    /// The client acknowledges the SYN+ACK at once, without waiting for data of
+    /// its own, so a server that speaks first isn't left waiting.
+    #[test]
+    fn the_client_acks_the_syn_ack_at_once() {
+        let mut client = RdpeudpState::new(Role::Client, cfg(1000));
+        let mut server = RdpeudpState::new(Role::Server, cfg(9000));
+        let syn = client.start(0).to_send.remove(0);
+        let syn_ack = server.step(0, Some(&syn)).to_send.remove(0);
+        let acks = client.step(0, Some(&syn_ack)).to_send;
+        assert_eq!(acks.len(), 1, "one pure ACK of the SYN+ACK");
+        server.step(0, Some(&acks[0]));
+        assert!(server.is_established());
+    }
+
+    /// The reorder buffer holds only what fits the receive window we advertise:
+    /// a peer can't make it grow by sending far-future sequence numbers.
+    #[test]
+    fn reorder_buffer_is_bounded_by_the_receive_window() {
+        let (_client, mut server, now) = handshook();
+        let next = server.recv_next;
+        let window = u32::from(cfg(0).recv_window);
+        // Inside the window (but not next): buffered.
+        server.step(
+            now,
+            Some(&data_with_ack(9000, next.wrapping_add(window - 1), b"in")),
+        );
+        assert_eq!(server.reorder.len(), 1);
+        // At or beyond the window edge, or far ahead: dropped.
+        for ahead in [window, window + 1, 1_000, 0x7fff_ffff] {
+            server.step(
+                now,
+                Some(&data_with_ack(9000, next.wrapping_add(ahead), b"out")),
+            );
+        }
+        assert_eq!(
+            server.reorder.len(),
+            1,
+            "far-future datagrams must not be buffered"
+        );
+    }
+
+    /// A packet that keeps going unacknowledged is retransmitted with a doubling
+    /// wait (capped), not at a fixed rate.
+    #[test]
+    fn retransmits_back_off() {
+        let (_client, mut server, now) = handshook();
+        server.enqueue(now, b"payload");
+        let rto = cfg(0).rto_ms;
+        let mut times = Vec::new();
+        for t in now..now + 40 * rto {
+            if server.step(t, None).retransmits > 0 {
+                times.push(t - now);
+            }
+        }
+        // 1x, then 2x, 4x, 8x, 16x, 16x ... the RTO after each retransmission.
+        let gaps: Vec<u64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(times.first(), Some(&rto));
+        assert_eq!(&gaps[..4], &[2 * rto, 4 * rto, 8 * rto, 16 * rto]);
+        assert!(
+            gaps[4..].iter().all(|g| *g == 16 * rto),
+            "capped at 16x: {gaps:?}"
+        );
+    }
+
     /// Drive client↔server to the established state.
     fn handshook() -> (RdpeudpState, RdpeudpState, u64) {
         let mut client = RdpeudpState::new(Role::Client, cfg(1000));
@@ -595,7 +792,10 @@ mod tests {
         for dg in o.to_send {
             let so = server.step(now, Some(&dg));
             for back in so.to_send {
-                client.step(now, Some(&back));
+                // The client's ACK of the SYN+ACK completes the server's open.
+                for ack in client.step(now, Some(&back)).to_send {
+                    server.step(now, Some(&ack));
+                }
             }
         }
         now += 1;
@@ -624,7 +824,10 @@ mod tests {
         let now = 0;
         for dg in client.start(now).to_send {
             for back in server.step(now, Some(&dg)).to_send {
-                client.step(now, Some(&back));
+                // The client's ACK of the SYN+ACK completes the server's open.
+                for ack in client.step(now, Some(&back)).to_send {
+                    server.step(now, Some(&ack));
+                }
             }
         }
         assert!(client.is_established() && server.is_established());
@@ -773,7 +976,9 @@ mod tests {
         );
         let out = server.step(0, Some(&client_syn));
 
-        assert!(server.is_established());
+        // The SYN alone doesn't open the connection: the server waits for the
+        // client to acknowledge the ISN its SYN+ACK carries.
+        assert!(!server.is_established());
         assert_eq!(
             server.negotiated_version(),
             UdpVersion::V3,
@@ -931,7 +1136,10 @@ mod tests {
         for dg in o.to_send {
             let so = server.step(now, Some(&dg));
             for back in so.to_send {
-                client.step(now, Some(&back));
+                // The client's ACK of the SYN+ACK completes the server's open.
+                for ack in client.step(now, Some(&back)).to_send {
+                    server.step(now, Some(&ack));
+                }
             }
         }
         now += 1;
@@ -1036,7 +1244,10 @@ mod tests {
         for dg in o.to_send {
             let so = server.step(now, Some(&dg));
             for back in so.to_send {
-                client.step(now, Some(&back));
+                // The client's ACK of the SYN+ACK completes the server's open.
+                for ack in client.step(now, Some(&back)).to_send {
+                    server.step(now, Some(&ack));
+                }
             }
         }
         now += 1;
@@ -1111,7 +1322,10 @@ mod tests {
         for dg in o.to_send {
             let so = server.step(now, Some(&dg));
             for back in so.to_send {
-                client.step(now, Some(&back));
+                // The client's ACK of the SYN+ACK completes the server's open.
+                for ack in client.step(now, Some(&back)).to_send {
+                    server.step(now, Some(&ack));
+                }
             }
         }
         now += 1;
@@ -1175,7 +1389,10 @@ mod tests {
         for dg in o.to_send {
             let so = server.step(now, Some(&dg));
             for back in so.to_send {
-                client.step(now, Some(&back));
+                // The client's ACK of the SYN+ACK completes the server's open.
+                for ack in client.step(now, Some(&back)).to_send {
+                    server.step(now, Some(&ack));
+                }
             }
         }
         now += 1;
@@ -1333,7 +1550,10 @@ mod tests {
             for dg in o.to_send {
                 let so = server.step(now, Some(&dg));
                 for back in so.to_send {
-                    client.step(now, Some(&back));
+                    // The client's ACK of the SYN+ACK completes the server's open.
+                    for ack in client.step(now, Some(&back)).to_send {
+                        server.step(now, Some(&ack));
+                    }
                 }
             }
             now += 1;

@@ -58,9 +58,18 @@ impl ConnectionHandler for ConnectionHooks {
         action
     }
 
-    fn on_authenticated(&mut self, success: bool, reason: Option<&str>) {
+    /// The server reports the CredSSP outcome through this method; a hook
+    /// that implements only `on_authenticated` still gets it, through the
+    /// trait's default. Forwarding `on_authenticated` here instead would drop
+    /// the address the auth guard keys its lockout by.
+    fn on_authenticated_from(
+        &mut self,
+        peer: Option<SocketAddr>,
+        success: bool,
+        reason: Option<&str>,
+    ) {
         for h in &mut self.0 {
-            h.on_authenticated(success, reason);
+            h.on_authenticated_from(peer, success, reason);
         }
     }
 }
@@ -335,7 +344,7 @@ mod tests {
         let mut hooks = ConnectionHooks::new(vec![a, b]);
         assert!(hooks.on_accept(PEER));
         hooks.on_connection_info(&info(0x0409));
-        hooks.on_authenticated(true, None);
+        hooks.on_authenticated_from(Some(PEER), true, None);
         assert_eq!(
             hooks.on_disconnected(PEER, Duration::from_secs(1), None),
             PostConnectionAction::Continue

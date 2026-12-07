@@ -71,6 +71,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // After the status item is up, so the welcome's "Show Menu" can open it.
         DispatchQueue.main.async { [weak self] in
             self?.showFirstLaunchWelcomeIfNeeded()
+            self?.offerSmartcardHandlerUpdateIfNeeded()
         }
     }
 
@@ -584,6 +585,49 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    // MARK: - Smart-card handler version
+
+    static let ifdInstalledPath = "/usr/local/libexec/SmartCardServices/drivers/ifd-macrdp.bundle"
+
+    enum SmartcardHandlerStatus { case notInstalled, installed, updateRequired }
+
+    /// How a handler bundle reaches macrdp (its MacrdpBridgeProtocol key; a
+    /// bundle without it predates the key and is 1), or nil if it isn't there.
+    private func ifdBridgeProtocol(at path: String) -> Int? {
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        let plist = URL(fileURLWithPath: path).appendingPathComponent("Contents/Info.plist")
+        return (NSDictionary(contentsOf: plist)?["MacrdpBridgeProtocol"] as? Int) ?? 1
+    }
+
+    /// Whether the handler is installed, and whether it speaks an older bridge
+    /// protocol than the one macrdp.app bundles. An outdated handler can't reach
+    /// macrdp at all, so smart cards silently stop working until it's updated.
+    func smartcardHandlerStatus() -> SmartcardHandlerStatus {
+        guard let installed = ifdBridgeProtocol(at: Self.ifdInstalledPath) else { return .notInstalled }
+        let bundled = locateServerApp()
+            .flatMap { ifdBridgeProtocol(at: $0.appendingPathComponent("Contents/Resources/ifd-macrdp.bundle").path) }
+        if let bundled, bundled > installed { return .updateRequired }
+        return .installed
+    }
+
+    /// At launch: if smart-card redirection is on but the installed handler is
+    /// too old to reach this macrdp, say so once and offer to update it.
+    func offerSmartcardHandlerUpdateIfNeeded() {
+        guard readConfig()["ENABLE_SMARTCARD_REDIRECTION"] == "1",
+              smartcardHandlerStatus() == .updateRequired else { return }
+        let a = NSAlert()
+        a.messageText = "Update the smart-card handler"
+        a.informativeText = "This version of macrdp talks to the smart-card handler in a new, "
+            + "more private way. The installed handler is older, so redirected smart cards won't "
+            + "work until it's updated (one admin prompt)."
+        a.addButton(withTitle: "Update…")
+        a.addButton(withTitle: "Later")
+        NSApp.activate(ignoringOtherApps: true)
+        if a.runModal() == .alertFirstButtonReturn {
+            installSmartcardHandler()
+        }
+    }
+
     // MARK: - macrdp Microphone (Core Audio driver)
 
     static let micDriverInstalledPath = "/Library/Audio/Plug-Ins/HAL/macrdp-mic.driver"
@@ -742,6 +786,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func writeConfig(key: String, value: String) {
+        let value = configSafeValue(value)
         ensureConfigExists()
         guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return }
         var lines = text.components(separatedBy: "\n")
@@ -802,6 +847,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             p.environment = merged
         }
         let pipe = Pipe()
+        // No caller feeds a child input; never let one wait on ours.
+        p.standardInput = FileHandle.nullDevice
         p.standardOutput = pipe
         p.standardError = pipe
         do { try p.run() } catch { return (-1, "") }

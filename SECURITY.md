@@ -53,9 +53,13 @@ In scope:
 Known limits, documented and outside the threat model:
 
 - **Local processes running as the same user.** The optional helper channels (stats endpoint,
-  smart-card bridge, app-switcher overlay, screen shield, microphone feed) use loopback or shared
-  memory without authentication, as most desktop IPC does. A hostile process already running as
-  your user is out of scope; see "The feature-gated helper channels…" in
+  smart-card bridge, app-switcher overlay, screen shield, redirected-drive mount) are closed to
+  other accounts on the Mac, but not to processes running as your own user, as with most desktop
+  IPC. A hostile process already running as your user is out of scope; note that such a process
+  can also read your login password from the Keychain without a prompt, because the item trusts
+  `/usr/bin/security` so the headless server can read it. The microphone feed is the
+  exception the other way: other accounts can read a live redirected mic, because Core Audio
+  reads it as a system account. See "The feature-gated helper channels…" in
   [docs/macos-gotchas.md](docs/macos-gotchas.md).
 - **Settings documented as unsafe:** `--skip-auth`, a password passed with `--password` (visible
   in `ps`), or exposing the server directly to the internet. macrdp is meant for a trusted LAN or

@@ -14,7 +14,10 @@
 // the _coreaudiod role account, so it can only get in through the "other"
 // permission bits: it opens the segment READ-ONLY and keeps its read position in
 // private memory, which is what lets the segment be 0644 rather than 0666 — no
-// other account can write (inject) audio. POSIX shm offers no finer grant than
+// other account can write into it. The name is global, though, so the plug-in
+// also accepts only a segment the console user owns: otherwise another account
+// could create its own while no session streams and feed the device. POSIX shm
+// offers no finer grant than
 // owner/group/other, so other local accounts can still READ it while a session is
 // live; see docs/macos-gotchas.md.
 //

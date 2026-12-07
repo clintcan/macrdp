@@ -490,6 +490,7 @@ private struct RedirectionTab: View {
     @ObservedObject var model: SettingsModel
     /// Bumped after an install/remove so the driver status is re-read.
     @State private var micRefresh = 0
+    @State private var scardRefresh = 0
     var body: some View {
         // Sections only: the Media or Advanced pane supplies the Form.
         Group {
@@ -501,8 +502,22 @@ private struct RedirectionTab: View {
                     .font(.caption).foregroundColor(.secondary)
             }
             Section("Smart card") {
+                let status: AppController.SmartcardHandlerStatus = {
+                    _ = scardRefresh
+                    return model.controller.smartcardHandlerStatus()
+                }()
                 Toggle("Smart-card redirection", isOn: model.boolBinding("ENABLE_SMARTCARD_REDIRECTION"))
-                Button("Install smart-card handler…") { model.controller.installSmartcardHandler() }
+                Button(status == .updateRequired ? "Update smart-card handler…"
+                           : "Install smart-card handler…") {
+                    model.controller.installSmartcardHandler()
+                    scardRefresh += 1
+                }
+                if status == .updateRequired {
+                    Text("Handler: installed, but too old for this macrdp — smart cards won't work until it's updated")
+                        .font(.caption)
+                } else if status == .installed {
+                    Text("Handler: installed").font(.caption)
+                }
                 Text("The handler must be installed once (needs admin + a USB trigger device).")
                     .font(.caption).foregroundColor(.secondary)
             }
@@ -647,7 +662,7 @@ struct ConnectionInfo {
     static let none = ConnectionInfo(connected: false, ip: nil, name: nil, build: nil)
 }
 
-/// Live H.264 telemetry from the server's opt-in loopback stats endpoint.
+/// Live H.264 telemetry from the server's opt-in stats endpoint.
 struct LiveStats {
     let bitrateBps: Int
     let ceilingBps: Int
@@ -810,17 +825,14 @@ extension AppController {
         return ConnectionInfo(connected: true, ip: clientIP, name: name, build: build)
     }
 
-    /// Live H.264 telemetry from the server's opt-in loopback stats endpoint
-    /// (nil if it isn't enabled / not reachable). `nc` reads the single JSON line
-    /// the endpoint writes on connect, then exits when the server closes; `</dev/null`
-    /// so it never waits on stdin and `-w 1` caps it if the port isn't listening.
+    /// Live H.264 telemetry from the server's opt-in stats endpoint (nil if it
+    /// isn't enabled / not reachable): a Unix socket next to config.env that
+    /// only this user can connect to. `nc -U` reads the single JSON line the
+    /// server writes on connect; `-w 1` caps it if nothing is listening. Run
+    /// directly, not through a shell, so the path is never interpolated.
     func liveStats() -> LiveStats? {
-        // The port is interpolated into a shell command below, and config.env is
-        // user-editable — so validate it's a real port number (digits, 1…65535).
-        // A non-numeric value can never reach the shell; it falls back to 40245.
-        let raw = readConfig()["STATS_PORT"].flatMap { $0.isEmpty ? nil : $0 } ?? "40245"
-        let port = UInt16(raw).flatMap { $0 == 0 ? nil : String($0) } ?? "40245"
-        let out = run("/bin/bash", ["-c", "/usr/bin/nc -w 1 127.0.0.1 \(port) </dev/null 2>/dev/null"])
+        let socket = configURL.deletingLastPathComponent().appendingPathComponent("stats.sock").path
+        let out = run("/usr/bin/nc", ["-U", "-w", "1", socket])
         guard let data = out.stdout.data(using: .utf8),
               let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         func int(_ k: String) -> Int { (o[k] as? NSNumber)?.intValue ?? 0 }

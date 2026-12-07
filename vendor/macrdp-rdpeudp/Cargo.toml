@@ -29,4 +29,4 @@ bitflags = "2"
 # Honored only when this crate is built as the top-level (standalone tests).
 # Ignored when it's a path dependency of macrdp (the root's [patch] wins). Keep
 # the rev in sync with the root Cargo.toml.
-ironrdp-core = { git = "https://github.com/clintcan/IronRDP.git", rev = "31007d9420bf3d3e55b3e65ff0c7c229072cdb1e" }
+ironrdp-core = { git = "https://github.com/clintcan/IronRDP.git", rev = "81de65431fafb915aa4cebdddcc1531e422ce2eb" }

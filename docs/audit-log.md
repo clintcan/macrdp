@@ -119,14 +119,16 @@ client is this?" triage — never as a trust signal.
 Emitted when the connection closes, with `duration_ms` (wall-clock lifetime) and a
 heuristic `outcome`:
 
-- **`outcome="success"`** — a clean session, **or** any connection that got past
-  the handshake (treated as legitimate; it resets the IP's failure counter).
+- **`outcome="success"`** — a clean session, **or** a connection that ran past
+  the fail-fast window.
 - **`outcome="failure"`** — the connection errored **and** failed fast (within the
-  ~3 s fail-fast window) — the brute-force/scan signature. Only this classified
-  failure accrues toward a lockout.
+  ~3 s fail-fast window) without authenticating — the scan signature.
 
-> **`disconnect.outcome` is a heuristic for the lockout logic, not the login
-> verdict.** For "did this login succeed?", read the **`auth`** event.
+  Neither affects the lockout, which counts refused logons (`auth` events with
+  `success=false`) and is reset only by an accepted one.
+
+> **`disconnect.outcome` is a heuristic label, not the login verdict, and the
+> lockout doesn't use it.** For "did this login succeed?", read the **`auth`** event.
 > `disconnect.outcome="failure"` means "errored + fast" (looked like a scan);
 > `auth.outcome="did_not_complete"` means "authentication actually failed." They
 > usually agree, but a long benign session that errors late (e.g. a flaky link)

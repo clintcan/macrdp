@@ -46,8 +46,8 @@ each event and field **means**, keep [`audit-log.md`](audit-log.md) open alongsi
 
 ## Step 1 — turn on macrdp's JSON audit stream
 
-Run macrdp on **loopback** with the audit stream pointed at a stable path. Loopback is exempt
-from the auth *guard* (so a wrong-password loop can't lock you out mid-tutorial), but it still
+Run macrdp on **loopback** with the audit stream pointed at a stable path. Bound to loopback,
+loopback connections are exempt from the auth *guard* (so a wrong-password loop can't lock you out mid-tutorial), but it still
 emits the `accept` / `auth` / `disconnect` audit events — which is exactly what we want to
 forward. `--skip-auth` still makes CredSSP validate against the throwaway `--username` /
 `--password`, so a wrong password produces a real `auth` failure.

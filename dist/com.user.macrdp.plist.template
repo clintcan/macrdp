@@ -22,10 +22,12 @@
     <!-- launchd starts the agent without a terminal; --keychain pulls
          the password from `security find-generic-password -s macrdp`. -->
 
+    <!-- In the user's own Logs folder: in /tmp, another account could plant
+         a symlink or FIFO at these names before the agent first runs. -->
     <key>StandardOutPath</key>
-    <string>/tmp/macrdp.out.log</string>
+    <string>LOG_DIR/macrdp.out.log</string>
     <key>StandardErrorPath</key>
-    <string>/tmp/macrdp.err.log</string>
+    <string>LOG_DIR/macrdp.err.log</string>
 
     <!-- ProcessType=Interactive so it stays high-priority and isn't
          throttled like a background daemon. -->
