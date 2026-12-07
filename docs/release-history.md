@@ -27,7 +27,7 @@ A security release. It fixes the issues in two advisories, [GHSA-hj29-c88f-pgxc]
 
 **Known issues**
 
-- mstsc can end the session with a protocol error (0xd06) when Windows switches the display mstsc runs on, for example when you return to a Windows PC you had been using remotely from another computer: mstsc's graphics decoder fails in the switch (Event Viewer: `GfxEventDecodingW2S1PduFailed`, 0x80070057). Reconnect. A client limitation, also seen on v0.11.2 (see known-quirks.md).
+- mstsc can end the session with a protocol error (0xd06) most likely when Windows switches the display mstsc runs on, for example when you return to a Windows PC you had been using remotely from another computer: mstsc's graphics decoder fails (Event Viewer: `GfxEventDecodingW2S1PduFailed`, 0x80070057). Reconnect. A client limitation, also seen on v0.11.2 (see known-quirks.md).
 - After a burst of congestion (a resize, say) the adaptive bitrate can stay low for a while, so video looks blocky; on an all-wired setup, turning adaptive bitrate off and setting a fixed bitrate avoids it.
 - Sound can crackle for the first minute of an mstsc session, before audio moves to the UDP tunnel.
 - Copying anything on the client while a large file is being pasted onto the Mac aborts the paste; copying files over 2 GB through the clipboard fails at 2 GB (a Windows limit; use drive redirection).
