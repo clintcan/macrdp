@@ -443,8 +443,9 @@ pub(super) fn create(
         // installs, or dev testing alongside a running instance) registering a
         // display with an identical vendor/product/serial triple gets its
         // descriptor rejected by CGVirtualDisplay initWithDescriptor: outright
-        // (returns nil). The caller passes a per-process (and, with several
-        // displays, per-display) serial so they don't collide.
+        // (returns nil). The caller passes a stable per-user serial (falling
+        // back to the pid when another process holds it) and, with several
+        // displays, a per-display one, so they don't collide.
         let _: () = msg_send![desc, setSerialNum: serial];
 
         // 2. CGVirtualDisplay instance from the descriptor.

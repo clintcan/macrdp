@@ -23,12 +23,13 @@ pub type SessionLayout = Arc<Mutex<Option<Layout>>>;
 /// session.
 pub type ActiveMonitors = Arc<Mutex<Option<(Layout, Vec<u32>)>>>;
 
-/// The descriptor serial for extra display `index`: the pid with the index
-/// (from 1) in the top byte, so it never equals the main display's serial
-/// (the pid) or another extra's. macOS pids are below 2^24.
+/// The descriptor serial for extra display `index`: the main display's serial
+/// with the index (from 1) in the top byte, so it never equals the main
+/// display's or another extra's, and is as stable as the main display's (see
+/// [`crate::virtual_display::stable_serial`]). Main serials are below 2^24.
 pub fn extra_serial(index: usize) -> u32 {
     let index = u32::try_from(index).unwrap_or(0).saturating_add(1) & 0xFF;
-    (std::process::id() & 0x00FF_FFFF) | (index << 24)
+    (crate::virtual_display::display_serial() & 0x00FF_FFFF) | (index << 24)
 }
 
 /// The descriptor product id for extra display `index`: "mac1", "mac2", ...
@@ -224,7 +225,7 @@ mod tests {
 
     #[test]
     fn extra_serials_differ_from_the_main_display_and_each_other() {
-        let main = std::process::id();
+        let main = crate::virtual_display::display_serial();
         let serials: Vec<_> = (0..15).map(extra_serial).collect();
         assert!(serials.iter().all(|&s| s != main));
         let mut unique = serials.clone();
