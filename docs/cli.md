@@ -625,7 +625,14 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   limit and the audit log. TLS and NLA still run end to end
                           #   with the client. The TCP listener never reads a PROXY
                           #   header. Default OFF; with it off, startup is unchanged.
-                          #   Config key: RELAY_SOCKET.
+                          #   Config key: RELAY_SOCKET. Refused logons through the
+                          #   relay are also capped across all addresses, since the
+                          #   relay names them: MACRDP_RELAY_MAX_FAILURES (default 20,
+                          #   0 = no cap) within MACRDP_RELAY_FAILURE_WINDOW_SECS
+                          #   (default 3600), after which new relayed connections are
+                          #   closed until the oldest refusal is that old. Direct
+                          #   connections and open sessions are unaffected. Config
+                          #   keys: RELAY_MAX_FAILURES, RELAY_FAILURE_WINDOW_SECS.
 --no-network-autodetect   # Don't report network characteristics to the client (on by
                           #   default; NETWORK_AUTODETECT=0 in config.env). By default
                           #   macrdp uses IronRDP's AutoDetectManager (MS-RDPBCGR 2.2.14
