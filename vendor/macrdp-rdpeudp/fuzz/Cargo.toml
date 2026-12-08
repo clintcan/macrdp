@@ -17,7 +17,7 @@ ironrdp-core = { version = "0.3", features = ["alloc"] }
 # parent's [patch.crates-io] does NOT apply — replicate it. Keep the rev in sync
 # with the root macrdp Cargo.toml and vendor/macrdp-rdpeudp/Cargo.toml.
 [patch.crates-io]
-ironrdp-core = { git = "https://github.com/clintcan/IronRDP.git", rev = "8bc276bb72ead2a8d7e4a11b8ed250e109a094dd" }
+ironrdp-core = { git = "https://github.com/clintcan/IronRDP.git", rev = "1977020023ba4ce8cbfb9322d1b56bc78cee983d" }
 
 [[bin]]
 name = "datagram_decode"
