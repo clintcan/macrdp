@@ -4,6 +4,26 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v0.16.1 — one display identity, and two Mac clean-ups
+
+A small release. It stops macrdp from adding a new display to macOS on every start, and documents two problems that made sessions on a Mac mini choppy.
+
+- **One virtual display identity across starts (#361).** Each start used to register a display macOS had never seen (its serial was the process id), and macOS keeps a colour profile, a stored mode and an arrangement for every display it has seen: a Mac mini had 164 macrdp profiles, a MacBook 247. macrdp now reuses one identity per user account, falling back to a per-process one only when another macrdp of the same user already holds it. To clear the profiles that piled up: `sudo rm /Library/ColorSync/Profiles/Displays/macrdp-*.icc`.
+- **A monitor switched off but left plugged in can make sessions choppy over days (#362).** macOS kept retrying the monitor's copy protection (HDCP), which started a ColorSync loop that slowly loaded the Mac. Keep the monitor on, or unplug it; the [gotcha](macos-gotchas.md) says how to spot and clear it.
+- **Two mstsc quirks documented (#360).** A protocol error 0xd06 when Windows switches the display mstsc runs on (most likely; not reproduced on demand), and no resizing after mstsc was closed while windowed (set the Display slider back to Full Screen).
+- **Dependency update: `serde_json` 1.0.157 (#359)** for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. macrdp parses no JSON itself (serde_json comes in through IronRDP's client-side code, `picky` and log output), so no release was exposed.
+
+**Verified before release**
+
+- fmt, clippy (stable and nightly) and all tests; CI green on Linux and macOS.
+- On a Mac mini with a build of this code: the first start added one display profile, three restarts added none, and ColorSync's display registry stayed the same size; connecting with mstsc, reconnecting and resizing worked.
+- On a MacBook with real virtual displays: the stable identity is reused, a second display while it is held falls back to the process id, and the stable one is free again afterwards.
+
+**Known issues**
+
+- The first connection after macrdp starts sometimes gets its sound late, choppy or not at all, because the UDP audio path takes long to come up (or doesn't); later connections are fine. Seen back to v0.12; being investigated.
+- After a burst of congestion the adaptive bitrate can stay low for a while, so video looks blocky; on an all-wired setup, turning adaptive bitrate off and setting a fixed bitrate avoids it.
+
 ## v0.16.0 — security release
 
 A security release. It fixes the issues in two advisories, [GHSA-hj29-c88f-pgxc](https://github.com/clintcan/macrdp/security/advisories/GHSA-hj29-c88f-pgxc) (network) and [GHSA-cq74-q9j5-33c7](https://github.com/clintcan/macrdp/security/advisories/GHSA-cq74-q9j5-33c7) (other accounts on the same Mac), found in an internal security review. Please upgrade, especially if you turned on UDP multitransport or your Mac has more than one user account. **Smart-card users: reinstall the smart-card handler after upgrading** (the menu-bar controller offers it).

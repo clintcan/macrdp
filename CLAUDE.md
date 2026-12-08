@@ -27,9 +27,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Status
 
 Functional v0 — daily-driver usable on a trusted LAN and over the internet
-(VPN/ZeroTier). **Latest release: v0.16.0** (security release: GHSA-hj29-c88f-pgxc UDP + login lockout,
-GHSA-cq74-q9j5-33c7 local channels closed to other accounts; smart-card handler protocol 2, reinstall needed;
-v0.15.0: rophy's H.264 by default #353, keys released on a focus-in #351, IronRDP rebased onto fc998f1c #350).
+(VPN/ZeroTier). **Latest release: v0.16.1** (stable virtual display identity #361, ColorSync/monitor-off
+and mstsc quirk docs #362/#360, serde_json #359; v0.16.0: security release, GHSA-hj29-c88f-pgxc UDP + login
+lockout, GHSA-cq74-q9j5-33c7 local channels closed to other accounts, smart-card handler protocol 2).
 **Per-release detail — what shipped, what was verified live, the war stories — lives in
 `docs/release-history.md`; read it before reasoning about when/why something changed.**
 Release cuts update that file, the README Status (replace the **Latest** line and push the
