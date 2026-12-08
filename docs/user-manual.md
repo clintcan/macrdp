@@ -201,6 +201,10 @@ clients a normal one (see [Configuration](configuration.md)).
   copes better with a busy link. *Move video onto UDP* is experimental. Slow links (VPNs) stay on
   TCP automatically, and other clients ignore it.
 - **Live statistics endpoint**: shows live video figures in [Status](#status).
+- **Accept connections from a local relay**: for a tunnel or reverse proxy running on this Mac. It
+  forwards connections through a private socket and tells macrdp each client's real address, so
+  sign-in limits and the audit log see the actual client rather than the Mac itself. Leave it off
+  unless your relay's instructions ask for it.
 - **Extra flags**, **Edit config.env directly…**, **Open Logs**: for settings not in the window,
   and for troubleshooting (see [Configuration](configuration.md) for every option).
 - **Permissions**: whether macrdp has Screen Recording and Accessibility, with buttons to the right
