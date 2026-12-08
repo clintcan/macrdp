@@ -204,7 +204,8 @@ clients a normal one (see [Configuration](configuration.md)).
 - **Accept connections from a local relay**: for a tunnel or reverse proxy running on this Mac. It
   forwards connections through a private socket and tells macrdp each client's real address, so
   sign-in limits and the audit log see the actual client rather than the Mac itself. Leave it off
-  unless your relay's instructions ask for it.
+  unless your relay's instructions ask for it. Setting one up, with an HAProxy example:
+  [The local relay socket](relay-socket.md).
 - **Extra flags**, **Edit config.env directly…**, **Open Logs**: for settings not in the window,
   and for troubleshooting (see [Configuration](configuration.md) for every option).
 - **Permissions**: whether macrdp has Screen Recording and Accessibility, with buttons to the right
