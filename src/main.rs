@@ -48,6 +48,7 @@ mod proxy_v2;
 mod rdpdr;
 mod reaper;
 mod refine;
+mod relay_limit;
 mod relay_socket;
 #[cfg(target_os = "macos")]
 mod runloop_thread;
@@ -3069,6 +3070,12 @@ fn args_from_config(path: &Path) -> Result<Args> {
         ("GUARD_COOLDOWN_MAX_SECS", "MACRDP_GUARD_COOLDOWN_MAX_SECS"),
         ("GUARD_MAX_PENDING", "MACRDP_GUARD_MAX_PENDING"),
         ("GUARD_EXEMPT_LOOPBACK", "MACRDP_GUARD_EXEMPT_LOOPBACK"),
+        // --relay-socket: refused relayed logons, capped across all addresses.
+        ("RELAY_MAX_FAILURES", "MACRDP_RELAY_MAX_FAILURES"),
+        (
+            "RELAY_FAILURE_WINDOW_SECS",
+            "MACRDP_RELAY_FAILURE_WINDOW_SECS",
+        ),
         // Health-check watchdog (env-driven like the auth guard; on by default
         // when headless). See src/health.rs.
         ("HEALTH_CHECK", "MACRDP_HEALTHCHECK"),
@@ -4437,6 +4444,13 @@ async fn async_main() -> Result<()> {
         args.bind.ip().is_loopback(),
     ));
     hooks.push(Box::new(conn_hooks::FingerprintLogHook));
+    // --relay-socket: refused relayed logons are capped across all addresses.
+    let relay_limit = relay_limit::RelayLimit::from_env();
+    if args.relay_socket {
+        hooks.push(Box::new(relay_limit::RelayLimitHook(Arc::clone(
+            &relay_limit,
+        ))));
+    }
     hooks.push(Box::new(display_awake::AwakeHook));
     if let Some(activity) = &lock_activity {
         hooks.push(Box::new(lock_activity::ActivityHook(Arc::clone(activity))));
@@ -4724,7 +4738,7 @@ async fn async_main() -> Result<()> {
     if args.relay_socket {
         let path = local_socket::app_support_path(relay_socket::SOCKET_NAME)
             .context("--relay-socket: no home directory for the socket")?;
-        let mut source = relay_socket::RelaySource::bind(args.bind, &path)?;
+        let mut source = relay_socket::RelaySource::bind(args.bind, &path, relay_limit)?;
         return Ok(server.serve(&mut source).await?);
     }
     Ok(server.run().await?)

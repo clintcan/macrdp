@@ -15,6 +15,11 @@
 //! network can claim an address. A process of the same user can, which is the
 //! same trust every local endpoint of macrdp's gives that user.
 //!
+//! Because the lockout counts per address and the relay names the address, a
+//! relay passing on dishonest addresses could spread password guesses over
+//! invented ones; [`crate::relay_limit`] caps refused relayed logons across
+//! all addresses for that case.
+//!
 //! Off by default; with it off, macrdp serves TCP exactly as before.
 
 use std::io;
@@ -33,6 +38,7 @@ use tokio::sync::{mpsc, Semaphore};
 use tracing::{info, warn};
 
 use crate::proxy_v2;
+use crate::relay_limit::RelayLimit;
 
 /// File name of the socket, next to config.env.
 pub const SOCKET_NAME: &str = "relay.sock";
@@ -102,13 +108,17 @@ pub struct RelaySource {
 impl RelaySource {
     /// Binds the TCP listener at `tcp_addr` (as `RdpServer::run` would) and
     /// the relay socket at `socket_path`. Must run inside a tokio runtime.
-    pub fn bind(tcp_addr: SocketAddr, socket_path: &Path) -> anyhow::Result<Self> {
+    pub fn bind(
+        tcp_addr: SocketAddr,
+        socket_path: &Path,
+        limit: Arc<RelayLimit>,
+    ) -> anyhow::Result<Self> {
         let tcp =
             TcpConnectionSource::bind(tcp_addr).with_context(|| format!("bind {tcp_addr}"))?;
         let listener = crate::local_socket::bind_private(socket_path)
             .with_context(|| format!("bind the relay socket {}", socket_path.display()))?;
         let (tx, relayed) = mpsc::channel(MAX_QUEUED);
-        tokio::spawn(listen(listener, tx));
+        tokio::spawn(listen(listener, tx, limit));
         info!(
             path = %socket_path.display(),
             "relay socket: accepting connections that start with a PROXY v2 header (--relay-socket)"
@@ -137,7 +147,11 @@ impl ConnectionSource for RelaySource {
 /// Accepts on the relay socket and hands each connection whose peer is
 /// allowed and whose PROXY header is valid to the server, attributed to the
 /// header's client.
-async fn listen(listener: UnixListener, tx: mpsc::Sender<(UnixStream, SocketAddr)>) {
+async fn listen(
+    listener: UnixListener,
+    tx: mpsc::Sender<(UnixStream, SocketAddr)>,
+    limit: Arc<RelayLimit>,
+) {
     let pending = Arc::new(Semaphore::new(MAX_PENDING_HEADERS));
     loop {
         let stream = match listener.accept().await {
@@ -157,12 +171,18 @@ async fn listen(listener: UnixListener, tx: mpsc::Sender<(UnixStream, SocketAddr
             continue;
         };
         let tx = tx.clone();
+        let limit = Arc::clone(&limit);
         tokio::spawn(async move {
             let _permit = permit;
             let mut stream = stream;
             match tokio::time::timeout(HEADER_TIMEOUT, read_header(&mut stream)).await {
                 Ok(Ok(client)) => {
+                    // Closed here (and logged by the limit) when refused.
+                    if !limit.admit(client) {
+                        return;
+                    }
                     if tx.try_send((stream, client)).is_err() {
+                        limit.withdraw(client);
                         warn!(%client, "relay socket: too many relayed connections waiting; closed one");
                     }
                 }
@@ -204,13 +224,13 @@ mod tests {
         pub struct Dir(pub std::path::PathBuf);
         impl Dir {
             pub fn new() -> Self {
+                // A counter, not the clock: macOS clocks tick in microseconds,
+                // so tests running in parallel got the same directory.
+                static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 let p = std::env::temp_dir().join(format!(
                     "macrdp-relay-test-{}-{}",
                     std::process::id(),
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_nanos()
+                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 ));
                 std::fs::create_dir_all(&p).unwrap();
                 Self(p)
@@ -221,6 +241,10 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
+    }
+
+    fn no_cap() -> Arc<RelayLimit> {
+        Arc::new(RelayLimit::for_tests(0))
     }
 
     fn local() -> SocketAddr {
@@ -238,7 +262,7 @@ mod tests {
     async fn a_relayed_connection_comes_from_the_headers_client() {
         let dir = dir();
         let path = dir.0.join(SOCKET_NAME);
-        let mut source = RelaySource::bind(local(), &path).unwrap();
+        let mut source = RelaySource::bind(local(), &path, no_cap()).unwrap();
 
         let client = SocketAddr::from((Ipv4Addr::new(203, 0, 113, 50), 49_152));
         let mut relay = UnixStream::connect(&path).await.unwrap();
@@ -266,7 +290,7 @@ mod tests {
     async fn a_connection_without_a_valid_header_never_reaches_the_server() {
         let dir = dir();
         let path = dir.0.join(SOCKET_NAME);
-        let mut source = RelaySource::bind(local(), &path).unwrap();
+        let mut source = RelaySource::bind(local(), &path, no_cap()).unwrap();
 
         // RDP straight away (an X.224 connection request), no PROXY header.
         let mut relay = UnixStream::connect(&path).await.unwrap();
@@ -295,7 +319,7 @@ mod tests {
     async fn tcp_connections_are_served_as_before_with_their_own_address() {
         let dir = dir();
         let path = dir.0.join(SOCKET_NAME);
-        let mut source = RelaySource::bind(local(), &path).unwrap();
+        let mut source = RelaySource::bind(local(), &path, no_cap()).unwrap();
         let addr = source.tcp.local_addr().unwrap();
 
         // A PROXY header sent over TCP is just bytes: the peer stays the real one.
@@ -312,12 +336,54 @@ mod tests {
         assert!(matches!(incoming.stream, Conn::Tcp(_)));
     }
 
+    /// Once the relay's refused logons reach the cap, relayed connections are
+    /// closed before the server sees them; TCP ones are still served.
+    #[tokio::test]
+    async fn a_capped_relay_closes_relayed_connections_only() {
+        use crate::relay_limit::RelayLimitHook;
+        use ironrdp_server::ConnectionHandler as _;
+
+        let dir = dir();
+        let path = dir.0.join(SOCKET_NAME);
+        let limit = Arc::new(RelayLimit::for_tests(1));
+        let mut source = RelaySource::bind(local(), &path, Arc::clone(&limit)).unwrap();
+        let mut hook = RelayLimitHook(Arc::clone(&limit));
+        let server_side = SocketAddr::from((Ipv4Addr::LOCALHOST, 3390));
+
+        let guesser = SocketAddr::from((Ipv4Addr::new(203, 0, 113, 1), 40_000));
+        let mut relay = UnixStream::connect(&path).await.unwrap();
+        relay
+            .write_all(&proxy_v2::encode(guesser, server_side))
+            .await
+            .unwrap();
+        let first = next(&mut source).await.expect("served before the cap");
+        assert_eq!(first.peer, Some(guesser));
+        hook.on_authenticated_from(Some(guesser), false, Some("bad password"));
+
+        // A new client address doesn't get around it.
+        let other = SocketAddr::from((Ipv4Addr::new(203, 0, 113, 2), 40_001));
+        let mut relay2 = UnixStream::connect(&path).await.unwrap();
+        relay2
+            .write_all(&proxy_v2::encode(other, server_side))
+            .await
+            .unwrap();
+        assert!(
+            next(&mut source).await.is_none(),
+            "relayed connection closed"
+        );
+
+        let addr = source.tcp.local_addr().unwrap();
+        let _tcp = TcpStream::connect(addr).await.unwrap();
+        let incoming = next(&mut source).await.expect("TCP still served");
+        assert!(matches!(incoming.stream, Conn::Tcp(_)));
+    }
+
     #[tokio::test]
     async fn the_socket_is_private() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = dir();
         let path = dir.0.join(SOCKET_NAME);
-        let _source = RelaySource::bind(local(), &path).unwrap();
+        let _source = RelaySource::bind(local(), &path, no_cap()).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
