@@ -579,7 +579,16 @@ private struct AdvancedTab: View {
             Section("Diagnostics") {
                 Toggle("Live statistics endpoint", isOn: model.boolBinding("STATS_ENDPOINT"))
                 Text("Lets the Status tab show live video bitrate, link RTT and frame-rate. "
-                    + "Loopback-only (127.0.0.1), read-only, no disk writes. Takes effect after Apply.")
+                    + "A private socket only your account can read; read-only, no disk writes. "
+                    + "Takes effect after Apply.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            Section("Local relay") {
+                Toggle("Accept connections from a local relay", isOn: model.boolBinding("RELAY_SOCKET"))
+                Text("For a tunnel or reverse proxy running on this Mac: it forwards connections "
+                    + "through a private socket and tells macrdp each client's real address, so "
+                    + "sign-in limits and the audit log see the actual client. Only your account "
+                    + "can use the socket. Takes effect after Apply.")
                     .font(.caption).foregroundColor(.secondary)
             }
             Section("Extra flags") {
