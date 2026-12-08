@@ -293,6 +293,10 @@ client.
 **Video is choppy or slow.** Over a VPN, lower the bitrate (Media) or turn off the client's
 Retina option. Heavy work on the Mac itself (a big compile, for instance) also slows the session.
 
+**Sessions get choppier over days on a Mac whose monitor is switched off.** A monitor that is off but
+still plugged in can leave macOS's color service busy around the clock. Unplug the monitor (or keep
+it on), then see [this note](macos-gotchas.md) for the one-time cleanup.
+
 **The sound stopped, or lags behind the picture.** Press **Ctrl+Alt+Shift+R**.
 
 **With several monitors, the whole desktop is squeezed into the middle.** mstsc's **Smart
