@@ -4,6 +4,25 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v0.17.0 — a local relay socket
+
+A feature release. A tunnel or reverse proxy running on the Mac can now hand connections to macrdp together with each client's real address, so the login lockout and the audit log count the actual client instead of the Mac itself.
+
+- **Local relay socket (`--relay-socket`, config `RELAY_SOCKET=1`, off by default) (#364).** A private socket, `~/Library/Application Support/macrdp/relay.sock` (mode 0600, only your account can connect), through which a relay on the same Mac forwards connections. Each must start with a PROXY protocol v2 header naming the client; macrdp then treats that address as the connection's, for the login lockout, the rate limit and the audit log. TLS and NLA still run end to end with the client. The header is trusted only on this socket: the TCP listener never reads one, so nobody on the network can claim an address. With the option off, macrdp listens exactly as before.
+- **A cap on refused sign-ins through the relay (#366).** The lockout counts per address, and through the relay the address is what the relay says, so a relay passing on dishonest addresses could spread password guesses over invented ones. Refused relayed sign-ins are therefore also counted across all addresses: after 20 within an hour (`RELAY_MAX_FAILURES`, `RELAY_FAILURE_WINDOW_SECS`; 0 turns it off), new relayed connections are closed until the oldest refusal is an hour old. Direct connections and open sessions are unaffected; honest relayed clients wait too while it holds.
+- **A switch in the controller (#365):** Settings → Advanced → "Accept connections from a local relay", with a paragraph in the user manual. The statistics endpoint's caption is corrected too (it still described a loopback port; it has been a private socket since v0.16.0).
+- **IronRDP updated** to a fork commit that makes its TCP connection source public, so with the relay socket on, TCP connections are still accepted by IronRDP's own code, with the same behaviour as before.
+
+**Verified before release**
+
+- fmt, clippy (stable and nightly) and all tests; CI green on Linux and macOS.
+- On a Mac mini with a build of this code: a session relayed through the socket was attributed to the client's real address in the audit log (and a direct connection on the TCP port was unchanged, UDP audio included); with the cap lowered to 2, two wrong-password sign-ins through a relay closed the cap, the third relayed connection never reached the server, and a direct connection was still accepted.
+
+**Known issues**
+
+- The first connection after macrdp starts sometimes gets its sound late, choppy or not at all, because the UDP audio path takes long to come up (or doesn't); later connections are fine. Seen back to v0.12; being investigated.
+- After a burst of congestion the adaptive bitrate can stay low for a while, so video looks blocky; on an all-wired setup, turning adaptive bitrate off and setting a fixed bitrate avoids it.
+
 ## v0.16.1 — one display identity, and two Mac clean-ups
 
 A small release. It stops macrdp from adding a new display to macOS on every start, and documents two problems that made sessions on a Mac mini choppy.
