@@ -616,6 +616,16 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   ~/Library/Application Support/macrdp/stats.sock, mode
                           #   0600, answering this user only. Config key:
                           #   STATS_ENDPOINT. macOS-built; cross-platform.
+--relay-socket            # Also accept connections from a relay on this Mac (a
+                          #   tunnel or reverse proxy) through a private Unix socket,
+                          #   ~/Library/Application Support/macrdp/relay.sock (mode
+                          #   0600, this user only). Each connection must start with a
+                          #   PROXY protocol v2 header naming the client; macrdp then
+                          #   counts that address for the login lockout, the rate
+                          #   limit and the audit log. TLS and NLA still run end to end
+                          #   with the client. The TCP listener never reads a PROXY
+                          #   header. Default OFF; with it off, startup is unchanged.
+                          #   Config key: RELAY_SOCKET.
 --no-network-autodetect   # Don't report network characteristics to the client (on by
                           #   default; NETWORK_AUTODETECT=0 in config.env). By default
                           #   macrdp uses IronRDP's AutoDetectManager (MS-RDPBCGR 2.2.14
