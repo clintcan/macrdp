@@ -27,10 +27,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Status
 
 Functional v0 — daily-driver usable on a trusted LAN and over the internet
-(VPN/ZeroTier). **Latest release: v0.17.0** (local relay socket `--relay-socket` with PROXY v2 #364, refused relayed
-logons capped across addresses #366, controller switch #365; v0.16.1: stable virtual display identity #361;
-v0.16.0: security release, GHSA-hj29-c88f-pgxc UDP + login lockout, GHSA-cq74-q9j5-33c7 local channels closed
-to other accounts).
+(VPN/ZeroTier). **Latest release: v0.17.1** (audio: rebind a capture stream gone silent after a display re-mode #368;
+adaptive bitrate: slow climb bounded to 80–125% of the trouble point #371; first release signed with the new
+Developer ID certificate; v0.17.0: local relay socket #364–#366; v0.16.0: security release,
+GHSA-hj29-c88f-pgxc UDP + login lockout, GHSA-cq74-q9j5-33c7 local channels closed to other accounts).
 **Per-release detail — what shipped, what was verified live, the war stories — lives in
 `docs/release-history.md`; read it before reasoning about when/why something changed.**
 Release cuts update that file, the README Status (replace the **Latest** line and push the
