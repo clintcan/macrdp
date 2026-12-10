@@ -494,6 +494,10 @@ async fn capture_loop(
     // `SilenceGate`), per rate-log window.
     let mut silent_skipped: u64 = 0;
     let mut silence_gate = SilenceGate::default();
+    // A stream that delivers only zeros while the Mac plays sound is stale
+    // (see `audio_stale`); kept across rebuilds so the backoff holds.
+    let mut stale = crate::audio_stale::StaleSilence::default();
+    let mut first_audible_logged = false;
 
     'reconnect: loop {
         if generation.load(Ordering::SeqCst) != my_gen {
@@ -614,6 +618,36 @@ async fn capture_loop(
             let (in_left, in_right) = float_list_to_planar_f32_stereo(&list);
             if in_left.is_empty() {
                 continue;
+            }
+            let all_zero = in_left.iter().chain(in_right.iter()).all(|&s| s == 0.0);
+            if !all_zero && !first_audible_logged {
+                first_audible_logged = true;
+                info!(
+                    my_gen,
+                    after_ms = start_instant.elapsed().as_millis() as u64,
+                    stale_rebuilds = stale.rebuilds(),
+                    "audio: first audible samples from the capture stream"
+                );
+            }
+            if stale.observe(
+                std::time::Instant::now(),
+                all_zero,
+                crate::audio_stale::output_playing,
+            ) {
+                let _ = stream.stop_capture();
+                consecutive_failures = 0;
+                match audio_filter(target_display_id).await {
+                    Ok(f) => filter = f,
+                    Err(e) => warn!("audio: rebinding the content filter failed: {e:#}"),
+                }
+                crate::AUDIO_STREAM_BUILDS.fetch_add(1, Ordering::Relaxed);
+                warn!(
+                    my_gen,
+                    attempt = stale.rebuilds(),
+                    "audio capture delivered only silence while the Mac is playing sound; \
+                     rebinding the capture stream"
+                );
+                continue 'reconnect;
             }
             input_buf[0].extend_from_slice(&in_left);
             input_buf[1].extend_from_slice(&in_right);
