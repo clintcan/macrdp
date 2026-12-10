@@ -4,6 +4,25 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v0.17.1 — sound on every connection, and video that recovers after congestion
+
+A fix release for the two known issues listed in the last releases.
+
+- **No sound on some connections (#368).** When a connection resizes the virtual display, the system-audio capture stream could go on delivering only silence (all-zero samples) for the whole session, while the Mac was in fact playing sound; macrdp drops silent audio, so the client heard nothing. It struck on some resizes, not all, which is why it looked like "the first connection after a restart". macrdp now asks Core Audio whether something is playing, and if the capture has delivered only zeros for 1.5 s while it is, it rebuilds the capture stream (with a backoff, at most 5 times until sound arrives). Each connection also logs when its first audible audio arrived (`audio: first audible samples … after_ms=`).
+- **Video stayed blocky for a long time after congestion (#371).** With `--adaptive-bitrate`, the climb back after a congestion episode slows down near the bitrate where the trouble began, so it doesn't run straight back into it. That slow zone had no upper end, so after an episode that began at a low bitrate the whole climb to the ceiling crawled: a 33-hour LAN session spent 69% of its time near the 0.5 Mbit/s floor, with a median of 45 minutes to climb back. The slow zone is now limited to 80–125% of the trouble point.
+- **Docs:** the TODO list is current again, and the docs name the server's new provisioning profile.
+- Signed with the new Developer ID certificate (valid to January 2028); nothing changes for users.
+
+**Verified before release**
+
+- fmt, clippy (stable and nightly) and all tests, run locally on macOS; CI green on Linux and in the macOS integration test. For #371, GitHub had no macOS runner free for the macOS unit tests (cancelled after waiting), so those ran locally only.
+- Audio: the stale stream captured live on a Mac mini with mstsc (all-zero samples for minutes while Firefox played); with the fix, four restart-and-connect rounds all had sound within half a second. The rebuild itself hasn't been seen firing live yet, since the stale stream didn't recur in those rounds.
+- Bitrate: unit tests and a replay of the logged session's pattern; not yet watched live.
+
+**Known issues**
+
+- On a LAN, the adaptive bitrate can still cut when mstsc is slow to decode (the delay rises without any packet loss); it now recovers within seconds instead of minutes.
+
 ## v0.17.0 — a local relay socket
 
 A feature release. A tunnel or reverse proxy running on the Mac can now hand connections to macrdp together with each client's real address, so the login lockout and the audit log count the actual client instead of the Mac itself.
