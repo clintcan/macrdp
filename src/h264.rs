@@ -1580,15 +1580,29 @@ fn hold_trend_decrease(
 }
 
 /// The additive-increase step: the normal `increase_bps`, slowed to
-/// `increase_bps / SLOW_APPROACH_DIVISOR` once the target is within 80% of the
-/// bitrate where the last congestion episode began (`congestion_bps`), so the
-/// climb doesn't race straight back into the backlog it just left (the
-/// second live round: +250 kbit/s per 300 ms took it from 1 to 2.5 Mbit/s in
-/// 2 s, past the ~2 Mbit/s where the reconnected mstsc's delay starts
-/// growing). Pure, unit-tested.
+/// `increase_bps / SLOW_APPROACH_DIVISOR` while the target is in a band around
+/// the bitrate where the last congestion episode began (`congestion_bps`):
+/// from 80% of it to 125% of it. Below the band the climb runs at the full
+/// step; in it, slowly, so the climb doesn't race straight back into the
+/// backlog it just left (the second live round: +250 kbit/s per 300 ms took it
+/// from 1 to 2.5 Mbit/s in 2 s, past the ~2 Mbit/s where the reconnected
+/// mstsc's delay starts growing).
+///
+/// The band has a top on purpose (2026-12-11): with no top, every step above
+/// the trouble point stayed slow until the next decrease, and since an episode
+/// often began low (a new one while still climbing), the trouble point sank and
+/// the whole climb crawled. Live on the mini (26–27 Nov, mstsc on the LAN,
+/// 3 Mbit/s ceiling): 1,642 slow steps taken above the trouble point, floor to
+/// near the ceiling 3 times in 33 h with a median of 45 min, and 69% of the
+/// time at or near the 0.5 Mbit/s floor. Past 125% the link has carried well
+/// beyond the trouble level, so the normal step is safe again. Pure,
+/// unit-tested.
 fn increase_step(target_bps: u32, congestion_bps: Option<u32>, increase_bps: u32) -> u32 {
     match congestion_bps {
-        Some(p) if u64::from(target_bps) * 5 >= u64::from(p) * 4 => {
+        Some(p)
+            if u64::from(target_bps) * 5 >= u64::from(p) * 4
+                && u64::from(target_bps) * 4 < u64::from(p) * 5 =>
+        {
             (increase_bps / SLOW_APPROACH_DIVISOR).max(1)
         }
         _ => increase_bps,
@@ -6317,11 +6331,40 @@ mod tests {
             s
         ));
 
-        // Full step until 80% of where the last episode began, then a fifth.
+        // Full step until 80% of where the last episode began, a fifth up to
+        // 125% of it, then the full step again.
         assert_eq!(increase_step(1_000_000, None, 250_000), 250_000);
         assert_eq!(increase_step(1_500_000, Some(2_500_000), 250_000), 250_000);
         assert_eq!(increase_step(2_000_000, Some(2_500_000), 250_000), 50_000);
         assert_eq!(increase_step(2_900_000, Some(2_500_000), 250_000), 50_000);
+        assert_eq!(increase_step(3_124_999, Some(2_500_000), 250_000), 50_000);
+        assert_eq!(increase_step(3_125_000, Some(2_500_000), 250_000), 250_000);
+    }
+
+    #[test]
+    fn the_climb_is_fast_again_past_a_low_trouble_point() {
+        // The 26–27 Nov ratchet on the mini: an episode began while the target
+        // was still low (750 kbit/s), so the trouble point sat at 750 kbit/s
+        // and, with no top to the slow band, every step from 600 kbit/s to the
+        // 3 Mbit/s ceiling was a fifth (2,400 kbit/s / 50 kbit/s = 48 steps,
+        // about 14 s at 300 ms with nothing else going on, and any cut in
+        // between started it over from lower). Now only the band around the
+        // trouble point is slow.
+        let (ceiling, inc) = (3_000_000u32, 250_000u32);
+        let point = Some(750_000);
+        let mut target = 525_000u32;
+        let mut steps = 0;
+        let mut slow = 0;
+        while target < ceiling {
+            let step = increase_step(target, point, inc);
+            if step < inc {
+                slow += 1;
+            }
+            target = aimd_bitrate(target, 0, 500_000, ceiling, step, 0.7);
+            steps += 1;
+        }
+        assert!(slow <= 8, "slow steps {slow}");
+        assert!(steps <= 20, "steps to the ceiling {steps}");
     }
 
     /// A client whose decoder falls behind above `capacity_bps`, seen with a
