@@ -7,26 +7,42 @@ then delete; promote a parked item to *In flight* when work actually starts.
 
 ## In flight (needs an action)
 
+- [ ] **Renew the Developer ID certificate before 2027-02-01.** "Developer ID Application: Clint
+  Christopher Canada (QGLA89KHM7)" expires then: no new macrdp (or other) builds can be signed after
+  it. Renew in the Apple developer portal (account holder only), install it in the login Keychain,
+  and check `security find-identity -v -p codesigning` before the next release. Builds signed and
+  notarized before expiry keep working.
+- [ ] **No sound on some connections: fix merged (#368, 2026-12-11), watch it fire live.** A
+  ScreenCaptureKit audio stream bound while the virtual display is re-moded can deliver only zeros all
+  session (captured live 2026-12-10 on v0.17.0: `waves_per_sec=0.0` while Firefox played; any connection
+  that re-modes, not only the first after a restart). `src/audio_stale.rs` rebinds a stream that is all
+  zeros while CoreAudio says something plays. The mini runs it since 2026-12-10; 4 test rounds had sound
+  (138–482 ms to the first audible samples) and the rebind wasn't needed, so it hasn't been seen firing
+  yet. Check: `grep "delivered only silence" ~/Library/Logs/macrdp.log` and `stale_rebuilds=` on the
+  `first audible samples` lines. Then ship it as v0.17.1, and drop or reword the release notes' known
+  issue (see known-quirks.md).
+- [ ] **Publish the two security advisories once their CVE IDs arrive** (requested for both; fixed in
+  v0.16.0).
+- [ ] **Mini housekeeping.** `RUST_LOG` on the LaunchAgent is still debug from the 12-08 audio test
+  (back to info: edit the plist, then `bootout` + `bootstrap`; `kickstart -k` keeps the old env); the
+  menu-bar controller there is v0.15.0 (update to v0.17.x for the relay switch); old app backups in
+  `~` can go.
+- [ ] **Video stays blocky after a burst of congestion** (known issue in the v0.16/v0.17 notes): the
+  adaptive bitrate can stay low for a while afterwards. Investigate from the mini's logs like the audio
+  bug; on an all-wired setup a fixed bitrate avoids it.
+- [ ] **A library target (`src/lib.rs`) so other programs can embed macrdp** (capture, encoding,
+  input, the auth guard), with the binary as one user of it. Not started.
+- [ ] **IronRDP:** #2663 (the RDPEUDP final ACK) awaits review. Upstream candidate: the public
+  `TcpConnectionSource` + `IncomingConnection::map_stream` from fork commit 19770200 (added for
+  `--relay-socket`; would retire part of divergence 15).
+- [ ] **CI flake:** `conn_test::a_bare_connect_does_not_replace_the_live_h264_context` ("Connection
+  reset by peer", seen once on macOS CI): fix the port-probe race.
+- [ ] **Optional:** `picky-asn1-der` 0.5.8 (an NTLM/SPNEGO fix) when picky picks it up.
+
 - [ ] **LaunchAgent ProcessType: #331 and #335 merged** (Start/Restart reload an agent still loaded
   as a daemon). The mini runs main + #335 since 2026-11-30 (v0.12.0-32-gc575c0d; the controller
   upgraded its plist itself; rollback `~/macrdp-0.12.0-apps-bak`).
-- [x] **VideoToolbox RealTime A/B: #336 merged 2026-11-30** (`MACRDP_VT_REALTIME=0` + the `vt_realtime_ab`
-  benchmark; default stays on: off is a third to half faster on a quiet Mac, 4x worse with every core busy).
-- [x] **#332 fixed by rophy's #341 (merged 2026-12-01):** few-colour tiles re-sent losslessly with ClearCodec
-  when the screen is quiet (single-monitor; off with `--no-lossless-text`/`LOSSLESS_TEXT=0`; off for
-  multi-monitor, `--capture-nv12`, EGFX on lossy UDP). Live-checked on Windows App for macOS at 2x on the
-  mini. Note: every H.264 frame now carries changed-tile regions. The mini runs it (v0.13.0-8-g4285bc1).
-- [x] **#343 merged 2026-12-03 (rophy):** a blank-recovery action armed while the capture was throttled (the
-  resync drain, the frame-rate floor, the throttles) returned early and was lost, already counted as an attempt,
-  so the last attempt never ran. Now an armed action skips those and runs. Unit test + live mstsc (10/10 ran).
-  Ships in the next release.
-- [x] **#342 merged 2026-12-03 (rophy):** for clients whose newest EGFX version is V10.6 or older (mstsc), the
-  blank detector latches on 3 nonzero QoE reports in total (not in a row) and the 4 s fast path needs a lapse;
-  Windows App for macOS keeps the run rule (replay test of the 2026-07-23 blank still recovers). Windows 10
-  mstsc live: 0 false recoveries in 40 connects (was 10 of 40). The storm guard also resets on a clean latch.
-- [x] **#344 merged 2026-12-03 (rophy): audio ~25 ms sooner** (resampler chunk 960 frames = one SCK buffer,
-  3 FFT sub-chunks: 3.3 ms delay instead of 11.7; silence tail 9 x 20 ms). rophy measured FreeRDP; live-checked
-  2026-12-03 on Windows 11 mstsc (build 26100) against main 7054992: AAC over the lossy UDP tunnel, sounds fine.
+
 - [ ] **Fast connect: #337 + follow-ups #338 merged 2026-11-30.** Mini, first connects: EGFX ready 7.0 ->
   1.2-1.6 s, first picture 7.5 -> ~5 s. Live-testing found three follow-ups, all in #338: the start-up
   backoff (fast link + Unknown trend = Flat below the 400 ms ceiling), surfaces recreated after a mid-session
@@ -35,29 +51,14 @@ then delete; promote a parked item to *In flight* when work actually starts.
   rebind fired on both test connects). #339: the controller keeps the plist's EnvironmentVariables.
   The mini runs main (v0.12.0-44-gb48a642 + a Linux-only build attribute). Next targets: the re-size
   (~2 s), the arrangement (~1 s), ScreenCaptureKit's first sample after the re-size (1.4-2.9 s).
+
 - [ ] **Two-monitor squeeze = mstsc Smart sizing (2026-11-30, reproduced with trace logging).** The
   user turned Smart sizing off; if a two-monitor connect still comes up squeezed, it's something else
   (see the known-quirks note). Documented in the manual's Common setups and Troubleshooting.
+
 - [ ] **Blank modes (#323, #328 merged): try a `--shield-primary` session** — a right-side Dock appears
   at the remote screen's right edge, all four hot corners work, and both stay so after the client
   resizes the window. Unverified: an auto-hidden menu bar.
-
-- [x] **v0.15.0 released 2026-12-06** (rophy's #353 H.264 by default, #351, #346; the #350 fork rebase).
-  Notarized `macrdp-0.15.0-usb.dmg` (sha256 fcd96758…9e9153, in SHA256SUMS, mounted checks passed), cask
-  bumped (`brew fetch` + `brew audit` OK). No 48 h soak; #351/#353 not yet run on the mini (it runs 22fa7da).
-  Known CI flake: `conn_test::a_bare_connect_does_not_replace_the_live_h264_context` ("Connection reset by
-  peer", once on macOS CI; passed on re-run and locally 40/40 + 15 full suites) — fix the port-probe race.
-- [x] **IronRDP fork rebased onto upstream fc998f1c — merged 2026-12-05 (#350, 2c6c55e).** Branch
-  `macrdp-fc998f1c` @ 31007d94; divergences 22 → 15 (see docs/ironrdp-divergences.md). New regression tests:
-  audio over the static channel, the EGFX accept/decline paths, the AUDIN handshake (fork). Live-verified on
-  the mini: mstsc AAC over lossy UDP, resize, Android (EGFX declined, rotation), USB Xbox controller, takeover,
-  the new client-fingerprint hook. Clipboard, drive, camera and mic then verified 2026-12-05; shipped in v0.15.0.
-- [x] **v0.14.0 released 2026-12-04** (rophy's #341 lossless text, #342, #343, #344; pin-project-lite 0.2.19 after
-  a yank). Notarized `macrdp-0.14.0-usb.dmg` (sha256 4dc2bf73…2bda, in SHA256SUMS, mounted checks passed), cask
-  bumped (`brew fetch` OK). No 48 h soak. The mini isn't on it (not on main); this MacBook runs main at 7054992.
-- [x] **v0.13.0 released 2026-12-01** (published, cask bumped with a Restart caveat, the mini runs the
-  published build; rollback `~/macrdp-main-apps-bak` on the mini). No 48 h soak this time: watch the mini
-  for a few days (fast connect's audio rebind, the EGFX re-advertise fix not yet seen live).
 
 - [ ] **Controller: Display captions are cut off with "…" (2026-11-28).** In the Display section's
   grouped form (its Picker rows make the form lay rows out single-line), long captions truncate.
@@ -86,16 +87,6 @@ then delete; promote a parked item to *In flight* when work actually starts.
   back = server side). After the soak: an info line every few minutes with audio sent per path and the
   UDP tunnel's last client ack.
 
-- [x] **#346 merged 2026-12-04 (rophy):** FreeRDP 3's ainput wheel values (16.16 fixed point) are scaled to normal
-  wheel units, and its horizontal scroll negated: one notch now scrolls 2 lines, not 5, the right way. Unreleased.
-- [x] **Connect speed measured 2026-12-04 (mini, mstsc, timing build; detail in the notes).** Plain and Shield
-  modes: auth to first frame 1.3-1.7 s; a virtual-display re-size (smaller, bigger, or the first connect after a
-  restart) took 0.14-0.17 s; frames are ready ~0.8 s after auth and wait for the client's EGFX handshake, so the
-  server side is at its floor. **Detach is the outlier:** its panel-disable transaction takes ~10 s inside macOS
-  (in the background: it delays nothing visible, but delays the restore-windows gather and auto-unlock, and the
-  panel's return on disconnect takes ~10 s too), and its one test saw a 3.55 s re-size (not reproduced).
-  Shield hides the panel in 84 ms. Done in #347 (merged 2026-12-04): the manual and features.md recommend
-  Shield over Detach, and the capture's "first frame delivered" debug line logs once per capture stream.
 - [ ] **Slow first connect after a restart: remaining part (2026-11-25).** #303 fixed the re-mode
   (last-session-size) and the blank-detector misfire. Still open: (3) below.
   Auth to first frame 15.8 s on the first connect after a macrdp restart, 0.4-0.7 s on the next two.
@@ -150,47 +141,6 @@ then delete; promote a parked item to *In flight* when work actually starts.
 
 - [ ] **Next toolchain bump:** clippy on Rust 1.98 flags `chunks_exact_to_as_chunks` in our code (reported
   by rophy on #228). We pin 1.95, so CI is unaffected until then.
-
-- [x] **SIEM/SOC audit forwarding — Tier 0 (structured JSON audit stream) — SHIPPED (v0.8.33);
-  `event="auth"` (div18) + `event="fingerprint"` which-client (PR #163, 2026-07-18, merged, awaits
-  next release) added since.** macrdp's `macrdp::audit`
-  events (connection accept/reject/disconnect, source IP+port, reason, outcome) are
-  additionally written as **one JSON object per line** to a dedicated self-rotating file
-  (`--audit-file` / `AUDIT_FILE` / `MACRDP_AUDIT_JSON=1`) for a log collector (Vector /
-  Fluent Bit / rsyslog / Splunk UF) to tail → SIEM. macrdp deliberately does **not** speak
-  network syslog (the collector owns TLS/buffering; macOS has no `syslogd` — unified logging
-  replaced it). **Opt-in, default OFF, byte-identical when off.** Two tracing layers: the
-  audit JSON layer's `Targets` filter is **RUST_LOG-independent** (a quiet operational filter
-  can't suppress security events); main layer keeps `EnvFilter`. Schema v1 (`AUDIT_SCHEMA_VERSION`
-  const, versioned contract; (src_ip,src_port) correlation, conn_id deferred additive). 170
-  tests pass incl. a new RUST_LOG-independence test; clippy/fmt clean; **end-to-end `nc` smoke
-  produced a correlated accept+disconnect JSON pair.** Files: Cargo.toml (json feat),
-  src/{logging,auth_guard,main}.rs, packaging/config.env.example, docs/{cli,configuration}.md,
-  NEW docs/siem-forwarding.md (schema + collector configs). Tiers 1 (collector configs) shipped
-  as docs; **Tier 2 (native RFC5424/CEF-over-TLS emitter) deferred** — only if a deployment
-  can't run a collector. Follow-on (additive, no schema bump): promote cert-expiry /
-  health-bounce / active-redirection-features / session-start onto `macrdp::audit`. Plan:
-  `~/.claude/plans/tier0-siem-audit-json.md`; [[project_siem_audit_json_tier0]].
-
-- [x] **Tier 2.4 — multi-day soak — DONE: 48 h met three times (v0.9.3, v0.9.6, and the e258f6a0 pin
-  bump 11-10→12, 0 panics). The notes below are the history.** (Was: foundation core PASSED 31 h
-  2026-07-03; full 48–72 h on v0.8.24 still needed.) The last leg of the production-readiness trio (TLS ✓ #104, auth ✓
-  #105). Tooling: `scripts/soak-monitor.sh monitor` samples a resource CSV; `… analyze`
-  summarizes. **2026-07-01 run (31 h / 1861 samples, pre-v0.8.22 / pre-ARC build; data recovered
-  on a clean re-copy after a first transfer zero-filled):** CLEAN — **no memory leak** (RSS
-  bounded 18–88 MB, tracks activity, ended lower than start), no fd/thread/SCStream/NFS/log
-  growth, **single process throughout**, **0 panics** (the 55 `Connection error`s are normal
-  per-connection client-drop/probe signatures). **v0.8.21 auth-guard fix FIELD-VALIDATED:** the
-  17 lockouts of a legit LAN client (escalating to ~239 s) are all **pre-fix** (06-30 + 07-01
-  02:xx, before the 18:39 build swap — the false-lockout that *surfaced* v0.8.21, and the "took
-  a few tries while I was out" incident); the **post-fix soak window had ZERO lockouts** + 14
-  balanced accept/disconnect pairs. **Still open because:** (a) 31 h < the 48–72 h target; (b)
-  predates v0.8.22 → **blank-recovery detector** (per-QoE-callback, can drop the connection) +
-  **ARC cookie** not exercised (and now also the **v0.8.23 health-check watchdog**). **Next
-  action:** 48–72 h re-soak on a **build from main ≥ d8ecec9** (v0.8.25 + the post-tag #136/#137/#138 link-aware + tunnel-death hardening; running on a separate Mac since 2026-07-06), biased toward reconnect
-  cycles. Logging fixes for that run **DONE 2026-07-03 (#124):** the soak logger now `sync`s
-  after every CSV append (can't zero-fill on transfer), and the `multitransport`/`audio_dvc`
-  "GREEN" status lines are demoted WARN→DEBUG. See `docs/production-readiness-roadmap.md` Tier 2.4.
 
 ## Deferred — scoped, not started
 
