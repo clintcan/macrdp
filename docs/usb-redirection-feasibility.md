@@ -181,7 +181,7 @@ the current picture — this list is the original scoping.)*
    Feedback Assistant draft used is in [`docs/entitlement-request.md`](entitlement-request.md).
 2. **[DONE ✅]** **Provisioning profile.** `packaging/make-app.sh` gained the profile step
    (`PROVISION_PROFILE=…`); the profile embedding the USB capability lives OUTSIDE the repo
-   at `../provcerts/macrdp/macrdpprov2.provisionprofile` (a secret — never committed).
+   at `../provcerts/macrdp/macrdpprov3.provisionprofile` (a secret — never committed).
 3. **[IN PROGRESS]** **Implement `MS-RDPEUSB` server-direction** in vendored IronRDP (URB DVC,
    device announce/remove, transfer types). **Phases 3.0 + 3.1a done** (divergence 16): the
    init handshake, the per-device DVC (opened via `ServerEvent::Urbdrc` →
