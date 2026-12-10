@@ -7,11 +7,14 @@ then delete; promote a parked item to *In flight* when work actually starts.
 
 ## In flight (needs an action)
 
-- [ ] **Renew the Developer ID certificate before 2027-02-01.** "Developer ID Application: Clint
-  Christopher Canada (QGLA89KHM7)" expires then: no new macrdp (or other) builds can be signed after
-  it. Renew in the Apple developer portal (account holder only), install it in the login Keychain,
-  and check `security find-identity -v -p codesigning` before the next release. Builds signed and
-  notarized before expiry keep working.
+- [ ] **Signing moved to the new Developer ID certificate (2026-12-11); renew it before 2028-01-09.**
+  The new certificate (G2 intermediate, SHA-1 `DBB38262…C795`) is the only Developer ID identity on
+  the signing Mac now; the old one (expiring 2027-02-01) was removed from the Keychain, not revoked,
+  so everything already shipped stays valid. The three provisioning profiles were regenerated for it
+  (local copies `macrdpprov3`, `macrdpprovcontroller2`, `macrdpprovcameracontroller2`; use these for the
+  `-usb` DMG), and a full signed build with them was checked (the USB-entitled server and the
+  controller launch). Still to see: the first notarized release with it. The new certificate lasts
+  13 months, not 5 years: renew in December 2027, and regenerate the profiles again then.
 - [ ] **No sound on some connections: fix merged (#368, 2026-12-11), watch it fire live.** A
   ScreenCaptureKit audio stream bound while the virtual display is re-moded can deliver only zeros all
   session (captured live 2026-12-10 on v0.17.0: `waves_per_sec=0.0` while Firefox played; any connection
