@@ -42,6 +42,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var plistURL: URL { home.appendingPathComponent("Library/LaunchAgents/\(label).plist") }
 
     var timer: Timer?
+    private var appearanceObservation: NSKeyValueObservation?
 
     /// The tabbed Settings window (SettingsWindow.swift); nil while closed.
     var settingsWindowController: SettingsWindowController?
@@ -58,6 +59,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
         rebuildMenu()
         refreshGlyph()
+        if Bundle.main.url(forResource: "macrdp-icon", withExtension: "png") != nil {
+            appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.initial, .new]) { app, _ in
+                let dark = app.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                app.applicationIconImage = AdaptiveAppIcon.image(for: Bundle.main.bundleURL, dark: dark)
+            }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             self?.refreshGlyph()
         }
