@@ -174,10 +174,13 @@ clients a normal one (see [Configuration](configuration.md)).
 
 ![The Media section](images/manual/settings-media.png)
 
-- **H.264 video**: much smoother and lighter on the network than the alternative. Leave it on.
-- **Bitrate**: the most video data per second. With **Adaptive bitrate** on, macrdp lowers it
-  when the network gets congested and raises it again when it clears; leave that on, especially
-  over a VPN.
+- Leave **H.264 video** on. This also lets compatible clients use RemoteFX Progressive when
+  they disable H.264. Turning it off forces legacy bitmaps for every client.
+- **RemoteFX Progressive for clients without H.264** sends compressed tiles over TCP for
+  compatible single-screen sessions. Turn it off if your client has trouble painting the desktop.
+- **Bitrate** sets the H.264 target. With **Adaptive bitrate** on, macrdp can lower it when
+  the network gets congested and raise it again when it clears. Progressive uses this value
+  to space out updates and can exceed it during large redraws. Legacy bitmaps ignore it.
 - **HiDPI capture**: for the Mac's *physical* screen only (without the virtual display): sends its
   full Retina resolution.
 - **AAC audio**: compresses the sound (about 11× less data) at the cost of ~40–50 ms more delay.
@@ -223,8 +226,8 @@ the Mac could be reached by someone in person. Keep it on power, with the lid op
 laptop: a sleeping Mac doesn't answer connections, and macOS won't stay awake on battery or with
 the lid closed (see [Troubleshooting](#troubleshooting)).
 
-**Connecting over a VPN.** Keep *Adaptive bitrate* on. If video is choppy, lower the bitrate
-ceiling in Media, or turn off the client's Retina option.
+**Connecting over a VPN.** For H.264, keep *Adaptive bitrate* on and try a lower bitrate
+ceiling in Media. Lowering the client's resolution or turning off Retina helps with any codec.
 
 **Several monitors.** Turn on *Use all of the client's monitors*, and in the client choose
 "Use all my monitors" (mstsc) or multiple displays (Windows App). Still experimental: a
@@ -295,8 +298,14 @@ On a Windows keyboard, the Mac's **Cmd** key is the **Windows key**.
 itself within a few seconds. If it doesn't, press **Ctrl+Alt+Shift+R**, or close and reopen the
 client.
 
-**Video is choppy or slow.** Over a VPN, lower the bitrate (Media) or turn off the client's
-Retina option. Heavy work on the Mac itself (a big compile, for instance) also slows the session.
+**Video is choppy or slow.** In **Advanced → Open Logs**, look for `H.264 active`,
+`RemoteFX Progressive active` or `legacy BitmapUpdate` after you connect. Windows App on
+an iPad or Android device can request different video settings from Windows App on a Mac.
+For Progressive, leave *Use all of the client's monitors* off and use the default capture
+and TCP video settings. If Progressive causes display problems, turn it off in **Media**
+or set `DISABLE_PROGRESSIVE=1` in `config.env`. See
+[Video](video.md#choosing-a-video-codec) for details. Heavy work on the Mac itself, such as
+a big compile, can also slow the session.
 
 **Sessions get choppier over days on a Mac whose monitor is switched off.** A monitor that is off but
 still plugged in can leave macOS's color service busy around the clock. Unplug the monitor (or keep

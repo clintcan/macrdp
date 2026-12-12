@@ -118,17 +118,21 @@ packaging side, see [../packaging/README.md](../packaging/README.md).
                           input source is untouched. macOS-only.
 --fps N                   Frame rate cap (default 60, or 15 with --no-h264
                           — see [video.md](video.md) for why H.264 wants the higher rate)
---no-h264                 Send legacy bitmaps only. By default the display is
-                          H.264 over EGFX (AVC420), hardware-encoded via
-                          VideoToolbox, and clients that don't negotiate H.264
-                          get legacy bitmaps. Config key: ENABLE_H264=0.
+--no-h264                 Send legacy bitmaps only (ENABLE_H264=0). By default
+                          macrdp offers H.264 over EGFX and can use RemoteFX
+                          Progressive if the client disables AVC on EGFX 10.4–10.7.
+                          Progressive requires MULTI_MONITOR, CAPTURE_NV12 and
+                          UDP_MIGRATE_EGFX all off. To disable just Progressive,
+                          set DISABLE_PROGRESSIVE=1 in config.env or export
+                          MACRDP_DISABLE_PROGRESSIVE=1 for the CLI.
                           --enable-h264 is still accepted and does nothing.
-                          See [video.md](video.md).
---bitrate N               Target H.264 bitrate in Mbps (default 6; only with
-                          H.264). Raise it (8–12) for sharper detail if
-                          you have bandwidth headroom. With --adaptive-bitrate it
-                          is the ceiling, not a fixed target. Config key: BITRATE
-                          (the menu-bar controller's Media section sets it).
+                          See [video.md](video.md) for the negotiation logs.
+--bitrate N               H.264 target in Mbps (default 6), or a ceiling with
+                          --adaptive-bitrate. Increase to 8–12 for sharper detail
+                          if you have bandwidth headroom. Progressive uses it
+                          to pace updates and can exceed it on large redraws.
+                          Legacy bitmaps ignore it. Config key BITRATE, also
+                          available in the menu-bar controller's Media section.
 --keyframe-interval SECS  H.264 periodic keyframe (IDR) interval in seconds
                           (default 2; only with H.264). Safety net for
                           transient decode glitches; fractional values OK.
@@ -479,9 +483,10 @@ Both restore the original layout when the last client disconnects, and both auto
 # Higher frame rate, custom cert dir.
 ./macrdp --fps 30 --cert-dir ~/.macrdp-certs
 
-# Legacy bitmaps only, not H.264 (the default). H.264 has much lower bandwidth
-# and looks crisper on mstsc / Microsoft Remote Desktop / FreeRDP / Thincast;
-# use this only for a client that has trouble with it.
+# Keep H.264 available and skip Progressive on clients that disable AVC.
+MACRDP_DISABLE_PROGRESSIVE=1 ./macrdp
+
+# Force legacy bitmaps for all clients when troubleshooting EGFX.
 ./macrdp --no-h264
 
 # Make Windows shortcuts (Ctrl+C/V/X/…) drive macOS copy/paste; keep VSCode's

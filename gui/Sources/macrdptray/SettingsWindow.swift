@@ -298,22 +298,26 @@ private struct VideoTab: View {
         Group {
             Section {
                 Toggle("H.264 video (EGFX / AVC420)", isOn: model.boolBinding("ENABLE_H264", default: true))
-                Text("Streams the screen as H.264 — far less bandwidth than legacy bitmaps. "
-                    + "Recommended. Clients without an H.264 decoder fall back automatically.")
+                Toggle("RemoteFX Progressive for clients without H.264", isOn: Binding(
+                    get: { !model.bool("DISABLE_PROGRESSIVE") },
+                    set: { model.setBool("DISABLE_PROGRESSIVE", !$0) }))
+                    .disabled(!model.bool("ENABLE_H264", default: true))
+                Text("Keep H.264 video on to enable EGFX. Compatible single-screen clients "
+                    + "that disable H.264 can receive compressed tiles over TCP. Turn off "
+                    + "Progressive if a client has trouble displaying them.")
                     .font(.caption).foregroundColor(.secondary)
             }
             Section("Bitrate") {
                 Stepper(value: Binding(
                     get: { Int(model.bitrateMbps) ?? 6 },
                     set: { model.setBitrate(String($0)) }), in: 1...50) {
-                    Text("Ceiling: \(model.bitrateMbps) Mbps")
+                    Text("Target: \(model.bitrateMbps) Mbps")
                 }
                 .disabled(!model.bool("ENABLE_H264", default: true))
                 Toggle("Adaptive bitrate (lower under congestion)", isOn: model.boolBinding("ADAPTIVE_BITRATE"))
                     .disabled(!model.bool("ENABLE_H264", default: true))
-                Text("The ceiling is the maximum. With Adaptive on, the server drops below it "
-                    + "under congestion (thin/lossy link) and climbs back when it clears; on a "
-                    + "clean link it stays at the ceiling. H.264 only.")
+                Text("Adaptive bitrate lowers the H.264 target under congestion. "
+                    + "Progressive uses this value to pace updates. Large redraws can exceed it.")
                     .font(.caption).foregroundColor(.secondary)
             }
             Section {

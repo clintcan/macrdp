@@ -1332,9 +1332,14 @@ fn build_test_server_with_gfx(port: u16, gfx: crate::h264::Gfx) -> RdpServer {
 
 #[cfg(target_os = "macos")] // crate::h264 is macOS-only
 fn test_gfx() -> crate::h264::Gfx {
+    test_gfx_at(crate::capture::SharedDesktopSize::new(1024, 768))
+}
+
+#[cfg(target_os = "macos")]
+fn test_gfx_at(size: crate::capture::SharedDesktopSize) -> crate::h264::Gfx {
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
     crate::h264::Gfx::new(
-        crate::capture::SharedDesktopSize::new(1024, 768),
+        size,
         30,
         5_000_000,
         2.0,
@@ -2863,4 +2868,170 @@ async fn a_client_without_avc_is_declined_and_stays_connected() -> anyhow::Resul
     assert!(!ready);
     assert!(still_served, "the declined client's connection ended");
     Ok(())
+}
+
+/// Exercise the non-AVC graphics path all the way through DRDYNVC, including
+/// the real client's Progressive decoder and its EndFrame acknowledgement.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn progressive_client_decodes_a_desktop_and_one_changed_tile() -> Result<()> {
+    use ironrdp_dvc::DrdynvcClient;
+    use ironrdp_egfx::client::{BitmapUpdate, GraphicsPipelineClient, GraphicsPipelineHandler};
+    use ironrdp_egfx::pdu::{CapabilitiesV104Flags, CapabilitySet, WireToSurface2Pdu};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    const WIDTH: u16 = 1024;
+    const HEIGHT: u16 = 768;
+    const TILE: u16 = 64;
+    const PATCH: (u16, u16) = (3 * TILE, 7 * TILE);
+    const BGRA: [[u8; 4]; 2] = [[30, 110, 215, 255], [227, 20, 35, 255]];
+
+    #[derive(Default)]
+    struct Received {
+        confirmed: bool,
+        completed: usize,
+        payloads: Vec<usize>,
+        origins: Vec<(u16, u16)>,
+    }
+    struct Client(Arc<Mutex<Received>>);
+    impl GraphicsPipelineHandler for Client {
+        fn capabilities(&self) -> Vec<CapabilitySet> {
+            vec![CapabilitySet::V10_4 {
+                flags: CapabilitiesV104Flags::SMALL_CACHE | CapabilitiesV104Flags::AVC_DISABLED,
+            }]
+        }
+
+        fn on_capabilities_confirmed(&mut self, caps: &CapabilitySet) {
+            assert_eq!(caps, &self.capabilities()[0]);
+            self.0.lock().unwrap().confirmed = true;
+        }
+
+        fn on_wire_to_surface2(&mut self, pdu: &WireToSurface2Pdu) {
+            self.0.lock().unwrap().payloads.push(pdu.bitmap_data.len());
+        }
+
+        fn on_bitmap_updated(&mut self, update: &BitmapUpdate) {
+            let mut received = self.0.lock().unwrap();
+            let r = &update.destination_rectangle;
+            assert_eq!((r.right - r.left, r.bottom - r.top), (TILE, TILE));
+            assert_eq!(update.data.len(), usize::from(TILE).pow(2) * 4);
+            let is_patch = (1..=2).contains(&received.completed) && (r.left, r.top) == PATCH;
+            let [b, g, red, a] = BGRA[usize::from(is_patch)];
+            for pixel in update.data.chunks_exact(4) {
+                assert!(
+                    pixel
+                        .iter()
+                        .zip([red, g, b, a])
+                        .all(|(&actual, expected)| actual.abs_diff(expected) <= 2),
+                    "wrong decoded color {pixel:?} at {r:?}"
+                );
+            }
+            received.origins.push((r.left, r.top));
+        }
+
+        fn on_frame_complete(&mut self, _frame_id: u32) {
+            self.0.lock().unwrap().completed += 1;
+        }
+    }
+
+    init_tracing();
+    let size = crate::capture::SharedDesktopSize::new(WIDTH, HEIGHT);
+    let gfx = test_gfx_at(size.clone()).with_progressive(true);
+    let mut server = build_test_server_with_gfx(0, gfx.clone());
+    let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+    tokio::task::LocalSet::new()
+        .run_until(async move {
+            let server_task = tokio::task::spawn_local(async move {
+                let _ = server.run_connection(server_io).await;
+            });
+            let received = Arc::new(Mutex::new(Received::default()));
+            let client = GraphicsPipelineClient::new(Box::new(Client(received.clone())), None);
+            let mut config = client_config(WIDTH, HEIGHT);
+            config.support_dyn_vc_gfx_protocol = true;
+            let (result, mut framed) = connect_client_with_setup(client_io, config, |c| {
+                c.with_static_channel(DrdynvcClient::new().with_dynamic_channel(client))
+            })
+            .await?;
+            let mut channels = result.static_channels;
+            pump_until(
+                &mut framed,
+                &mut channels,
+                result.user_channel_id,
+                Duration::from_secs(10),
+                || received.lock().unwrap().confirmed,
+                "EGFX confirmation with AVC disabled",
+            )
+            .await?;
+            assert!(gfx.pipeline_ready());
+
+            // Include capture row padding to exercise the server's repacking.
+            let mut stride = usize::from(WIDTH) * 4 + 16;
+            let mut pixels = BGRA[0].repeat(stride / 4 * usize::from(HEIGHT));
+            for frame in 0..4 {
+                if frame == 1 {
+                    for row in PATCH.1..PATCH.1 + TILE {
+                        let start = usize::from(row) * stride + usize::from(PATCH.0) * 4;
+                        for pixel in
+                            pixels[start..start + usize::from(TILE) * 4].chunks_exact_mut(4)
+                        {
+                            pixel.copy_from_slice(&BGRA[1]);
+                        }
+                    }
+                } else if frame == 2 {
+                    // A client restore on a completely static screen. The
+                    // retained pixels must repaint even with an empty diff.
+                    assert!(!gfx.progressive_repaint_pending(false));
+                    assert!(gfx.progressive_repaint_pending(true));
+                } else if frame == 3 {
+                    // Keep the confirmed graphics channel across a rotation.
+                    size.set(HEIGHT, WIDTH);
+                    gfx.reset_for_live_resize();
+                    stride = usize::from(HEIGHT) * 4 + 16;
+                    pixels = BGRA[0].repeat(stride / 4 * usize::from(WIDTH));
+                }
+                let (w, h) = size.get();
+                let expected: Vec<_> = if frame == 1 {
+                    vec![PATCH]
+                } else {
+                    (0..w)
+                        .step_by(64)
+                        .flat_map(|x| (0..h).step_by(64).map(move |y| (x, y)))
+                        .collect()
+                };
+                assert!(gfx.submit_bgra(&pixels, stride, false, false)?);
+                assert!(!gfx.progressive_repaint_pending(false));
+                pump_until(
+                    &mut framed,
+                    &mut channels,
+                    result.user_channel_id,
+                    Duration::from_secs(15),
+                    || received.lock().unwrap().completed > frame,
+                    "Progressive EndFrame",
+                )
+                .await?;
+                let mut state = received.lock().unwrap();
+                state.origins.sort_unstable();
+                assert_eq!(state.origins, expected);
+                state.origins.clear();
+                assert_eq!(state.payloads.len(), frame + 1);
+            }
+            let state = received.lock().unwrap();
+            println!(
+                "Progressive payloads for 1024x768, a 64x64 repaint, restore and rotation: {:?}",
+                state.payloads
+            );
+            assert!(state.payloads[1] < state.payloads[0]);
+            assert!(!server_task.is_finished());
+            ironrdp_server::ConnectionHandler::on_disconnected(
+                &mut gfx.clone(),
+                "127.0.0.1:3390".parse()?,
+                Duration::ZERO,
+                None,
+            );
+            assert!(!gfx.pipeline_ready());
+            server_task.abort();
+            anyhow::Ok(())
+        })
+        .await
 }
