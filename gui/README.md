@@ -36,6 +36,25 @@ server's LaunchAgent label by stripping `.controller` at runtime. **Use the same
 `BUNDLE_PREFIX` here as in `../packaging/`**, or the controller drives the wrong
 agent.
 
+## Interface language
+
+The globe menu in the status menu and the settings sidebar offers **System Default**,
+English, Simplified Chinese, Traditional Chinese and Japanese. The controller saves
+`interfaceLanguage` in its own preferences. A change updates open windows and menus
+without writing `config.env` or restarting the server. The server reads the preference
+when it sends the local notification about failed automatic unlock attempts.
+
+For new controller text, use `L("English text")`. Add each English key once to
+`CommonStrings.swift`, `SettingsStrings.swift` or `TrayStrings.swift` with a
+`Translation` containing all three translations. Use `%@` for dynamic values and
+keep the placeholders in the same order. From the repository root, run
+`python3 scripts/check-translations.py` to catch missing, duplicate or unused keys
+and `swift test --package-path gui` to check placeholders and language selection.
+
+macOS selects the usage descriptions in `packaging/localizations/` for its own
+dialogs. Keep diagnostic logs and command-line output in English so the controller
+can continue to recognize server messages.
+
 ## First-run self-install
 
 The intended end-user flow is just: drag both apps from the DMG into

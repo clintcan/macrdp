@@ -112,9 +112,16 @@ Click the menu-bar icon for the controller's menu:
 |---|---|
 | *macrdp — running (pid …)* | The server's state; a warning appears below it if the server can't start. |
 | **Show macrdp…** | Opens the settings window. |
+| **Language** | Changes the controller language immediately, even during a remote session. |
 | **Start** / **Stop** / **Restart** | Starts or stops the server. The first Start sets everything up. |
 | **Re-enter Password…** | Shown if the stored password no longer works (for example after you changed it). |
 | **Quit Controller** | Closes the controller; the server keeps running. |
+
+Choose **Language** from the menu or click the globe at the bottom of the settings sidebar.
+You can use **English**, **简体中文**, **繁體中文** or **日本語**. **System Default** picks
+the first supported language in your Mac's list of preferred languages, falling back to English.
+The controller remembers your choice and keeps any unsaved edits. Your remote keyboard layout
+stays the same. macOS controls the language of system dialogs.
 
 The settings window has five sections. Change what you need and click **Apply**: the server
 restarts with the new settings, which drops a connected client for a moment. **Revert** undoes
