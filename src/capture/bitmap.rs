@@ -1,0 +1,231 @@
+//! Legacy bitmap damage in *output* pixels, before strip splitting.
+//!
+//! IronRDP installs a framebuffer for its own diff only when one update is
+//! the entire desktop. The first paint above 1280×720 is split for mstsc, so
+//! that cache is usually absent on a tablet. SCK may mark the entire screen
+//! dirty on a small change, and scaled captures carry source-space damage.
+//! Compare the actual output here, including after skipped capture samples.
+
+use crate::refine::{diff_frames, TileGrid, TileRect};
+
+/// Each rectangle requires a separate encoder job and writer turn. Limit
+/// fragmentation on stippled backgrounds and scattered animations.
+const MAX_RECTS: usize = 64;
+
+/// A single, small native damage rect (e.g. a blinking caret) is cheaper to
+/// forward directly than to scan two Retina frames. Reject fractional,
+/// malformed or out-of-bounds hints instead of rounding away changed pixels.
+pub(super) fn small_native_rect(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    width: u16,
+    height: u16,
+) -> Option<TileRect> {
+    ([x, y, w, h]
+        .into_iter()
+        .all(|v| v >= 0.0 && v.fract() == 0.0)
+        && w > 0.0
+        && h > 0.0
+        && x + w <= f64::from(width)
+        && y + h <= f64::from(height)
+        && w * h <= 4096.0)
+        .then_some(TileRect {
+            x: x as u16,
+            y: y as u16,
+            w: w as u16,
+            h: h as u16,
+        })
+}
+
+pub(super) fn damage(
+    prev: Option<&[u8]>,
+    cur: &[u8],
+    stride: usize,
+    width: u16,
+    height: u16,
+    small: Option<TileRect>,
+) -> Vec<TileRect> {
+    let full = TileRect {
+        x: 0,
+        y: 0,
+        w: width,
+        h: height,
+    };
+    let Some(prev) = prev else {
+        // First paint, reopened stream, or a change in size/stride.
+        return vec![full];
+    };
+    if let Some(rect) = small {
+        return vec![rect];
+    }
+    let grid = diff_frames(Some(prev), cur, stride, width.into(), height.into(), None);
+    if grid.is_full() {
+        return vec![full];
+    }
+    merged_rects(&grid)
+}
+
+/// Join equal horizontal runs in adjacent rows, keeping disjoint columns
+/// separate. TileGrid::rects is in increasing y, then x order.
+fn merged_rects(grid: &TileGrid) -> Vec<TileRect> {
+    let mut out: Vec<TileRect> = Vec::new();
+    for rect in grid.rects() {
+        if let Some(above) = out
+            .iter_mut()
+            .rev()
+            .find(|r| r.y + r.h == rect.y && r.x == rect.x && r.w == rect.w)
+        {
+            above.h += rect.h;
+        } else {
+            if out.len() == MAX_RECTS {
+                return band_rects(grid);
+            }
+            out.push(rect);
+        }
+    }
+    out
+}
+
+/// Pathological fragmentation: bound each of at most MAX_RECTS horizontal
+/// bands by its actual changed pixels. The boxes never overlap, so even a
+/// checkerboard costs at most one full frame. Strips are split afterwards.
+fn band_rects(grid: &TileGrid) -> Vec<TileRect> {
+    let (_, height) = grid.size();
+    let band_height = (height as usize).div_ceil(MAX_RECTS);
+    let mut bands: [Option<TileRect>; MAX_RECTS] = [None; MAX_RECTS];
+    for rect in grid.rects() {
+        let band = &mut bands[usize::from(rect.y) / band_height];
+        if let Some(b) = band {
+            let right = (b.x + b.w).max(rect.x + rect.w);
+            b.x = b.x.min(rect.x);
+            b.w = right - b.x;
+            b.h = rect.y + rect.h - b.y;
+        } else {
+            *band = Some(rect);
+        }
+    }
+    bands.into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area(rects: &[TileRect]) -> usize {
+        rects
+            .iter()
+            .map(|r| usize::from(r.w) * usize::from(r.h))
+            .sum()
+    }
+
+    #[test]
+    fn native_fast_path_preserves_tiny_rects_but_rejects_bad_hints() {
+        let hint = |x, y, w, h| small_native_rect(x, y, w, h, 1920, 1080);
+        let caret = hint(1919.0, 1060.0, 1.0, 20.0);
+        assert_eq!(caret.unwrap().w, 1);
+        assert_eq!(
+            damage(Some(&[]), &[], 0, 1920, 1080, caret),
+            vec![caret.unwrap()]
+        );
+        assert_eq!(area(&damage(None, &[], 0, 1920, 1080, caret)), 1920 * 1080);
+        for invalid in [
+            hint(0.0, 0.0, 65.0, 64.0),
+            hint(1919.0, 0.0, 2.0, 1.0),
+            hint(2.5, 0.0, 2.0, 1.0),
+            hint(-1.0, 0.0, 1.0, 1.0),
+            hint(f64::NAN, 0.0, 1.0, 1.0),
+            hint(0.0, 0.0, 0.0, 1.0),
+        ] {
+            assert!(invalid.is_none());
+        }
+    }
+
+    #[test]
+    fn scaled_tablet_update_avoids_retransmitting_the_whole_frame() {
+        let (w, h) = (2048, 1536);
+        let stride = usize::from(w) * 4 + 32;
+        let mut cur = vec![0; stride * usize::from(h)];
+        let prev = cur.clone();
+        cur[usize::from(w) * 4] = 99; // row padding
+        assert!(damage(Some(&prev), &cur, stride, w, h, None).is_empty());
+
+        // 8×20 glyph, wholly inside a single tile. The encoder sees one
+        // 32×32 patch (1/3072 of the pixels) even without SCK damage.
+        for y in 100..120 {
+            cur[y * stride + 100 * 4..y * stride + 108 * 4].fill(0xff);
+        }
+        let rects = damage(Some(&prev), &cur, stride, w, h, None);
+        assert_eq!(
+            rects,
+            vec![TileRect {
+                x: 96,
+                y: 96,
+                w: 32,
+                h: 32
+            }]
+        );
+        assert_eq!(area(&rects) * 3072, 2048 * 1536);
+    }
+
+    #[test]
+    fn merges_runs_vertically_and_keeps_changes_across_skips() {
+        let (w, h) = (320, 256);
+        let stride = usize::from(w) * 4;
+        let prev = vec![0; stride * usize::from(h)];
+        let mut cur = prev.clone();
+        // Two widely separated columns change on different skipped samples.
+        for y in 32..192 {
+            cur[y * stride + 10 * 4] = 1;
+            cur[y * stride + 290 * 4] = 2;
+        }
+        assert_eq!(
+            damage(Some(&prev), &cur, stride, w, h, None),
+            vec![
+                TileRect {
+                    x: 0,
+                    y: 32,
+                    w: 32,
+                    h: 160
+                },
+                TileRect {
+                    x: 288,
+                    y: 32,
+                    w: 32,
+                    h: 160
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn fragmented_damage_is_bounded_and_exact_after_replay_on_odd_sizes() {
+        let (w, h) = (1283, 2305);
+        let stride = usize::from(w) * 4;
+        let mut client = vec![0; stride * usize::from(h)];
+        let mut cur = client.clone();
+        let grid = TileGrid::new(w.into(), h.into());
+        let (cols, rows) = grid.cols_rows();
+        for y in 0..rows {
+            for x in 0..cols {
+                if (x + y) % 2 == 0 {
+                    let r = grid.tile_rect(x, y);
+                    cur[usize::from(r.y) * stride + usize::from(r.x) * 4] = 42;
+                }
+            }
+        }
+        *cur.last_mut().unwrap() = 7;
+        let rects = damage(Some(&client), &cur, stride, w, h, None);
+        assert!(rects.len() <= MAX_RECTS);
+        assert!(area(&rects) <= usize::from(w) * usize::from(h));
+        for r in rects {
+            for y in r.y..r.y + r.h {
+                let start = usize::from(y) * stride + usize::from(r.x) * 4;
+                let range = start..start + usize::from(r.w) * 4;
+                client[range.clone()].copy_from_slice(&cur[range]);
+            }
+        }
+        assert_eq!(client, cur);
+    }
+}

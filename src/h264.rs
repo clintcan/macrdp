@@ -48,6 +48,8 @@
 
 #![cfg(target_os = "macos")]
 
+mod progressive_output;
+
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -224,13 +226,11 @@ struct ConnectionContext {
     /// before the first frame, and after any backpressure-induced skip, so
     /// the client never applies P-frame deltas against frames it never got.
     need_keyframe: bool,
-    /// Whether the client's advertised EGFX caps indicate AVC420 (H.264)
-    /// decode support. Set in `capabilities_advertise`, read in `on_ready`:
-    /// if false we leave `is_ready` false so `submit_bgra` returns `Ok(false)`
-    /// and capture.rs falls back to legacy BitmapUpdate, instead of shipping
-    /// AVC420 to a client that can't decode it (which it rejects with
-    /// ERROR_NOT_SUPPORTED and a dead graphics channel).
+    /// An AVC-capable client takes the VideoToolbox path. Some clients
+    /// explicitly disable AVC but can still use EGFX Progressive.
     client_supports_avc: bool,
+    progressive_allowed: bool,
+    progressive: Option<progressive_output::Output>,
     /// The client advertised an EGFX capability set newer than Windows App for
     /// macOS does, so its zero decode+render time doesn't mean "not presenting"
     /// and blank recovery stays off for this connection ([`advertises_egfx_beyond_mac_client`]).
@@ -239,16 +239,8 @@ struct ConnectionContext {
     /// see [`advertises_egfx_up_to_v10_6`]. Selects the count latch and the
     /// fast-path lapse of the blank detector.
     egfx_up_to_v10_6: bool,
-    /// Channel-level decline, shared with this connection's `GfxDvcBridge`
-    /// (`with_decline_flag`). Set true in `on_ready` when the client
-    /// advertised EGFX but no AVC420 support: the bridge then discards ALL
-    /// EGFX output — crucially the CapabilitiesConfirm — so the client is
-    /// never told the graphics pipeline is active and keeps rendering the
-    /// legacy BitmapUpdates we actually send. Without this we confirmed caps
-    /// and then sent legacy updates anyway, which Windows App for Android
-    /// (advertises EGFX with AVC_DISABLED on every capset) treats as a
-    /// protocol error and hard-disconnects ~2 s after activation (observed
-    /// live 2026-07-04).
+    /// The negotiation hook explicitly declined EGFX, so capture may
+    /// release its initial hold and start sending legacy bitmaps.
     egfx_declined: Arc<AtomicBool>,
     /// Drop-to-latest throttle counters for the push pipeline. `submitted` is
     /// bumped by `submit_bgra` (capture thread) per frame handed to VT;
@@ -1849,6 +1841,7 @@ fn ack_lag_limit(on_udp: bool, udp_limit: u64, tcp_limit: u64, flush: bool) -> u
 /// side as the `submit_bgra` entry point.
 #[derive(Clone)]
 pub struct Gfx {
+    progressive_allowed: bool,
     sender: Arc<Mutex<Option<mpsc::UnboundedSender<ServerEvent>>>>,
     ctx: Arc<Mutex<Option<ConnectionContext>>>,
     /// Live session desktop size, shared with `CaptureDisplay` /
@@ -2343,6 +2336,7 @@ impl Gfx {
             );
         }
         Self {
+            progressive_allowed: false,
             sender: Arc::new(Mutex::new(None)),
             ctx: Arc::new(Mutex::new(None)),
             desktop_size,
@@ -2388,6 +2382,12 @@ impl Gfx {
         }
     }
 
+    /// Only enable this for a single BGRA surface on a reliable channel.
+    pub fn with_progressive(mut self, enabled: bool) -> Self {
+        self.progressive_allowed = enabled;
+        self
+    }
+
     /// Turn the lossless text refinement on or off (see `crate::refine`).
     pub fn with_lossless_text(mut self, on: bool) -> Self {
         self.lossless_text = on;
@@ -2398,7 +2398,7 @@ impl Gfx {
     /// refinement: the refinement is on and the session has one monitor (one
     /// surface). Refinement of several surfaces is not done.
     fn tracks_tiles(&self, ctx: &ConnectionContext) -> bool {
-        self.lossless_text && ctx.extras.is_empty()
+        self.lossless_text && ctx.client_supports_avc && ctx.extras.is_empty()
     }
 
     /// The tiles `submit_bgra_tiles` need not compare (see
@@ -2434,13 +2434,17 @@ impl Gfx {
     pub fn demigrate_on_resume(&self) {
         let on_reliable_udp =
             self.egfx_on_udp.load(Ordering::Relaxed) && !self.egfx_on_lossy.load(Ordering::Relaxed);
-        if !on_reliable_udp {
-            return; // not on the reliable UDP tunnel → nothing to switch
-        }
         let mut guard = self.ctx.lock().unwrap();
         let Some(ctx) = guard.as_mut() else {
             return;
         };
+        if !on_reliable_udp {
+            if ctx.progressive.is_some() {
+                // The client may have discarded the surface while minimized.
+                ctx.need_keyframe = true;
+            }
+            return;
+        }
         if ctx.demigrated {
             return; // already on TCP for this session
         }
@@ -2737,6 +2741,40 @@ impl Gfx {
             };
             if !ctx.is_ready {
                 return Ok(false); // channel not negotiated yet (or non-EGFX client)
+            }
+            if !ctx.client_supports_avc {
+                // Once confirmed we must stay on EGFX, even for an empty
+                // diff, an invalid buffer, or a congested connection.
+                let FrameInput::Bgra { bgra, stride, .. } = &frame else {
+                    return Err(anyhow!("Progressive needs BGRA capture"));
+                };
+                let dims = self.desktop_size.get();
+                if ctx.progressive.is_none() || ctx.dims != dims {
+                    let sender = self
+                        .sender
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .ok_or_else(|| anyhow!("EGFX: server-event sender not set"))?;
+                    ctx.progressive = Some(progressive_output::Output::new(
+                        dims,
+                        self.bitrate_bps,
+                        ctx.server_handle.clone(),
+                        sender,
+                    ));
+                    ctx.dims = dims;
+                    ctx.need_keyframe = true;
+                }
+                // Flush repeats are an AVC decoder workaround. Repaint on
+                // resync/restore, but don't turn large changes into full frames.
+                if !flush || ctx.need_keyframe {
+                    ctx.progressive
+                        .as_ref()
+                        .unwrap()
+                        .submit(bgra, *stride, ctx.need_keyframe)?;
+                    ctx.need_keyframe = false;
+                }
+                return Ok(true);
             }
             // Lossless text refinement: the tiles this frame changed stay
             // marked until a frame is encoded, also when this one is dropped
@@ -3241,7 +3279,8 @@ impl Gfx {
             // NV12 frame and a frame on the lossy UDP tunnel repaint the whole
             // surface. A frame that changes nothing on the client is not
             // encoded (the client already shows it).
-            let regions = if self.lossless_text && ctx.extras.is_empty() {
+            let regions = if self.lossless_text && ctx.client_supports_avc && ctx.extras.is_empty()
+            {
                 let tiles = match &frame {
                     FrameInput::Bgra { tiles, .. } => *tiles,
                     FrameInput::Nv12(_) => None,
@@ -4201,7 +4240,22 @@ impl Gfx {
         Ok(())
     }
 
-    /// Whether this connection's H.264 pipeline is up.
+    /// A static screen may send no further samples after a client restore,
+    /// capability re-advertisement or manual resync. Re-submit the retained
+    /// capture once. A successful submit consumes need_keyframe.
+    pub(crate) fn progressive_repaint_pending(&self, resumed: bool) -> bool {
+        let mut guard = self.ctx.lock().unwrap();
+        let Some(ctx) = guard.as_mut() else {
+            return false;
+        };
+        if !ctx.is_ready || ctx.client_supports_avc {
+            return false;
+        }
+        ctx.need_keyframe |= resumed;
+        ctx.need_keyframe
+    }
+
+    /// Whether this connection's graphics pipeline is up.
     pub(crate) fn pipeline_ready(&self) -> bool {
         self.ctx
             .lock()
@@ -4256,6 +4310,7 @@ impl Gfx {
             // `submit_bgra` run `setup_locked` (which also rebuilds the
             // encoder and resets the throttle counters).
             ctx.encoder = None;
+            ctx.progressive = None;
             ctx.surface_id = None;
             ctx.extras.clear();
             ctx.need_keyframe = true;
@@ -4619,9 +4674,7 @@ impl Gfx {
         debug!("EGFX: building fresh GraphicsPipelineServer for new connection (surface-id counter resets to 0)");
         let server = GraphicsPipelineServer::new(handler);
         let handle: GfxServerHandle = Arc::new(Mutex::new(server));
-        // Channel-level decline flag, shared between this connection's ctx
-        // (set by on_ready for a no-AVC client) and its bridge (discards all
-        // EGFX output while set). Per-connection: a reconnect starts fresh.
+        // Release the legacy hold immediately if accept_capabilities declines.
         let egfx_declined = Arc::new(AtomicBool::new(false));
         // Link-aware setup (2026-07-05): freeze the kernel-measured TCP RTT the
         // vendored server sampled at accept, and seed the encoder's starting
@@ -4659,6 +4712,8 @@ impl Gfx {
             epoch: Instant::now(),
             need_keyframe: true,
             client_supports_avc: false,
+            progressive_allowed: self.progressive_allowed,
+            progressive: None,
             newer_egfx_client: false,
             egfx_up_to_v10_6: false,
             egfx_declined: egfx_declined.clone(),
@@ -4723,6 +4778,25 @@ impl Gfx {
             .unwrap()
             .as_ref()
             .map(|c| Arc::as_ptr(&c.server_handle) as usize)
+    }
+}
+
+impl ironrdp_server::ConnectionHandler for Gfx {
+    fn on_disconnected(
+        &mut self,
+        _peer: std::net::SocketAddr,
+        _duration: Duration,
+        _error: Option<&ironrdp_server::ServerError>,
+    ) -> ironrdp_server::PostConnectionAction {
+        // This runs for the served connection before handing off to its
+        // successor. A closed socket need not send a DRDYNVC Close PDU.
+        if let Some(ctx) = self.ctx.lock().unwrap().as_mut() {
+            if !ctx.client_supports_avc {
+                ctx.is_ready = false;
+                ctx.progressive = None;
+            }
+        }
+        ironrdp_server::PostConnectionAction::Continue
     }
 }
 
@@ -4847,12 +4921,22 @@ impl GraphicsPipelineHandler for GfxHandler {
 
     fn on_ready(&mut self, negotiated: &CapabilitySet) {
         if let Some(ctx) = self.ctx.lock().unwrap().as_mut() {
-            // Only drive the H.264 path if the client advertised AVC420 decode
-            // support. Otherwise leave is_ready false → submit_bgra returns
-            // Ok(false) → capture.rs uses legacy BitmapUpdate. Shipping AVC420
-            // to a non-AVC client gets it rejected (ERROR_NOT_SUPPORTED) and
-            // kills the graphics channel.
-            if ctx.client_supports_avc {
+            ctx.progressive = None;
+            if !ctx.client_supports_avc
+                && ctx.progressive_allowed
+                && progressive_output::supported(negotiated)
+            {
+                ctx.encoder = None;
+                ctx.surface_id = None;
+                ctx.start_clocks(Instant::now());
+                ctx.is_ready = true;
+                ctx.egfx_ever_ready = true;
+                ctx.need_keyframe = true;
+                info!(
+                    ?negotiated,
+                    "EGFX channel ready (RemoteFX Progressive active)"
+                );
+            } else if ctx.client_supports_avc {
                 // Only on the first ready: a mid-session capabilities
                 // re-advertise must not push detection back by an arm delay.
                 if !ctx.is_ready {
@@ -4879,28 +4963,30 @@ impl GraphicsPipelineHandler for GfxHandler {
                 ctx.keyframe_all();
                 info!(?negotiated, "EGFX channel ready (H.264 active)");
             } else {
-                // `accept_capabilities` declines a client without AVC420, so
-                // upstream doesn't call `on_ready` for it; stay on legacy anyway.
+                // No codec in common: accept_capabilities normally declines first.
                 ctx.is_ready = false;
             }
         }
     }
 
-    /// Decline the graphics pipeline for a client that can't decode AVC420, at
-    /// the CHANNEL level: upstream then sends no CapabilitiesConfirm and doesn't
-    /// call `on_ready`. Confirming the pipeline and then shipping legacy bitmap
-    /// updates anyway is a protocol violation Windows App for Android (EGFX
-    /// advertised with AVC_DISABLED on every capset) hard-disconnects on; an
-    /// unconfirmed pipeline is the normal "not yet active" state every client
-    /// renders legacy in.
+    /// Decline at the channel level when no EGFX encoder can serve this
+    /// session. Confirming EGFX and sending legacy updates disconnects Android.
     fn accept_capabilities(&mut self, negotiated: &CapabilitySet) -> bool {
         let mut guard = self.ctx.lock().unwrap();
         let Some(ctx) = guard.as_mut() else {
             return true;
         };
-        if ctx.client_supports_avc {
+        // The confirmed set wins over AVC flags in lower-priority sets.
+        if !matches!(negotiated, CapabilitySet::V10_1) {
+            ctx.client_supports_avc &= caps_indicate_avc(std::slice::from_ref(negotiated));
+        }
+        if ctx.client_supports_avc
+            || (ctx.progressive_allowed && progressive_output::supported(negotiated))
+        {
+            ctx.egfx_declined.store(false, Ordering::Relaxed);
             return true;
         }
+        ctx.progressive = None;
         ctx.is_ready = false;
         ctx.egfx_declined.store(true, Ordering::Relaxed);
         warn!(
@@ -4922,6 +5008,10 @@ impl GraphicsPipelineHandler for GfxHandler {
         if let Some(ctx) = self.ctx.lock().unwrap().as_mut() {
             ctx.last_ack_at = Instant::now();
             ctx.acks_suspended = queue_depth == 0xFFFF_FFFF;
+            if let Some(output) = &ctx.progressive {
+                output.acknowledged(frame_id, ctx.acks_suspended);
+                return;
+            }
             // Lossless text refinement: an ack frees the next chunk.
             let refine_frame = {
                 let mut r = ctx.refine.lock().unwrap();
@@ -5108,6 +5198,7 @@ impl GraphicsPipelineHandler for GfxHandler {
             );
             ctx.is_ready = false;
             ctx.encoder = None;
+            ctx.progressive = None;
             ctx.surface_id = None;
             ctx.extras.clear();
             ctx.need_keyframe = true;
@@ -8723,6 +8814,33 @@ mod tests {
         *gfx.ctx.lock().unwrap() = None;
         assert!(!gfx.pipeline_ready());
         assert!(!gfx.pipeline_pending());
+    }
+
+    #[test]
+    fn negotiated_avc_disabled_overrides_a_lower_caps_avc_signal() {
+        let gfx = gfx_with_context();
+        let mut handler = GfxHandler {
+            ctx: gfx.ctx.clone(),
+        };
+        let older = CapabilitySet::V10_3 {
+            flags: CapabilitiesV103Flags::AVC_DISABLED,
+        };
+        let supported = CapabilitySet::V10_4 {
+            flags: CapabilitiesV104Flags::AVC_DISABLED,
+        };
+        {
+            let mut guard = gfx.ctx.lock().unwrap();
+            let ctx = guard.as_mut().unwrap();
+            ctx.progressive_allowed = true;
+            ctx.client_supports_avc = caps_indicate_avc(&[older.clone(), avc_ready()]);
+            assert!(ctx.client_supports_avc);
+        }
+        assert!(!handler.accept_capabilities(&older));
+        assert!(!gfx.pipeline_ready());
+        assert!(handler.accept_capabilities(&supported));
+        handler.on_ready(&supported);
+        assert!(gfx.pipeline_ready());
+        assert!(gfx.progressive_repaint_pending(false));
     }
 
     /// After the graphics channel closes the client no longer shows our
