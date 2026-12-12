@@ -1672,13 +1672,13 @@ impl CaptureDisplay {
                         // however long the relayout takes; a no-op second sweep is
                         // cheap when the first already stuck.
                         std::thread::sleep(std::time::Duration::from_millis(700));
-                        if !session.as_ref().is_some_and(|s| s.strong_count() > 0) {
+                        if session.as_ref().is_none_or(|s| s.strong_count() == 0) {
                             return;
                         }
                         let first = crate::input::gather_windows_onto_display(vd_id);
                         reblank();
                         std::thread::sleep(std::time::Duration::from_millis(1000));
-                        if !session.as_ref().is_some_and(|s| s.strong_count() > 0) {
+                        if session.as_ref().is_none_or(|s| s.strong_count() == 0) {
                             return;
                         }
                         let second = crate::input::gather_windows_onto_display(vd_id);
