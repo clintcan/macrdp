@@ -1,4 +1,5 @@
 import AppKit
+import CoreAudio
 import OpenDirectory
 import UniformTypeIdentifiers
 
@@ -664,6 +665,55 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         info: "Turn on Microphone redirection and apply, then have the client redirect "
                             + "its mic (mstsc: Local Resources → Remote audio → Settings → Record from "
                             + "this computer; FreeRDP: /microphone).")
+    }
+
+    /// The driver's plug-in object in Core Audio, or nil when it isn't loaded.
+    private func micPlugInObject() -> AudioObjectID? {
+        var bundleID = "com.clintcan.macrdp.mic" as CFString
+        var plugIn = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslateBundleIDToPlugIn,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        let status = withUnsafeMutablePointer(to: &bundleID) { qualifier in
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                                       UInt32(MemoryLayout<CFString>.size), qualifier, &size, &plugIn)
+        }
+        return status == noErr && plugIn != kAudioObjectUnknown ? plugIn : nil
+    }
+
+    /// The driver's "show only during a session" setting (#374), selector 'mrOS'.
+    private static var micSessionOnlyAddress = AudioObjectPropertyAddress(
+        mSelector: 0x6D72_4F53, // 'mrOS'
+        mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+
+    /// Whether "macrdp Microphone" is listed only during a session. The driver
+    /// keeps this setting itself, so it applies at once. nil when the driver isn't
+    /// loaded or predates the setting.
+    func micSessionOnly() -> Bool? {
+        guard let plugIn = micPlugInObject(),
+              AudioObjectHasProperty(plugIn, &Self.micSessionOnlyAddress) else { return nil }
+        var value: Unmanaged<CFPropertyList>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFPropertyList>?>.size)
+        guard AudioObjectGetPropertyData(plugIn, &Self.micSessionOnlyAddress, 0, nil, &size, &value) == noErr,
+              let on = value?.takeRetainedValue() as? Bool else { return nil }
+        return on
+    }
+
+    /// Change the setting; returns false if the driver refused it.
+    @discardableResult
+    func setMicSessionOnly(_ on: Bool) -> Bool {
+        guard let plugIn = micPlugInObject() else { return false }
+        // Core Audio takes a pointer to the variable holding the reference.
+        let value: CFPropertyList = on as CFBoolean
+        let status = withUnsafePointer(to: value) { pointer in
+            AudioObjectSetPropertyData(plugIn, &Self.micSessionOnlyAddress, 0, nil,
+                                       UInt32(MemoryLayout<CFPropertyList>.size), pointer)
+        }
+        if status != noErr {
+            NSLog("macrdp: the microphone driver refused the session-only setting (\(status))")
+        }
+        return status == noErr
     }
 
     /// Remove the driver — one admin prompt; Core Audio restarts.
