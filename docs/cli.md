@@ -5,7 +5,7 @@ cargo build                    # debug build
 cargo build --release          # release build (LTO, ~30s)
 cargo run                      # prompts for password, runs against PAM
 cargo run -- --skip-auth --password test  # bypass PAM for quick tests
-cargo run -- --virtual-display --width 1920 --height 1080  # headless remote desktop, local screen untouched
+cargo run -- --virtual-display --width 1920 --height 1080  # virtual display with a 1920×1080 fallback
 cargo test                     # run all tests
 cargo clippy --all-targets -- -D warnings  # lint as errors
 cargo fmt                      # format
@@ -24,14 +24,17 @@ Useful CLI flags (see `src/main.rs::Args` for the full set):
                           #   Config key PASSWORD_FILE (turns the USE_KEYCHAIN default off;
                           #   an explicit USE_KEYCHAIN=1 with it is an error)
 --skip-auth               # bypass PAM (also skips password validation)
---width  / --height       # override autodetected display size. With --virtual-display
-                          #   (VD_WIDTH/VD_HEIGHT) the display's starting size; with
-                          #   client-resolution auto-adopt on (the default) it starts
-                          #   instead at the last size it was re-moded to, kept in
-                          #   ~/Library/Application Support/macrdp/last-session-size,
-                          #   so a returning client's first connect needs no re-mode
-                          #   (that first connect took ~16 s instead of <1 s). Delete
-                          #   the file to start at VD_WIDTH/VD_HEIGHT again.
+--width  / --height       # Override the mirror size. With --virtual-display both
+                          #   are required as fallback dimensions (VD_WIDTH and
+                          #   VD_HEIGHT). Add --no-client-resolution to fix the
+                          #   session at this size.
+--virtual-display         # Attach a display at the negotiated size after
+                          #   authentication and release it on disconnect.
+                          #   macOS may move windows as screens change. The
+                          #   display identity is reused across connections.
+--make-primary            # Give the virtual display the menu bar while connected.
+                          #   For automatic window gathering as well, use
+                          #   --main-display-while-connected instead.
 --hidpi                   # capture the primary display at backing (Retina) pixels
                           #   instead of logical points (~4x pixels; crisp; best
                           #   with H.264). Ignored with --width/--height
@@ -45,8 +48,8 @@ Useful CLI flags (see `src/main.rs::Args` for the full set):
                           #   client requests) is its PIXEL count; macOS lays the
                           #   UI out at half that in points — e.g. a client asking
                           #   for 3456x2168 gets a sharp desktop that looks like
-                          #   1728x1084. Set VD_WIDTH/VD_HEIGHT to twice the size
-                          #   you want the UI to look. Scales for session widths of
+                          #   1728x1084. Use twice the desired size in pixels for
+                          #   a fixed-size session. Scales for session widths of
                           #   ~1440-4096 px; outside that macOS runs it 1:1 (logged
                           #   as a warning). ~4x the pixels of the same apparent
                           #   size without it. Live resize and auto-adopt keep
@@ -132,17 +135,13 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   secondary click). 0 disables the idle trigger; the
                           #   per-connection reset still applies. Independent of
                           #   --map-ctrl-to-cmd.
---no-client-resolution    # Don't adopt the resolution the client requests at
-                          #   connect (the auto-adopt default). Auto-adopt
-                          #   applies on the mirror-primary path when no
-                          #   --width/--height/--hidpi is given, AND on
-                          #   --virtual-display (the vd is re-moded to the
-                          #   client's size; --width/--height are its initial
-                          #   size, not a pin). With this flag the session is
-                          #   served at the startup-resolved size (native
-                          #   display size, or the --width/--height vd size)
-                          #   and live client-driven resize is disabled too —
-                          #   it rides the same auto-adopt gate.
+--no-client-resolution    # Ignore both the client's initial resolution and live
+                          #   resize requests. Serve the configured virtual size
+                          #   or the native or configured size of the mirror.
+                          #   Without this flag the client controls the size on
+                          #   --virtual-display and when mirroring without
+                          #   --width/--height/--hidpi. In config.env use
+                          #   EXTRA_FLAGS="--no-client-resolution".
 --stretch                 # On the auto-size path, fill the client frame instead
                           #   of the default aspect-preserving letterbox/pillarbox.
                           #   No effect with --width/--height or matching aspect.
@@ -226,29 +225,22 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   which already do this. While it's on, a lock started at
                           #   the Mac draws on the virtual display, not the Mac's own
                           #   screen. Config: MAIN_DISPLAY_WHILE_CONNECTED=1.
---restore-windows-on-disconnect  # Make windows follow you between the local
-                          #   built-in screen and the remote virtual display
-                          #   (opt-in; needs --virtual-display: works in plain
-                          #   mode, multi-monitor included, and in the
-                          #   detach/capture/shield modes).
-                          #   By default the virtual display is process-lifetime,
-                          #   so on disconnect its windows stay stranded on the
-                          #   (now off-screen) virtual display — invisible on a
-                          #   laptop's built-in panel until you reconnect. With
-                          #   this flag, the last-client disconnect sweeps those
-                          #   windows back onto the built-in screen (Mac usable
-                          #   locally) and a reconnect auto-gathers them onto the
-                          #   virtual display the client sees (no Ctrl+Alt+G).
+--restore-windows-on-disconnect  # Gather windows onto the remote primary at connect
+                          #   and back onto the Mac's main screen on disconnect.
+                          #   Requires --virtual-display. Works in plain mode,
+                          #   with --multi-monitor and in all headless modes.
+                          #   This does not restore individual window positions.
+                          #   Without this flag macOS handles window placement
+                          #   when macrdp releases the virtual display.
                           #   Reuses the Ctrl+Alt+G gather machinery. Config:
                           #   RESTORE_WINDOWS_ON_DISCONNECT. macOS-only.
 --lock-on-disconnect      # EXPERIMENTAL. Lock the local macOS session when the last
                           #   RDP client genuinely disconnects (opt-in; needs
                           #   --detach-primary/--capture-primary/--shield-primary).
-                          #   Fires via `open ScreenSaverEngine.app` after the
-                          #   existing disconnect-confirmation grace PLUS an extra
-                          #   tunable safety buffer (default ~25s total) to reduce
-                          #   the chance of locking mid a blank-recovery self-heal
-                          #   reconnect, which can legitimately take up to ~12-15s.
+                          #   After releasing the physical screens macrdp waits
+                          #   25s by default before launching
+                          #   `open ScreenSaverEngine.app`. This allows time for
+                          #   automatic reconnects, which can take ~12-15s.
                           #   NOTE: the older `CGSession -suspend` menu-extra trick
                           #   no longer exists as of macOS 26 — ScreenSaverEngine is
                           #   the current mechanism, and it's only an actual
@@ -264,9 +256,8 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   holds the lock until it connects (capped at 30 s,
                           #   so an unauthenticated peer can only delay it).
                           #   MACRDP_LOCK_ON_DISCONNECT_DELAY_MS / config
-                          #   LOCK_ON_DISCONNECT_DELAY_MS (default 22500 — the extra
-                          #   buffer beyond the ~2.5s reactivation grace) tunes the
-                          #   safety margin: lower for a snappier lock at higher
+                          #   LOCK_ON_DISCONNECT_DELAY_MS (default 25000) sets
+                          #   this delay. Lower for a snappier lock at higher
                           #   false-positive risk, raise it on a slow/lossy link.
                           #   Verified on one machine, one macOS version; rests on a
                           #   private lock-state API. macOS-only.

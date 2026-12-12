@@ -12,7 +12,7 @@ Pass **`--hidpi`** to capture at the display's **backing (Retina) pixel resoluti
 
 - **Pair it with H.264 (the default).** H.264 compresses the higher resolution cleanly and the client downscales it sharply — that's the real "Retina remote desktop" experience. On the legacy bitmap path it just means 4× the bandwidth.
 - **mstsc feels laggy at HiDPI.** mstsc decodes 4× the pixels every frame and its ~2-frame presentation buffer now holds 4×-bigger frames, so responsiveness drops. **Thincast / FreeRDP stay snappy** — their H.264 decoders keep up. The server itself isn't the bottleneck (it encodes a 3024×1964 frame in ~10 ms, well inside the 60fps budget); the cost is client-side decode. Prefer a capable client if you want HiDPI.
-- Ignored when you pass explicit `--width`/`--height` (you've chosen the size) or with `--virtual-display` (already an explicit resolution).
+- With explicit `--width`/`--height`, macrdp ignores `--hidpi`. For a virtual display, use `--virtual-display-hidpi`. The display follows the client's resolution by default.
 
 Input and cursor are resolution-correct at any setting — clicks land precisely and the pointer stays normal-sized.
 
