@@ -45,7 +45,7 @@ enum ScreenshotRenderer {
         switch section {
         case .media: return 1360
         case .advanced: return 1640
-        case .display: return 960
+        case .display: return 1080
         case .connection: return 620
         default: return 560
         }
