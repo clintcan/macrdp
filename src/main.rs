@@ -37,7 +37,6 @@ mod h264_sps;
 mod health;
 mod input;
 mod keyboard_layout;
-mod last_size;
 mod local_socket;
 mod lock_activity;
 mod logging;
@@ -346,11 +345,9 @@ struct Args {
     #[arg(long)]
     allow_sleep: bool,
 
-    /// Attach a headless virtual display at --width × --height and serve
-    /// THAT to the RDP client instead of mirroring the user's primary
-    /// panel. Behaves like plugging in an external monitor — the local
-    /// screen stays untouched and you can keep working on the Mac
-    /// locally while the remote session uses its own desktop.
+    /// Attach a virtual display when an authenticated session starts and
+    /// release it on disconnect. It acts like an external monitor, so macOS
+    /// may move windows as the display is added, resized or removed.
     ///
     /// Requires --width and --height (the virtual display has no
     /// "native" size to fall back to). Backed by undocumented
@@ -389,10 +386,10 @@ struct Args {
     virtual_display_hidpi: Option<VdHidpiArg>,
 
     /// Promote the virtual display to be the system's primary display
-    /// for the duration of the run — the one with the menu bar, where
+    /// while connected — the one with the menu bar, where
     /// new app windows open. Use this when you want to drive the
     /// remote desktop as your "main" workspace (e.g. headless remote
-    /// use). Restored on clean exit; the underlying CGConfigure call is
+    /// use). Restored on disconnect; the underlying CGConfigure call is
     /// session-scoped so the layout also reverts on user logout if
     /// macrdp exits uncleanly (signal, crash). Only valid with
     /// --virtual-display.
@@ -442,11 +439,9 @@ struct Args {
 
     /// Make windows follow you between the local built-in screen and the
     /// remote virtual display (opt-in; needs --virtual-display, in plain mode
-    /// or a headless mode). By default the virtual display
-    /// is process-lifetime, so on disconnect its windows stay stranded on
-    /// the (now off-screen) virtual display — invisible on a laptop's
-    /// built-in panel until you reconnect. With this flag, the last-client
-    /// disconnect sweeps those windows back onto the built-in display (so
+    /// or a headless mode). macOS already rehomes windows on removal.
+    /// With this flag, the last-client
+    /// disconnect sweeps windows back onto the built-in display (so
     /// the Mac is usable locally), and a reconnect auto-gathers them onto
     /// the virtual display the client sees (so you don't need Ctrl+Alt+G).
     /// Reuses the same window-gather machinery as the Ctrl+Alt+G hotkey.
@@ -854,8 +849,8 @@ struct Args {
     /// rescaling it (client-side rescaling on mstsc costs typing latency and,
     /// with H.264, contributes to audio drift). Applies when mirroring
     /// the primary display without --width/--height/--hidpi, and on
-    /// --virtual-display (where the virtual display is re-moded to the
-    /// client's size — --width/--height are its initial size, not a pin).
+    /// --virtual-display (created at the negotiated size and resized
+    /// in place when requested; --width/--height are fallback values).
     /// Pass this to always serve the size resolved at startup (the Mac
     /// display's native size, or the --width/--height virtual display size)
     /// and let the client scale.
@@ -1357,6 +1352,37 @@ fn default_cert_dir() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join("Library/Application Support/macrdp"))
 }
 
+/// Prior builds cached a negotiated virtual size across launches. Retire
+/// only their two exact filenames and canonical WIDTHxHEIGHT records.
+/// Never touch display preferences, ICC profiles or other user settings.
+fn retire_display_size_cache(dir: &Path) {
+    fn retire(path: &Path) -> std::io::Result<()> {
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_file() || meta.len() > 12 {
+            return Ok(());
+        }
+        let data = fs::read_to_string(path)?;
+        let Some((w, h)) = data.trim_end().split_once('x') else {
+            return Ok(());
+        };
+        let (Ok(w), Ok(h)) = (w.parse::<u16>(), h.parse::<u16>()) else {
+            return Ok(());
+        };
+        if data == format!("{w}x{h}\n") {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    for name in ["last-session-size", "last-session-size.tmp"] {
+        if let Err(error) = retire(&dir.join(name)) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                warn!(%error, name, "could not remove the old virtual display size cache");
+            }
+        }
+    }
+}
+
 fn load_pem_cert_and_key(
     cert_path: &Path,
     key_path: &Path,
@@ -1732,13 +1758,6 @@ fn make_tls_acceptor(
     })
 }
 
-/// Spawn the session-transition watcher used by `--detach-primary`
-/// and `--capture-primary`. On the 0→≥1 client transition (after a
-/// short debounce that absorbs mstsc's cert-trust flap) it calls
-/// `install(vd_id)` and stows the returned guard in `slot`; on
-/// ≥1→0 it takes the guard back out and drops it (which is what
-/// runs the actual re-enable / release). Edge-triggered: changes
-/// between two non-zero counts are no-ops.
 /// cfg-safe wrapper around the macOS-only window-gather so the cross-platform
 /// overlay watcher compiles on Linux CI. Returns the number of windows moved.
 #[cfg(target_os = "macos")]
@@ -1750,7 +1769,7 @@ fn restore_gather_windows(_display_id: u32) -> usize {
     0
 }
 
-/// Extra safety buffer on top of the overlay watcher's `REACTIVATION_GRACE`
+/// Safety buffer after a real disconnect
 /// before `--lock-on-disconnect` actually locks the screen. Default chosen to
 /// clear the documented blank-recovery worst case (~12-15s drop-then-ARC-
 /// reconnect cycle, see docs/known-quirks.md) with real margin — a false-
@@ -1758,7 +1777,7 @@ fn restore_gather_windows(_display_id: u32) -> usize {
 /// unlocked a bit longer than strictly necessary after a genuine disconnect.
 /// Tunable via MACRDP_LOCK_ON_DISCONNECT_DELAY_MS / config
 /// LOCK_ON_DISCONNECT_DELAY_MS.
-const LOCK_ON_DISCONNECT_DELAY_DEFAULT_MS: u64 = 22_500; // + 2.5s grace ≈ 25s total
+const LOCK_ON_DISCONNECT_DELAY_DEFAULT_MS: u64 = 25_000; // Previously 22.5 s plus the 2.5 s overlay grace.
 
 fn parse_lock_on_disconnect_delay_ms(env_override: Option<&str>) -> u64 {
     env_override
@@ -2303,7 +2322,6 @@ async fn install_overlay<T>(
 #[allow(clippy::too_many_arguments)]
 fn spawn_primary_overlay_watcher<T: Send + 'static>(
     label: &'static str,
-    vd_id: u32,
     tracker: capture::SessionTracker,
     slot: Arc<std::sync::Mutex<Option<T>>>,
     install: fn(u32) -> Result<T>,
@@ -2312,10 +2330,8 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
     // Mac is usable locally) and auto-gather them onto the virtual display on
     // reconnect (so the client sees them without Ctrl+Alt+G). No-op otherwise.
     restore_windows: bool,
-    physical_main_id: u32,
-    // (--lock-on-disconnect) When set, lock the local session on a genuine
-    // last-client-disconnect (after an extra safety buffer beyond the
-    // REACTIVATION_GRACE poll above), holding it while a reconnect is still
+    // (--lock-on-disconnect) Lock after a safety buffer on a genuine
+    // last-client-disconnect, holding it while a reconnect is still
     // handshaking (see lock_activity). None = feature off.
     lock_on_disconnect: Option<Arc<lock_activity::ConnectionActivity>>,
     // (--auto-unlock) When true, try to unlock the local session on
@@ -2343,51 +2359,65 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
         // don't kick off a 10-second blocking install for a session
         // that's already gone.
         const CONNECT_DEBOUNCE: Duration = Duration::from_millis(750);
-        // Disconnect-side flap absorber. A core deactivation–reactivation (a live
-        // resize on maximize, or blank recovery) briefly drops the session count
-        // to 0 and right back to 1 as the vendored server drops the old
-        // `CountedUpdates` and builds a new one — a flap, not a real disconnect.
-        // Without absorbing it, the headless `CapturedPrimary` drops (restore
-        // gamma) and re-engages (re-blank) on every resize — a visible flicker,
-        // and the session re-cycle restarts audio. The gap is VARIABLE (observed
-        // ~0.5–0.9 s) because it includes the virtual-display re-mode, which
-        // blocks a variable amount — so a single fixed sleep can't reliably cover
-        // it. Instead POLL for the session to come back, up to REACTIVATION_GRACE,
-        // and skip the teardown as soon as it does; only a count that STAYS 0 for
-        // the whole window is a real disconnect (then teardown is delayed by at
-        // most the grace — a couple seconds of extra gamma-blank, harmless).
-        const REACTIVATION_GRACE: Duration = Duration::from_millis(2500);
-        const REACTIVATION_POLL: Duration = Duration::from_millis(75);
         let mut was_zero = true;
         let mut installed_at: Option<Instant> = None;
         loop {
             tracker.notify.notified().await;
-            let count = tracker.count.load(Ordering::SeqCst);
-            let now_zero = count == 0;
-            info!(label, was_zero, now_zero, count, "overlay watcher woke");
+            // Setup, restore and release all use this gate. Never let an old
+            // disconnect release a display underneath a reactivation or reconnect.
+            // Drop the gate during the debounce so a new setup can run.
+            let wait = {
+                let displays = tracker.displays.lock().await;
+                if displays.is_none() {
+                    continue;
+                }
+                if tracker.count.load(Ordering::SeqCst) == 0 {
+                    installed_at.map(|t| ENGAGED_SETTLE.saturating_sub(t.elapsed()))
+                } else if was_zero && label != "plain" {
+                    Some(CONNECT_DEBOUNCE)
+                } else {
+                    None
+                }
+            };
+            if let Some(delay) = wait.filter(|d| !d.is_zero()) {
+                if was_zero {
+                    // Consume duplicate setup notifications without skipping
+                    // the debounce. A leave should release the display promptly.
+                    let until = tokio::time::Instant::now() + delay;
+                    while tracker.count.load(Ordering::SeqCst) > 0 {
+                        if tokio::time::timeout_at(until, tracker.notify.notified())
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                } else {
+                    tokio::time::sleep(delay).await;
+                }
+            }
+            let mut displays = tracker.displays.lock().await;
+            let Some(session) = displays.as_ref() else {
+                continue;
+            };
+            let physical_main_id = session.physical_main;
+            let now_zero = tracker.count.load(Ordering::SeqCst) == 0;
             match (was_zero, now_zero) {
                 (true, false) => {
-                    tokio::time::sleep(CONNECT_DEBOUNCE).await;
-                    if tracker.count.load(Ordering::SeqCst) == 0 {
-                        info!(
-                            label,
-                            "connection flapped during debounce — skipping install"
-                        );
-                        // Undo what the connection did before the guard was
-                        // installed (--main-display-while-connected arranges
-                        // the displays as the capture starts).
-                        if let Some(cleanup) = on_flap {
-                            tokio::task::spawn_blocking(cleanup);
-                        }
-                        was_zero = true;
-                        continue;
-                    }
-                    match install_overlay(label, install, virtual_display::current_id(vd_id)).await
-                    {
+                    let vd_id = session.id();
+                    match install_overlay(label, install, vd_id).await {
                         Ok(ovr) => {
-                            installed_at = Some(Instant::now());
+                            if matches!(label, "detach" | "capture") {
+                                installed_at = Some(Instant::now());
+                            }
                             info!(label, "RDP client connected");
                             *slot.lock().expect("overlay mutex poisoned") = Some(ovr);
+                            if tracker.count.load(Ordering::SeqCst) == 0 {
+                                // A slow engage can outlive its connection.
+                                // Handle its queued leave without gathering or unlocking.
+                                was_zero = false;
+                                continue;
+                            }
                             // (--restore-windows-on-disconnect) Auto-gather any
                             // windows stranded on the built-in panel (e.g. swept
                             // there by a previous disconnect) onto the virtual
@@ -2463,44 +2493,12 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                         ),
                     }
                 }
-                (false, true) => {
-                    // Absorb a transient count→0: a core deactivation–reactivation
-                    // (a live resize on maximize, or blank recovery) flaps 1→0→1
-                    // as the vendored server rebuilds `CountedUpdates`. Poll for
-                    // the session to come back (up to REACTIVATION_GRACE); if it
-                    // does, keep the headless overlay engaged so it doesn't drop +
-                    // re-capture (the visible flicker) and doesn't restart audio.
-                    // Only a count that STAYS 0 for the whole window is a real
-                    // disconnect. `was_zero` is left false on the skip (overlay
-                    // still engaged), so the paired count→1 `enter` notification
-                    // lands as a no-op (false, false).
-                    let deadline = Instant::now() + REACTIVATION_GRACE;
-                    let mut came_back = false;
-                    while Instant::now() < deadline {
-                        tokio::time::sleep(REACTIVATION_POLL).await;
-                        if tracker.count.load(Ordering::SeqCst) > 0 {
-                            came_back = true;
-                            break;
-                        }
-                    }
-                    if came_back {
-                        info!(
-                            label,
-                            "session flapped during grace (reactivation) — keeping \
-                             headless overlay engaged"
-                        );
-                        continue;
-                    }
-                    if let Some(installed) = installed_at {
-                        let elapsed = installed.elapsed();
-                        if elapsed < ENGAGED_SETTLE {
-                            let wait = ENGAGED_SETTLE - elapsed;
-                            info!(
-                                label,
-                                ?wait,
-                                "waiting for WindowServer to settle before disengaging"
-                            );
-                            tokio::time::sleep(wait).await;
+                (_, true) => {
+                    // A failed setup or a client leaving during debounce may
+                    // have moved the displays but never installed its guard.
+                    if was_zero {
+                        if let Some(cleanup) = on_flap {
+                            cleanup();
                         }
                     }
                     if let Some(ovr) = slot.lock().expect("overlay mutex poisoned").take() {
@@ -2575,12 +2573,8 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                                 }
                             });
                         }
-                        // (--lock-on-disconnect) Lock the local session after an
-                        // EXTRA safety buffer on top of the REACTIVATION_GRACE poll
-                        // above. That poll only absorbs a fast in-place flap (a core
-                        // reactivation); it can't distinguish a genuine disconnect
-                        // from blank-recovery's slower fallback (a full connection
-                        // drop + ARC auto-reconnect, documented up to ~12-15s worst
+                        // (--lock-on-disconnect) Allow enough time for blank
+                        // recovery (a full reconnect, up to ~12-15 s in the worst
                         // case) — so this waits longer still and re-checks
                         // `tracker.count` before actually locking, canceling if the
                         // session came back. Off-thread so the watcher loop isn't
@@ -2689,6 +2683,10 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                             });
                         }
                     }
+                    // All overlay guards above need their virtual display
+                    // alive to restore the physical panels. Release it last.
+                    drop(displays.take());
+                    tracker.released.notify_waiters();
                 }
                 _ => {}
             }
@@ -2711,8 +2709,8 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
 ///
 /// **Important:** this is applied to tokio worker threads ONLY, not to
 /// the main thread. An earlier attempt boosted the main thread too;
-/// `CGVirtualDisplay initWithDescriptor:` runs on that thread, and
-/// boosting it broke SCK's display enumeration — SCK couldn't see the
+/// `CGVirtualDisplay initWithDescriptor:` used to run on that thread,
+/// and boosting it broke SCK's display enumeration — SCK couldn't see the
 /// freshly-registered virtual display for up to a minute on mstsc
 /// connection attempts. Workers-only works because the actual async
 /// work happens on workers; main thread just sits in
@@ -3171,9 +3169,7 @@ fn args_from_config(path: &Path) -> Result<Args> {
         // on disconnect (macOS 26.x won't do it in-process), restart under
         // launchd to restore it. Env-read at the disconnect edge.
         ("DETACH_RESTART_ON_STUCK", "MACRDP_DETACH_RESTART_ON_STUCK"),
-        // Extra safety-buffer delay (--lock-on-disconnect) on top of the
-        // overlay watcher's REACTIVATION_GRACE before actually locking the
-        // screen. Env-read at the disconnect edge via lock_on_disconnect_delay_ms().
+        // Safety-buffer delay (--lock-on-disconnect) before locking the screen. Env-read at the disconnect edge via lock_on_disconnect_delay_ms().
         (
             "LOCK_ON_DISCONNECT_DELAY_MS",
             "MACRDP_LOCK_ON_DISCONNECT_DELAY_MS",
@@ -3688,33 +3684,23 @@ async fn async_main() -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     tracing::warn!("Built for a non-macOS target — capture is a static-rectangle stub.");
 
-    // Allocate the virtual display BEFORE anything else queries SCK, so
-    // it's visible in SCShareableContent's enumeration when capture
-    // resolves the displayID. Held in main's scope so its Drop runs on
-    // normal exit (signal-driven exit goes through std::process::exit
-    // and skips Drop, but macOS reaps virtual displays when the owning
-    // process dies, so cleanup still happens — just not via Drop).
-    // Arc<Mutex<>> because the display is shared with `CaptureDisplay` for
-    // live client-driven resize: the capture side re-modes it via
-    // `VirtualDisplay::resize` when the client's window size changes. This
-    // scope still holds a clone for the lifetime/teardown semantics
-    // described above.
-    // Capture the built-in/physical main display id BEFORE the virtual display
-    // exists — at this point CGMainDisplayID is the physical panel (the vd is
-    // created next and, under --capture-primary, only becomes main mid-session).
-    // Used as the sweep target for --restore-windows-on-disconnect. macOS-only.
-    #[cfg(target_os = "macos")]
-    let physical_main_id: u32 = core_graphics::display::CGDisplay::main().id;
-    #[cfg(not(target_os = "macos"))]
-    let physical_main_id: u32 = 0;
-    main_display::set_physical_main(physical_main_id);
-
-    // Where the last session size is remembered (virtual display with
-    // client-resolution auto-adopt only; src/last_size.rs).
-    let last_size_path = (args.virtual_display && !args.no_client_resolution)
-        .then(default_cert_dir)
-        .and_then(Result::ok)
-        .map(|dir| last_size::path_in(&dir));
+    // Keep only the configured fallback size while idle. Creation waits
+    // until the accepted session has negotiated its size and HiDPI scale.
+    let configured_virtual_size = if args.virtual_display {
+        let width = args
+            .width
+            .ok_or_else(|| anyhow!("--virtual-display requires --width"))?;
+        let height = args
+            .height
+            .ok_or_else(|| anyhow!("--virtual-display requires --height"))?;
+        if let Ok(dir) = default_cert_dir() {
+            retire_display_size_cache(&dir);
+        }
+        virtual_display::set_panel_size_px(u32::from(width), u32::from(height));
+        Some((width, height))
+    } else {
+        None
+    };
 
     // The client's desktop scale factor, filled by the server per connection;
     // only consulted (and only wired to the server) for --virtual-display-hidpi=auto.
@@ -3724,91 +3710,6 @@ async fn async_main() -> Result<()> {
         Some(VdHidpiArg::On) => virtual_display::HidpiPolicy::On,
         Some(VdHidpiArg::Auto) => virtual_display::HidpiPolicy::Auto(client_scale_factor.clone()),
     };
-    let virtual_display: Option<Arc<std::sync::Mutex<virtual_display::VirtualDisplay>>> =
-        if args.virtual_display {
-            let w = args
-                .width
-                .ok_or_else(|| anyhow!("--virtual-display requires --width"))?;
-            let h = args
-                .height
-                .ok_or_else(|| anyhow!("--virtual-display requires --height"))?;
-            // With client-resolution auto-adopt, start at the size the last
-            // client was served, so its next first connect needs no re-mode
-            // (src/last_size.rs).
-            let remembered = last_size_path.as_deref().and_then(|p| {
-                last_size::load(p, args.max_client_size.unwrap_or(DEFAULT_MAX_CLIENT_SIZE))
-            });
-            // A HiDPI panel's shape stays that of the configured size.
-            virtual_display::set_panel_size_px(u32::from(w), u32::from(h));
-            let configured = (w, h);
-            let (w, h) = match remembered {
-                Some((rw, rh)) if (rw, rh) != (w, h) => {
-                    info!(
-                        width = rw,
-                        height = rh,
-                        configured_width = w,
-                        configured_height = h,
-                        "virtual display starts at the last session's size"
-                    );
-                    (rw, rh)
-                }
-                _ => (w, h),
-            };
-            // 60 Hz: real displays bottom out around 24 Hz. Refresh rate is
-            // metadata here (capture cadence is governed by --fps); pass a
-            // safe value so CGVirtualDisplay doesn't reject the mode.
-            // Before any client: --width/--height are Retina pixels (the UI at
-            // half that), for `auto` too. Each connection then picks its own
-            // UI scale in `CaptureDisplay::sync_virtual_display`.
-            let create = |(w, h): (u16, u16)| {
-                virtual_display::VirtualDisplay::new(
-                    u32::from(w),
-                    u32::from(h),
-                    60,
-                    vd_hidpi.capable(),
-                    if vd_hidpi.capable() { 2 } else { 1 },
-                )
-            };
-            // The remembered size came from a client: if the display can't be
-            // created at it, forget it and use the configured size, rather
-            // than failing every start until someone deletes the file.
-            let vd = match create((w, h)) {
-                Ok(vd) => vd,
-                Err(e) if (w, h) != configured => {
-                    warn!(
-                        error = format!("{e:#}"),
-                        width = w,
-                        height = h,
-                        "couldn't create the virtual display at the last session's size; \
-                         using the configured size"
-                    );
-                    if let Some(p) = last_size_path.as_deref() {
-                        let _ = std::fs::remove_file(p);
-                    }
-                    create(configured).context("attaching virtual display")?
-                }
-                Err(e) => return Err(e).context("attaching virtual display"),
-            };
-            info!(
-                display_id = vd.display_id(),
-                origin = ?vd.origin_pts(),
-                size = ?vd.size_pts(),
-                hidpi = virtual_display::is_hidpi_virtual_display(vd.display_id()),
-                "virtual display attached — the RDP session uses this surface; \
-                 your primary panel is untouched"
-            );
-            Some(Arc::new(std::sync::Mutex::new(vd)))
-        } else {
-            None
-        };
-
-    // --detach-primary / --capture-primary are lazy: the headless
-    // mechanism is only engaged once a client actually connects. A
-    // session-transition watcher installs the corresponding RAII
-    // guard on 0→≥1 client transitions and drops it on ≥1→0. Both
-    // flags subsume --make-primary (each puts the virtual display
-    // at (0,0)), so if both are set, only the lazy path runs.
-
     let session_tracker = capture::SessionTracker::default();
     let headless = args.detach_primary || args.capture_primary || args.shield_primary;
     // (--lock-on-disconnect) Connection activity the pending lock consults so
@@ -3825,142 +3726,74 @@ async fn async_main() -> Result<()> {
         warn!("--auto-unlock has no effect under --skip-auth; ignoring");
     }
     if args.detach_primary {
-        let vd_id = virtual_display
-            .as_ref()
-            .expect("checked above when --detach-primary")
-            .lock()
-            .expect("virtual display mutex poisoned")
-            .display_id();
         spawn_primary_overlay_watcher(
             "detach",
-            vd_id,
             session_tracker.clone(),
             detached_primary.clone(),
             virtual_display::DetachedPrimary::install,
             args.restore_windows_on_disconnect,
-            physical_main_id,
             lock_activity.clone(),
             Arc::clone(&password),
             auto_unlock,
             None,
         );
     } else if args.capture_primary {
-        let vd_id = virtual_display
-            .as_ref()
-            .expect("checked above when --capture-primary")
-            .lock()
-            .expect("virtual display mutex poisoned")
-            .display_id();
         spawn_primary_overlay_watcher(
             "capture",
-            vd_id,
             session_tracker.clone(),
             captured_primary.clone(),
             virtual_display::CapturedPrimary::install,
             args.restore_windows_on_disconnect,
-            physical_main_id,
             lock_activity.clone(),
             Arc::clone(&password),
             auto_unlock,
             None,
         );
     } else if args.shield_primary {
-        let vd_id = virtual_display
-            .as_ref()
-            .expect("checked above when --shield-primary")
-            .lock()
-            .expect("virtual display mutex poisoned")
-            .display_id();
         spawn_primary_overlay_watcher(
             "shield",
-            vd_id,
             session_tracker.clone(),
             shielded_primary.clone(),
             virtual_display::ShieldedPrimary::install,
             args.restore_windows_on_disconnect,
-            physical_main_id,
             lock_activity.clone(),
             Arc::clone(&password),
             auto_unlock,
             None,
         );
-    } else if args.virtual_display
-        && (args.restore_windows_on_disconnect || args.main_display_while_connected)
-    {
-        // Plain --virtual-display: nothing to install on connect; the watcher
-        // moves windows (onto the virtual display on connect, back to the Mac's
-        // screen on disconnect) and, with --main-display-while-connected, gives
-        // the main display back on disconnect (src/main_display.rs; the session
-        // arrangement itself happens when its displays are set up). Lock and
-        // auto-unlock stay headless-only.
-        let vd_id = virtual_display
-            .as_ref()
-            .expect("checked: --virtual-display")
-            .lock()
-            .expect("virtual display mutex poisoned")
-            .display_id();
+    } else if args.main_display_while_connected {
+        spawn_primary_overlay_watcher(
+            "windows",
+            session_tracker.clone(),
+            Arc::new(std::sync::Mutex::new(None::<main_display::Guard>)),
+            main_display::Guard::install,
+            true,
+            None,
+            Arc::clone(&password),
+            false,
+            Some(main_display::restore),
+        );
+    } else if args.virtual_display {
         fn no_overlay(_vd_id: u32) -> Result<()> {
             Ok(())
         }
-        if args.main_display_while_connected {
-            spawn_primary_overlay_watcher(
-                "windows",
-                vd_id,
-                session_tracker.clone(),
-                Arc::new(std::sync::Mutex::new(None::<main_display::Guard>)),
-                main_display::Guard::install,
-                // Windows open on the virtual display while it's main; bring
-                // them back to the Mac's screen on disconnect (and onto the
-                // virtual display on connect), or they'd be stranded there.
-                true,
-                physical_main_id,
-                None,
-                Arc::clone(&password),
-                false,
-                Some(main_display::restore),
-            );
-        } else {
-            spawn_primary_overlay_watcher(
-                "windows",
-                vd_id,
-                session_tracker.clone(),
-                Arc::new(std::sync::Mutex::new(None::<()>)),
-                no_overlay,
-                true,
-                physical_main_id,
-                None,
-                Arc::clone(&password),
-                false,
-                None,
-            );
-        }
-        if args.make_primary {
+        spawn_primary_overlay_watcher(
+            if args.restore_windows_on_disconnect {
+                "windows"
+            } else {
+                "plain"
+            },
+            session_tracker.clone(),
+            Arc::new(std::sync::Mutex::new(None::<()>)),
+            no_overlay,
+            args.restore_windows_on_disconnect,
+            None,
+            Arc::clone(&password),
+            false,
+            None,
+        );
+        if args.make_primary && args.restore_windows_on_disconnect {
             warn!("--make-primary is ignored with --restore-windows-on-disconnect in plain mode");
-        }
-    } else if args.make_primary {
-        let vd_id = virtual_display
-            .as_ref()
-            .expect("checked above when --make-primary")
-            .lock()
-            .expect("virtual display mutex poisoned")
-            .display_id();
-        match virtual_display::PrimaryOverride::install(vd_id)
-            .context("promoting virtual display to primary")?
-        {
-            Some(ovr) => {
-                info!(
-                    "virtual display promoted to primary — menu bar and new \
-                     windows move there. Original layout restored on exit \
-                     (or at next logout)."
-                );
-                *primary_override.lock().expect("override mutex poisoned") = Some(ovr);
-            }
-            None => {
-                info!(
-                    "virtual display is already the system primary (macOS \
-                     auto-placed it at origin) — no override needed"
-                );
-            }
         }
     }
 
@@ -3983,46 +3816,9 @@ async fn async_main() -> Result<()> {
         key_der: udp_key_der,
     } = make_tls_acceptor(&cert_dir, args.cert.as_deref(), args.key.as_deref())?;
 
-    // Resolve desktop dimensions + geometry. Three paths:
-    //   - virtual display: width/height are already enforced as required
-    //     above; geometry comes from the vdisplay's CGDisplayBounds.
-    //   - primary panel, no --width/--height override: query SCK for
-    //     native size and use CGDisplay::main() for the point-space bounds.
-    //   - primary panel with override: use the override + main geometry.
-    let (width, height, capture_display_id, screen_size_pts) = if let Some(vd) = &virtual_display {
-        let vd = vd.lock().expect("virtual display mutex poisoned");
-        // The size the display was created at: the last session's (see
-        // last_size.rs) or --width/--height, both required earlier.
-        let (w, h) = match vd.mode_px() {
-            (pw, ph) if pw > 0 && ph > 0 => (
-                u16::try_from(pw).unwrap_or(u16::MAX),
-                u16::try_from(ph).unwrap_or(u16::MAX),
-            ),
-            _ => (
-                args.width
-                    .expect("checked above when --virtual-display set"),
-                args.height
-                    .expect("checked above when --virtual-display set"),
-            ),
-        };
-        // Re-query CGDisplayBounds rather than trusting the cached
-        // values from VirtualDisplay creation: if --make-primary
-        // moved the display to (0, 0), the cached size is fine but
-        // we want a fresh read for parity with the input handler.
-        #[cfg(target_os = "macos")]
-        let size = {
-            let b = core_graphics::display::CGDisplay::new(vd.display_id()).bounds();
-            (b.size.width, b.size.height)
-        };
-        #[cfg(not(target_os = "macos"))]
-        let size = vd.size_pts();
-        info!(
-            width = w,
-            height = h,
-            display_id = vd.display_id(),
-            "desktop size (virtual display)"
-        );
-        (w, h, Some(vd.display_id()), size)
+    // The actual virtual geometry becomes available at capture setup.
+    let (width, height, screen_size_pts) = if let Some((w, h)) = configured_virtual_size {
+        (w, h, (f64::from(w), f64::from(h)))
     } else {
         let detected = primary_display_size().await?;
         let mut w = args
@@ -4064,7 +3860,7 @@ async fn async_main() -> Result<()> {
             info!(width = w, height = h, "desktop size (no display detected)");
         }
         let (_origin, size) = primary_screen_geometry();
-        (w, h, None, size)
+        (w, h, size)
     };
 
     // Frame rate: explicit --fps wins; otherwise 60 for H.264 (mstsc holds a
@@ -4181,9 +3977,9 @@ async fn async_main() -> Result<()> {
 
     #[cfg(target_os = "macos")]
     let _hud_helper = if args.app_switcher_hud {
-        let did =
-            capture_display_id.unwrap_or_else(|| core_graphics::display::CGDisplay::main().id);
-        crate::switcher_hud::set_display_id(did);
+        if !args.virtual_display {
+            crate::switcher_hud::set_display_id(core_graphics::display::CGDisplay::main().id);
+        }
         spawn_hud_helper()
     } else {
         None
@@ -4275,21 +4071,10 @@ async fn async_main() -> Result<()> {
         auto_size,
         stretch: args.stretch,
         fps,
-        display_id: capture_display_id,
+        display_id: None,
         screen_size_pts,
-        // Virtual-display sessions drive the cursor into the virtual display's
-        // off-panel coordinate region; warp it back to the primary on
-        // disconnect so the local Mac mouse isn't stranded.
-        warp_cursor_home: virtual_display.is_some(),
         cursor_scale: args.cursor_scale,
-        // Only attach the tracker when the watchdog needs it. Saves
-        // a useless atomic increment/decrement per session otherwise.
-        // Headless modes, and plain --virtual-display with
-        // --restore-windows-on-disconnect, count sessions for their watcher.
-        session_tracker: (headless
-            || (args.virtual_display
-                && (args.restore_windows_on_disconnect || args.main_display_while_connected)))
-            .then(|| session_tracker.clone()),
+        session_tracker: args.virtual_display.then(|| session_tracker.clone()),
         headless,
         #[cfg(target_os = "macos")]
         gfx: gfx.clone(),
@@ -4307,19 +4092,14 @@ async fn async_main() -> Result<()> {
             Some(ironrdp_server::DesktopSize { width, height })
         },
         suppress_next_adopt: Arc::clone(&suppress_next_adopt),
-        // Shared so a live client resize can re-mode the display; None on
-        // the mirror-primary path (no virtual display to re-mode).
-        virtual_display: virtual_display.clone(),
+        virtual_display: None,
         vd_hidpi: vd_hidpi.clone(),
         session_layout: session_layout.clone(),
-        last_size_path: last_size_path.clone(),
         active_monitors: active_monitors.clone(),
-        extra_displays: args.multi_monitor.then(|| {
-            Arc::new(std::sync::Mutex::new(
-                multi_monitor::ExtraDisplays::default()
-                    .with_main_while_connected(args.main_display_while_connected),
-            ))
-        }),
+        multi_monitor: args.multi_monitor,
+        extra_displays: None,
+        promotion: (args.make_primary && !headless && !args.restore_windows_on_disconnect)
+            .then_some(primary_override),
         main_display_while_connected: args.main_display_while_connected,
         pointer_ui_scale: Arc::new(std::sync::atomic::AtomicU32::new(vd_hidpi.ui_scale())),
         // Shared so a live re-mode can re-assert the gamma blanking (a re-mode
@@ -4343,7 +4123,7 @@ async fn async_main() -> Result<()> {
     let keyboard_layout_klid: crate::input::SharedKeyboardLayout = Default::default();
     let input_handler = MacInputHandler::new(
         desktop_size.clone(),
-        capture_display_id,
+        args.virtual_display.then(|| session_tracker.target.clone()),
         click_signal,
         args.keyboard_layout.clone(),
         Some(keyboard_layout_klid.clone()),
@@ -4371,7 +4151,7 @@ async fn async_main() -> Result<()> {
         // Bind audio to the same display the video captures so --detach-primary
         // / --capture-primary (which disable/capture the physical panel) don't
         // kill the audio stream's content source.
-        capture_display_id,
+        args.virtual_display.then(|| session_tracker.target.clone()),
     ));
 
     // with_hybrid advertises HYBRID | HYBRID_EX so clients run CredSSP/NLA
@@ -4453,6 +4233,9 @@ async fn async_main() -> Result<()> {
         ))));
     }
     hooks.push(Box::new(display_awake::AwakeHook));
+    if args.virtual_display {
+        hooks.push(Box::new(session_tracker));
+    }
     if let Some(activity) = &lock_activity {
         hooks.push(Box::new(lock_activity::ActivityHook(Arc::clone(activity))));
     }
@@ -5005,6 +4788,28 @@ mod config_tests {
         assert!(args.keychain);
         // EXTRA_FLAGS is parsed as real CLI tokens.
         assert_eq!(args.fps, Some(30));
+    }
+
+    #[test]
+    fn retire_only_recognized_virtual_size_files() {
+        let dir =
+            std::env::temp_dir().join(format!("macrdp-retire-display-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let cache = dir.join("last-session-size");
+        let tmp = dir.join("last-session-size.tmp");
+        let other = dir.join("config.env");
+        for path in [&cache, &tmp, &other] {
+            fs::write(path, "2048x1536\n").unwrap();
+        }
+        retire_display_size_cache(&dir);
+        assert!(!cache.exists() && !tmp.exists() && other.exists());
+        fs::write(&cache, "keep\n").unwrap();
+        std::os::unix::fs::symlink(&other, &tmp).unwrap();
+        retire_display_size_cache(&dir);
+        assert!(tmp.is_symlink());
+        assert_eq!(fs::read_to_string(&cache).unwrap(), "keep\n");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "2048x1536\n");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

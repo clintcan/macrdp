@@ -66,14 +66,14 @@ fn lock_inner(inner: &std::sync::Mutex<macos::Inner>) -> std::sync::MutexGuard<'
 impl MacInputHandler {
     /// `target_display_id` identifies the macOS display we're posting
     /// events into: `None` means the current primary panel; `Some(id)`
-    /// is the `CGDirectDisplayID` we should re-query bounds for on
+    /// follows the session display whose bounds we should re-query on
     /// every event. Re-querying matters because the target's global
     /// origin can move *after* this handler is constructed — e.g.
     /// `--detach-primary` disables the built-in panel mid-session,
     /// which shifts the virtual display to `(0, 0)`.
     pub fn new(
         desktop_size: crate::capture::SharedDesktopSize,
-        target_display_id: Option<u32>,
+        target_display_id: Option<crate::virtual_display::DisplayTarget>,
         click_signal: Option<crate::capture::ClickSignal>,
         keyboard_layout: Option<String>,
         keyboard_layout_klid: Option<SharedKeyboardLayout>,
@@ -1373,7 +1373,7 @@ mod macos {
         // see `target_bounds`) so a mid-session bounds change (e.g.
         // --detach-primary disabling the built-in mid-flight) doesn't
         // strand events on stale coords.
-        target_display_id: Option<u32>,
+        target_display_id: Option<crate::virtual_display::DisplayTarget>,
         /// --multi-monitor: the monitors and their displays, when a
         /// multi-monitor session is being served (see `move_to`).
         pub(super) active_monitors: crate::multi_monitor::ActiveMonitors,
@@ -1460,7 +1460,7 @@ mod macos {
 
     impl Inner {
         pub fn new(
-            target_display_id: Option<u32>,
+            target_display_id: Option<crate::virtual_display::DisplayTarget>,
             keyboard_layout: Option<&str>,
             klid_handle: Option<super::SharedKeyboardLayout>,
         ) -> Result<Self> {
@@ -1564,8 +1564,8 @@ mod macos {
                     return b;
                 }
             }
-            let d = match self.target_display_id {
-                Some(id) => CGDisplay::new(crate::virtual_display::current_id(id)),
+            let d = match self.target_display_id.as_ref() {
+                Some(target) => CGDisplay::new(target.id().unwrap_or(0)),
                 None => CGDisplay::main(),
             };
             let b = d.bounds();
@@ -1576,6 +1576,16 @@ mod macos {
         }
 
         pub fn keyboard(&mut self, event: KeyboardEvent) {
+            // With fast connect, input may arrive before capture. Don't
+            // post it to the physical desktop during virtual display setup.
+            if !matches!(event, KeyboardEvent::Synchronize(_))
+                && self
+                    .target_display_id
+                    .as_ref()
+                    .is_some_and(|t| !t.is_ready())
+            {
+                return;
+            }
             mark_input_activity();
             self.resync_modifiers_if_stale();
             match event {
@@ -1703,6 +1713,8 @@ mod macos {
         /// then finds nothing left. Nothing from the previous connection is
         /// live, so none of it is worth keeping.
         pub fn release_all(&mut self, why: &'static str) {
+            // A fast reconnect can create a new display inside the bounds TTL.
+            self.cached_bounds = None;
             let buttons = [self.left_down, self.right_down, self.middle_down];
             let mods = self.mods.cg_flags().bits();
             let had_mods = self.mods.any_held();
@@ -2223,8 +2235,11 @@ mod macos {
             // either OS. Only acts when there's a virtual display to gather onto;
             // runs off-thread so input never stalls.
             if ctrl && opt && !cmd && vk == VK_G {
-                if let Some(id) = self.target_display_id {
-                    let id = crate::virtual_display::current_id(id);
+                if let Some(id) = self
+                    .target_display_id
+                    .as_ref()
+                    .and_then(crate::virtual_display::DisplayTarget::id)
+                {
                     std::thread::spawn(move || {
                         let moved = gather_windows_onto_display(id);
                         tracing::info!(
@@ -2428,6 +2443,15 @@ mod macos {
             desktop_h: u16,
             letterbox: bool,
         ) {
+            // With fast connect, input may arrive before capture. Don't
+            // post it to the physical desktop during virtual display setup.
+            if self
+                .target_display_id
+                .as_ref()
+                .is_some_and(|t| !t.is_ready())
+            {
+                return;
+            }
             mark_input_activity();
             self.resync_modifiers_if_stale();
             match event {
@@ -2523,6 +2547,9 @@ mod macos {
         /// reach the screen edge at all.
         fn move_rel(&mut self, dx: i32, dy: i32) {
             let (ox, oy, sw, sh) = self.target_bounds();
+            if sw < 1.0 || sh < 1.0 {
+                return;
+            }
             let sx = (self.last_x + f64::from(dx)).clamp(ox, ox + sw - 1.0);
             let sy = (self.last_y + f64::from(dy)).clamp(oy, oy + sh - 1.0);
             self.post_move(sx, sy);

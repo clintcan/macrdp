@@ -347,8 +347,9 @@ private struct DisplayTab: View {
         Form {
             Section("Virtual display") {
                 Toggle("Headless virtual display", isOn: model.boolBinding("VIRTUAL_DISPLAY"))
-                Text("Serves a headless display at the resolution below instead of mirroring the "
-                    + "physical panel — the local Mac screen stays free.")
+                Text("Creates a display when a client connects and removes it on disconnect. "
+                    + "By default it follows the client's resolution, including live changes. "
+                    + "The size below applies when the client gives no size or resizing is disabled.")
                     .font(.caption).foregroundColor(.secondary)
                 Picker("Resolution", selection: Binding(
                     get: { model.resolution }, set: { model.setResolution($0) })) {

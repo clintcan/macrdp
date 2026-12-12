@@ -11,6 +11,8 @@
 
 #[cfg(target_os = "macos")]
 mod private_api;
+mod session;
+pub use session::{AttachedDisplays, DisplayTarget};
 
 #[cfg(target_os = "macos")]
 pub use macos::{
@@ -101,10 +103,9 @@ pub fn scale_wants_hidpi(desktop_scale_factor: u32) -> bool {
 /// initial size.
 /// The pixel size a HiDPI panel's millimetre geometry is derived from, when
 /// it shouldn't follow the creation size: macrdp sets it to the configured
-/// `VD_WIDTH`x`VD_HEIGHT` because the display is created at the last client's
-/// size (src/last_size.rs), and a portrait or unusual-aspect client would
-/// otherwise fix a panel shape that keeps later Retina clients out of the 2x
-/// pixel-density band for the whole process.
+/// `VD_WIDTH`x`VD_HEIGHT` because the display is created at the client's
+/// negotiated size, and a portrait or unusual-aspect client could otherwise
+/// fix a panel shape outside the 2x pixel-density band.
 static PANEL_SIZE_PX: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
 
 /// See [`PANEL_SIZE_PX`]. Only the first call counts.
@@ -156,16 +157,13 @@ impl DisplayIdentity {
     }
 }
 
-/// The serial of this process's main virtual display, once it exists (0 before).
-static DISPLAY_SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
 /// The serial a user's macrdp gives its main virtual display: the same on every
 /// start, so macOS recognises the display it already knows. It used to be the pid,
 /// and macOS keeps what it learns about each display for good (a ColorSync profile
 /// in `/Library/ColorSync/Profiles/Displays`, its stored mode and arrangement), so
 /// every start added a display macOS had never seen: a Mac mini had 164 macrdp
 /// profiles. The user id keeps two accounts' servers (fast user switching) apart.
-/// Bit 20 keeps it above every macOS pid (at most 99 999), the per-process fallback,
+/// Bit 20 keeps it above every old pid-based serial (at most 99 999)
 /// and below 2^24, so [`crate::multi_monitor::extra_serial`] can put an index in the
 /// top byte.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -173,23 +171,10 @@ pub fn stable_serial(uid: u32) -> u32 {
     0x0010_0000 | (uid & 0x000F_FFFF)
 }
 
-/// The main virtual display's serial: the one it was created with, else (before it
-/// exists) the stable one this process will try first.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// Never derive a new identity from the process or connection. macOS
+/// stores a ColorSync profile and display preferences for each identity.
 pub fn display_serial() -> u32 {
-    match DISPLAY_SERIAL.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => stable_serial(unsafe { libc::getuid() }),
-        serial => serial,
-    }
-}
-
-/// The serials to create the main virtual display with, in order: the stable one,
-/// then the pid, for when another macrdp of this user already holds the stable
-/// identity (macOS rejects a second display with the same vendor, product and
-/// serial).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn serial_candidates(uid: u32, pid: u32) -> [u32; 2] {
-    [stable_serial(uid), pid]
+    stable_serial(unsafe { libc::getuid() })
 }
 
 /// One online display, as the virtual display lookup sees it.
@@ -495,7 +480,7 @@ mod macos {
     }
 
     /// Drops `display_id` from the HiDPI registry (it was replaced).
-    fn forget_scale(display_id: u32) {
+    pub(super) fn forget_scale(display_id: u32) {
         let _ = HIDPI_DISPLAY_ID.compare_exchange(
             display_id,
             0,
@@ -783,7 +768,7 @@ mod macos {
         handle: Option<private_api::Handle>,
         display_id: u32,
         refresh_hz: u32,
-        /// The descriptor serial: the stable per-user one (or the pid) for the
+        /// The descriptor serial: the stable per-user one for the
         /// main display, unique per display in a multi-monitor session. Identifies the display after
         /// WindowServer re-registers it (`refresh_id`).
         serial: u32,
@@ -907,24 +892,29 @@ mod macos {
             hidpi: bool,
             ui_scale: u32,
         ) -> Result<Self> {
-            let [stable, pid] =
-                super::serial_candidates(unsafe { libc::getuid() }, std::process::id());
-            let vd = match Self::new_with_identity(
-                width, height, refresh_hz, hidpi, ui_scale, stable, None,
-            ) {
-                Ok(vd) => vd,
-                Err(error) => {
-                    tracing::info!(
-                        %error,
-                        serial = stable,
-                        "virtual display: the stable identity was refused (another macrdp of this \
-                         user may hold it); using a per-process one"
-                    );
-                    Self::new_with_identity(width, height, refresh_hz, hidpi, ui_scale, pid, None)?
-                }
+            // On a quick reconnect the previous handle has been released
+            // but WindowServer may still be retiring its identity. Retry the
+            // SAME serial. Never fall back to a fresh profile or another screen.
+            let create = || {
+                Self::new_with_identity(
+                    width,
+                    height,
+                    refresh_hz,
+                    hidpi,
+                    ui_scale,
+                    super::display_serial(),
+                    None,
+                )
             };
-            super::DISPLAY_SERIAL.store(vd.serial, std::sync::atomic::Ordering::Relaxed);
-            Ok(vd)
+            let mut result = create();
+            for ms in [100, 250, 500] {
+                if result.is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(ms));
+                result = create();
+            }
+            result.context("attaching session display with its stable identity (another macrdp may be using it)")
         }
 
         /// [`new`](Self::new) with the descriptor serial and, optionally,
@@ -985,7 +975,27 @@ mod macos {
                 ui_scale,
                 mode_px: (width, height),
             };
-            vd.record_scale(mode_w);
+            // A known identity can come back at macOS's remembered mode.
+            // Don't report the requested mode as live when the bounds say
+            // otherwise. Keep a valid 1:1 duplicate on a low-density panel.
+            let landed = classify_landing(
+                hidpi,
+                (mode_w, mode_h),
+                (vd.size_pts.0 as u32, vd.size_pts.1 as u32),
+                vd.pixel_width(),
+                true,
+                true,
+            );
+            if matches!(landed, Some(Landed::Exact | Landed::OneToOne)) {
+                vd.record_scale(mode_w);
+            } else {
+                tracing::info!(
+                    display_id = id,
+                    ?landed,
+                    "correcting the display mode restored by macOS"
+                );
+                vd.resize(width, height, ui_scale)?;
+            }
             Ok(vd)
         }
 
@@ -3212,47 +3222,34 @@ mod tests {
         pick_display_id(cached, live, online, OURS, SESSION)
     }
 
-    /// Live: the stable identity is reused across starts, and a second display
-    /// while the first holds it falls back to the pid. Creates real displays.
+    /// A conflicting process must never cause a new per-process profile.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "creates real virtual displays"]
-    fn stable_identity_is_reused_and_falls_back_live() {
-        let pid = std::process::id();
-        let stable = stable_serial(unsafe { libc::getuid() });
+    fn stable_identity_is_exclusive_and_reused_live() {
+        let stable = display_serial();
         let first = VirtualDisplay::new(1280, 720, 60, false, 1).expect("first display");
-        assert_eq!(
-            first.serial(),
-            stable,
-            "the first display takes the stable identity"
-        );
-        let second = VirtualDisplay::new(1280, 720, 60, false, 1).expect("second display");
-        assert_eq!(
-            second.serial(),
-            pid,
-            "a second display while the first lives falls back to the pid"
-        );
-        drop(second);
+        assert_eq!(first.serial(), stable);
+        assert!(VirtualDisplay::new(1280, 720, 60, false, 1).is_err());
         drop(first);
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        let again = VirtualDisplay::new(1280, 720, 60, false, 1).expect("display after a restart");
-        assert_eq!(again.serial(), stable, "the stable identity is free again");
+        let again =
+            VirtualDisplay::new(1440, 900, 60, false, 1).expect("display after a reconnect");
+        assert_eq!(again.serial(), stable);
     }
 
     #[test]
     fn the_stable_serial_is_per_user_and_never_a_pid() {
         assert_eq!(stable_serial(501), stable_serial(501));
         assert_ne!(stable_serial(501), stable_serial(502));
-        // Above every macOS pid (at most 99 999), so the pid fallback never
-        // collides with another user's stable identity.
+        // Above the pid-based serials used by older builds.
         assert!(stable_serial(0) > 99_999);
         // Below 2^24: extra displays put their index in the top byte.
         assert!(stable_serial(u32::MAX) < 1 << 24);
     }
 
     #[test]
-    fn the_stable_serial_is_tried_before_the_pid() {
-        assert_eq!(serial_candidates(501, 4242), [stable_serial(501), 4242]);
+    fn the_session_identity_is_always_the_stable_serial() {
+        assert_eq!(display_serial(), stable_serial(unsafe { libc::getuid() }));
     }
 
     #[test]
