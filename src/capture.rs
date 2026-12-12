@@ -54,17 +54,45 @@ impl std::fmt::Display for ScreenRecordingDenied {
 /// permission. `preflight()` alone is not enough: after the permission is
 /// removed from a running macrdp it still returns true (seen on macOS 15.7),
 /// while ScreenCaptureKit fails with "The user declined TCCs for application,
-/// window, display capture". screencapturekit gives only that text, no code.
+/// window, display capture". NoShareableContent can carry only localized text.
 #[cfg(target_os = "macos")]
-fn screen_recording_denied(error: anyhow::Error) -> anyhow::Error {
-    use core_graphics::access::ScreenCaptureAccess;
-    let granted = ScreenCaptureAccess.preflight() && !declined_tcc(&error);
-    with_start_reason(error, granted)
+pub(crate) fn screen_recording_denied(error: anyhow::Error) -> anyhow::Error {
+    if declined_tcc(&error) {
+        crate::permissions::record_capture_rejection();
+    }
+    with_start_reason(error, crate::permissions::screen_allowed())
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn declined_tcc(error: &anyhow::Error) -> bool {
-    format!("{error:#}").contains("declined TCC")
+    error.chain().any(|cause| {
+        let text = cause.to_string();
+        // SCStreamErrorUserDeclined, when the underlying NSError survives.
+        // Never interpret another domain's code or a generic SCK failure as a denial.
+        for prefix in [
+            "Domain=com.apple.ScreenCaptureKit.SCStreamErrorDomain Code=",
+            "Domain=SCStreamErrorDomain Code=",
+        ] {
+            if let Some((_, code)) = text.split_once(prefix) {
+                return code.split_whitespace().next() == Some("-3801");
+            }
+        }
+        // macOS localizes SCK messages independently of the controller language.
+        // Match the user declining TCC in the same cause, not our outer hint
+        // about a possible permission issue or an unrelated capture failure.
+        text.contains("TCC")
+            && (text.contains("declined TCC")
+                || text.contains("denied TCC")
+                || text.contains("用户拒绝")
+                || text.contains("用户已拒绝")
+                || text.contains("使用者拒絕")
+                || text.contains("使用者已拒絕")
+                || text.contains("用戶拒絕")
+                || text.contains("用戶已拒絕")
+                || text.contains("TCCを拒否")
+                || text.contains("TCCが拒否")
+                || text.contains("ユーザによって拒否"))
+    })
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -827,19 +855,34 @@ impl std::error::Error for DisplayMissing {}
 
 /// Look up the primary display's pixel dimensions via ScreenCaptureKit.
 ///
-/// Returns `None` on non-macOS targets so the caller can fall back to a stub
-/// default. On macOS, failures surface as `Err` because they almost always
-/// mean Screen Recording permission is missing — that's a setup problem the
-/// user needs to see, not silently paper over.
+/// Without Screen Recording, use the main display's logical bounds. Querying
+/// SCK here could trigger another prompt and make launchd restart the server
+/// on denial, before the controller could even finish guiding the user.
 pub async fn primary_display_size() -> Result<Option<(u16, u16)>> {
     #[cfg(target_os = "macos")]
     {
         use anyhow::{anyhow, Context};
         use screencapturekit::async_api::AsyncSCShareableContent;
 
-        let content = AsyncSCShareableContent::get().await.map_err(|e| {
-            anyhow!("AsyncSCShareableContent::get failed (Screen Recording permission?): {e:?}")
-        })?;
+        let fallback = || {
+            let size = core_graphics::display::CGDisplay::main().bounds().size;
+            (size.width > 0.0 && size.height > 0.0)
+                .then_some((size.width as u16, size.height as u16))
+        };
+        if !crate::permissions::screen_allowed() {
+            return Ok(fallback());
+        }
+        let content = match AsyncSCShareableContent::get().await {
+            Ok(content) => content,
+            Err(e) => {
+                let error =
+                    screen_recording_denied(anyhow!("AsyncSCShareableContent::get failed: {e:?}"));
+                if error.is::<ScreenRecordingDenied>() {
+                    return Ok(fallback());
+                }
+                return Err(error);
+            }
+        };
         let displays = content.displays();
         let ids: Vec<u32> = displays.iter().map(|d| d.display_id()).collect();
         let main_id = core_graphics::display::CGDisplay::main().id;
@@ -1742,6 +1785,12 @@ impl CaptureDisplay {
     /// The slow part of `updates()`: wake the displays, bring the virtual
     /// display(s) to the session's layout, start capture.
     async fn setup_updates(&mut self) -> Result<Box<dyn RdpServerDisplayUpdates + Send>> {
+        // Reconnecting clients must not repeatedly request permission via SCK
+        // (or disturb the local layout for a session we cannot capture).
+        #[cfg(target_os = "macos")]
+        if !crate::permissions::screen_allowed() {
+            return Err(anyhow::anyhow!(ScreenRecordingDenied));
+        }
         // With the displays asleep ScreenCaptureKit lists none, so wake them
         // first (only when asleep). The wait polls with thread::sleep; keep it
         // off the task that also carries input and audio.
@@ -2861,12 +2910,22 @@ pub(crate) mod macos {
 
         /// Waits for the display of a capture SCK stopped to come back (a
         /// display sleep removes it until wake), then captures it again.
-        async fn reopen_stream(&mut self) {
+        async fn reopen_stream(&mut self) -> Result<()> {
             let started = Instant::now();
             loop {
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                let Ok(content) = AsyncSCShareableContent::get().await else {
-                    continue;
+                if !crate::permissions::screen_allowed() {
+                    return Err(anyhow!(ScreenRecordingDenied));
+                }
+                let content = match AsyncSCShareableContent::get().await {
+                    Ok(content) => content,
+                    Err(e) => {
+                        let error = screen_recording_denied(anyhow!("reopening capture: {e:?}"));
+                        if error.is::<ScreenRecordingDenied>() {
+                            return Err(error);
+                        }
+                        continue;
+                    }
                 };
                 let displays = content.displays();
                 let id = if self.follows_virtual_display {
@@ -2906,9 +2965,15 @@ pub(crate) mod macos {
                             after_ms = started.elapsed().as_millis() as u64,
                             "SCK capture reopened"
                         );
-                        return;
+                        return Ok(());
                     }
-                    Err(e) => tracing::debug!(error = ?e, "reopening the SCK capture failed"),
+                    Err(e) => {
+                        let error = screen_recording_denied(anyhow!("reopening capture: {e:?}"));
+                        if error.is::<ScreenRecordingDenied>() {
+                            return Err(error);
+                        }
+                        tracing::debug!(?error, "reopening the SCK capture failed");
+                    }
                 }
             }
         }
@@ -3390,7 +3455,7 @@ pub(crate) mod macos {
                     }
                 };
                 let Some((sample, lost)) = sample else {
-                    self.reopen_stream().await;
+                    self.reopen_stream().await?;
                     continue;
                 };
                 self.lost_damage.absorb(lost);
@@ -3770,16 +3835,41 @@ mod tests {
     }
 
     #[test]
-    fn a_declined_tcc_error_is_a_missing_permission() {
-        let sck = anyhow::anyhow!(
-            "AsyncSCShareableContent::get failed (likely Screen Recording permission denied): \
-             NoShareableContent(\"Content unavailable: The user declined TCCs for application, \
-             window, display capture\")"
-        );
-        assert!(declined_tcc(&sck));
-        assert!(!declined_tcc(&anyhow::anyhow!(
-            "SCStream::start_capture failed"
-        )));
+    fn localized_sck_denials_are_missing_permissions() {
+        for message in [
+            "The user declined TCCs for application, window, display capture",
+            "用户拒绝了应用程序、窗口、显示器捕捉的TCC",
+            "使用者已拒絕應用程式、視窗、顯示器擷取的 TCC",
+            "用戶拒絕了擷取視窗的TCC",
+            "ユーザがアプリケーション、ウインドウ、ディスプレイのキャプチャのTCCを拒否しました",
+            "Error Domain=com.apple.ScreenCaptureKit.SCStreamErrorDomain Code=-3801 \"…\"",
+        ] {
+            let err = anyhow::anyhow!("NoShareableContent(\"Content unavailable: {message}\")")
+                .context("AsyncSCShareableContent::get failed");
+            assert!(declined_tcc(&err), "{message}");
+        }
+    }
+
+    #[test]
+    fn unrelated_sck_errors_do_not_disable_capture_until_restart() {
+        for message in [
+            "SCStream::start_capture failed",
+            "TCC service unavailable",
+            "用户拒绝了网络连接",
+            "使用者拒絕分享檔案",
+            "ユーザが接続を拒否しました",
+            "Error Domain=OtherDomain Code=-3801",
+            "Error Domain=OtherSCStreamErrorDomain Code=-3801",
+            "Error Domain=SCStreamErrorDomain Code=-3802",
+            "Error Domain=SCStreamErrorDomain Code=-38010",
+        ] {
+            let err = anyhow::anyhow!("{message}").context(
+                "AsyncSCShareableContent::get failed (likely Screen Recording permission denied)",
+            );
+            assert!(!declined_tcc(&err), "{message}");
+        }
+        let err = anyhow::anyhow!("TCC service unavailable").context("用户拒绝了网络连接");
+        assert!(!declined_tcc(&err));
     }
 
     #[test]

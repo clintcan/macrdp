@@ -46,8 +46,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        if model.controller.setupWindowController == nil { NSApp.setActivationPolicy(.accessory) }
+        let app = model.controller
         onClose()
+        if !app.showsPermissions { app.setupModel.dismissed() }
     }
 }
 
@@ -83,6 +85,7 @@ extension AppController {
         main.addItem(appItem)
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About macrdp", action: #selector(showAbout), keyEquivalent: "")
+        appMenu.addItem(withTitle: SetupText.guide, action: #selector(showSetupGuide), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide macrdp", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
@@ -606,44 +609,49 @@ private struct AdvancedTab: View {
 
 private struct PermissionsTab: View {
     @ObservedObject var model: SettingsModel
-    @State private var screen: Bool?
-    @State private var accessibility: Bool?
 
     var body: some View {
-        // Sections only: the Media or Advanced pane supplies the Form.
-        Group {
-            Section("Permissions") {
-                permRow("Screen Recording", granted: screen) { model.controller.openScreenRecording() }
-                permRow("Accessibility", granted: accessibility) { model.controller.openAccessibility() }
-                Button("Refresh status") { refresh() }
-                Text("macrdp needs these grants (owned by the server binary, not this controller). "
-                    + "Status is read from the server log.")
-                    .font(.caption).foregroundColor(.secondary)
+        PermissionSummary(model: model.controller.setupModel)
+    }
+}
+
+private struct PermissionSummary: View {
+    @ObservedObject var model: SetupModel
+
+    var body: some View {
+        Section("Permissions") {
+            row("Screen Recording", .screen)
+            row("Accessibility", .accessibility)
+            HStack {
+                Button(SetupText.guide) { model.controller.showSetupGuide() }
+                Spacer()
+                if model.running && model.needsRestart {
+                    Button("Restart Server…") { model.restart() }
+                }
+                Button("Refresh status") { model.request(.check) }
+                    .disabled(!model.canRequest(.check))
             }
+            Text(hint).font(.caption).foregroundColor(.secondary)
         }
-        .onAppear(perform: refresh)
+        .onAppear { model.request(.check) }
     }
 
-    private func refresh() {
-        let ps = model.controller.permissionStatus()
-        screen = ps.screen
-        accessibility = ps.accessibility
+    private var hint: String {
+        if let note = model.note { return note }
+        if model.waiting { return "Waiting for the server to check access…" }
+        if model.needsRestart {
+            return model.granted
+                ? "Restart to apply changed permissions. This disconnects active clients."
+                : "Turn on both permissions, then restart once. Active clients will disconnect."
+        }
+        return "The server reports its own permissions. Use the setup guide to add macrdp.app."
     }
 
-    @ViewBuilder private func permRow(_ name: String, granted: Bool?, open: @escaping () -> Void) -> some View {
+    private func row(_ name: String, _ action: PermissionAction) -> some View {
         HStack {
             Text(name)
             Spacer()
-            switch granted {
-            case .some(true):
-                Label("Granted", systemImage: "checkmark.circle.fill").foregroundColor(.green)
-            case .some(false):
-                Label("Not granted", systemImage: "xmark.circle.fill").foregroundColor(.red)
-            case .none:
-                Label("Unknown — open to grant", systemImage: "questionmark.circle").foregroundColor(.secondary)
-            }
-            Spacer()
-            Button("Open System Settings…", action: open)
+            PermissionActions(model: model, action: action)
         }
     }
 }
