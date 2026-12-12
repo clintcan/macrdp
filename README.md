@@ -6,7 +6,7 @@
 
 A native RDP server for macOS, written in Rust on top of [IronRDP]. Connect from `mstsc`, the Windows App / Microsoft Remote Desktop, or FreeRDP and drive your Mac — authenticated against your local Mac account (NLA/CredSSP, TLS). What you get:
 
-- **Desktop:** H.264 video (hardware-encoded, on by default, with optional adaptive bitrate) or legacy bitmaps; keyboard (non-US layouts auto-detected) and mouse with the real cursor shape; the session follows your client's resolution.
+- **Desktop:** H.264 video (hardware-encoded, on by default, with optional adaptive bitrate), RemoteFX Progressive for compatible AVC-disabled clients, or legacy bitmaps. The session follows your client's resolution and supports keyboard input (non-US layouts auto-detected) and the real mouse cursor.
 - **Clipboard & files:** text, images and rich text both ways; copy files and folders between Mac and Windows.
 - **Audio:** Mac audio to the client; the client's microphone as a real Mac input device *(experimental)*.
 - **Devices from the client:** drives mounted in Finder (read-write), smart cards for macOS apps, the webcam as a real Mac camera, and USB devices *(experimental)*.
@@ -103,7 +103,7 @@ Common flags to try next (full reference: [docs/configuration.md](docs/configura
 
 ```bash
 ./macrdp --adaptive-bitrate                 # congestion-responsive H.264 rate control (recommended off-LAN)
-./macrdp --no-h264                          # legacy bitmaps only, not H.264
+./macrdp --no-h264                          # legacy bitmaps only (disable EGFX)
 ./macrdp --bind 0.0.0.0:3390                # accept LAN connections (keep it OFF public IPs)
 ./macrdp --virtual-display --width 2560 --height 1440   # headless second desktop; local screen untouched
 ./macrdp --map-ctrl-to-cmd                  # Windows Ctrl+C/V/X muscle memory drives macOS copy/paste
@@ -172,7 +172,7 @@ Each release also carries **`macrdp-<ver>-usb.dmg`**, built and attached by hand
 |-------|--------------|
 | **[User manual](docs/user-manual.md)** | Start here: install, first start, connecting from each client, every controller setting (with screenshots), bringing your drives, microphone, webcam and smart card along, shortcuts, troubleshooting, and removing macrdp. |
 | **[Configuration & CLI](docs/configuration.md)** | Every flag, the auth-hardening environment variables (rate-limit/lockout/audit), headless mode (`--virtual-display`, `--detach-primary`/`--capture-primary`), and a full set of example invocations. |
-| **[Video](docs/video.md)** | The H.264/EGFX pipeline, Retina capture (`--hidpi`), client-resolution auto-adopt and letterboxing, bitrate/keyframe tuning, the mstsc reconnect-blank quirk and its in-place auto-recovery, and the vImage color-conversion benchmarks. |
+| **[Video](docs/video.md)** | H.264 and RemoteFX Progressive over EGFX, legacy bitmaps, Retina capture (`--hidpi`), client-resolution auto-adopt and letterboxing, bitrate/keyframe tuning, the mstsc reconnect-blank quirk and its in-place auto-recovery, and the vImage color-conversion benchmarks. |
 | **[Audio](docs/audio.md)** | RDPSND PCM, opt-in AAC compression (`--enable-aac`), the self-healing capture stream, mute-on-minimize — and the experimental **microphone redirection** (`--enable-microphone-redirection`): the client's mic as a real macOS input device. |
 | **[File copy](docs/file-copy.md)** | Mac↔Windows clipboard file copy (files and folder trees), lazy vs eager paste, and the two Windows-side gotchas (Explorer folder-copy, archive shell extensions). |
 | **[Drive redirection](docs/drive-redirection.md)** | Mounting the client's drives as read-write Finder volumes (`--enable-drive-redirection`) — how the in-process NFS bridge works and what to expect from permissions. |
