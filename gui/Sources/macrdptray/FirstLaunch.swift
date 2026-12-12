@@ -36,17 +36,12 @@ extension AppController {
 
         let a = NSAlert()
         a.alertStyle = .informational
-        a.messageText = "macrdp Controller runs in the menu bar"
-        a.informativeText = """
-            Look for the display icon (a small monitor) near the clock. Click it and \
-            choose “Start (first run sets up)” to install and start the RDP server.
-
-            If you can't see the icon, your menu bar may be full: on a MacBook with \
-            a notch, icons can hide behind it.
-            """
-        a.addButton(withTitle: "Start Now")
-        a.addButton(withTitle: "Show Menu")
-        a.addButton(withTitle: "Close")
+        a.messageText = L("macrdp Controller runs in the menu bar")
+        a.informativeText = L("Click the display icon near the clock and choose “%@” to install and start the RDP server.\n\nIf the menu bar is full, the icon may be hidden behind the notch on a MacBook.",
+                              L("Start (first run sets up)"))
+        a.addButton(withTitle: L("Start Now"))
+        a.addButton(withTitle: L("Show Menu"))
+        a.addButton(withTitle: L("Close"))
         NSApp.activate(ignoringOtherApps: true)
         switch a.runModal() {
         case .alertFirstButtonReturn:

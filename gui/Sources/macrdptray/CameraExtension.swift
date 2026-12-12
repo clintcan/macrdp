@@ -112,14 +112,11 @@ extension AppController {
         let alert = NSAlert()
         switch result {
         case .success("needs-approval"):
-            alert.messageText = "Approve “macrdp Camera”"
+            alert.messageText = L("Approve “macrdp Camera”")
             alert.informativeText =
-                "macOS blocked the camera extension pending your approval. Open System "
-                + "Settings → Privacy & Security, scroll to the message about system software "
-                + "from your developer identity, and click Allow. Then reconnect a client with a "
-                + "redirected webcam."
-            alert.addButton(withTitle: "Open Privacy & Security")
-            alert.addButton(withTitle: "Later")
+                L("macOS needs your approval for the camera extension. In System Settings → Privacy & Security, find the system software message for your developer and click Allow. Reconnect the client with webcam redirection enabled.")
+            alert.addButton(withTitle: L("Open Privacy & Security"))
+            alert.addButton(withTitle: L("Later"))
             if alert.runModal() == .alertFirstButtonReturn {
                 if let url = URL(
                     string: "x-apple.systempreferences:com.apple.preference.security?Privacy")
@@ -128,20 +125,22 @@ extension AppController {
                 }
             }
         case .success("reboot-required"):
-            alert.messageText = "Restart to finish"
+            alert.messageText = L("Restart to finish")
             alert.informativeText =
-                "The macrdp Camera extension will finish installing after you restart the Mac."
+                L("The macrdp Camera extension will finish installing after you restart the Mac.")
+            alert.addButton(withTitle: L("OK"))
             alert.runModal()
         case .success:
-            alert.messageText = "macrdp Camera enabled"
+            alert.messageText = L("macrdp Camera enabled")
             alert.informativeText =
-                "“macrdp Camera” is now available in Photo Booth / Zoom / FaceTime. It shows a "
-                + "test pattern until a client redirects a webcam."
+                L("“macrdp Camera” is now available in Photo Booth, Zoom and FaceTime. It shows a test pattern until a client redirects a webcam.")
+            alert.addButton(withTitle: L("OK"))
             alert.runModal()
         case .failure(let error):
             alert.alertStyle = .warning
-            alert.messageText = "Couldn’t enable macrdp Camera"
+            alert.messageText = L("Couldn’t enable macrdp Camera")
             alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: L("OK"))
             alert.runModal()
         }
     }

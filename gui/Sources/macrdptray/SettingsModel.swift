@@ -271,7 +271,7 @@ final class SettingsModel: ObservableObject {
     /// user never types it.
     func addExcludeApp() {
         let panel = NSOpenPanel()
-        panel.title = "Choose an app to keep Ctrl unmapped in"
+        panel.title = L("Choose an app to keep Ctrl unmapped in")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
