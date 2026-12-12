@@ -255,6 +255,11 @@ Notes:
   [FreeRDP#14489](https://github.com/FreeRDP/FreeRDP/issues/14489), fixed in FreeRDP releases after
   3.34.1; with such a release plain `/microphone` works). macOS also asks once whether
   the app that started FreeRDP (e.g. Terminal) may use the microphone.
+  To keep "macrdp Microphone" out of the device lists when nobody is connected, turn on **Show
+  "macrdp Microphone" only during a session** (Settings › Media › Microphone). It takes effect at
+  once: the device then appears while a client shares its microphone, stays while an app is still
+  recording from it, and goes away a few seconds after both end. An app that reads its device list
+  only when it starts may need the device picked again during a call.
 - **Webcam**: after **Enable macrdp Camera…**, macOS asks you to allow it: **System Settings ›
   Privacy & Security**, "System software from … was blocked", **Allow**.
 - **Smart card**: macOS only loads the handler when a particular USB device is plugged in, so an
