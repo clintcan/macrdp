@@ -4210,6 +4210,16 @@ impl Gfx {
             .is_some_and(|ctx| ctx.is_ready)
     }
 
+    /// Whether this connection's client declined the graphics pipeline (it
+    /// has no AVC420), so every frame goes out as a legacy bitmap update.
+    pub(crate) fn egfx_declined(&self) -> bool {
+        self.ctx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|ctx| ctx.egfx_declined.load(Ordering::Relaxed))
+    }
+
     /// Whether a client is connected whose graphics pipeline is still being
     /// negotiated: neither ready nor declined.
     pub(crate) fn pipeline_pending(&self) -> bool {
