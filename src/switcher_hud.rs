@@ -54,11 +54,11 @@ enum HudMsg {
 static SENDER: OnceLock<SyncSender<HudMsg>> = OnceLock::new();
 
 /// The `CGDirectDisplayID` macrdp is capturing — the helper centers the panel on
-/// it. Set once from `main` (the virtual display's id, or the main display's id on
+/// it. Updated on attach and release (or once with the main display's id on
 /// the mirror-primary path). 0 = let the helper fall back to the main screen.
 static DISPLAY_ID: AtomicU32 = AtomicU32::new(0);
 
-/// Set the captured display id the HUD should center on. Called from `main`.
+/// Set the captured display id the HUD should center on.
 pub fn set_display_id(id: u32) {
     DISPLAY_ID.store(id, Ordering::Relaxed);
 }

@@ -374,13 +374,9 @@ impl SharedDesktopSize {
     }
 }
 
-/// Live RDP-session counter. ironrdp_server calls `RdpServerDisplay::updates()`
-/// once per accepted client connection and drops the returned stream when the
-/// connection ends, so wrapping that stream is the natural place to count
-/// "how many clients are currently consuming our frames." Used by the
-/// `--detach-primary` session-transition watcher in `main.rs` to disable the
-/// physical displays only while at least one client is connected, and re-
-/// attach them as soon as the last client disconnects.
+/// The display lifetime follows the stream of an accepted session, including
+/// transports for which the server has no peer address to report on disconnect.
+/// A resize hands the live desktop to the replacement stream.
 #[derive(Clone, Default)]
 pub struct SessionTracker {
     pub count: Arc<AtomicUsize>,
@@ -388,10 +384,15 @@ pub struct SessionTracker {
     /// edge-triggered; we wake one waiter per state transition, which
     /// is what the watchdog needs.
     pub notify: Arc<Notify>,
-    /// Sessions kept counted across a reactivation macrdp triggered (see
-    /// [`hold_for_reactivation`](Self::hold_for_reactivation)), each taken
-    /// over by the next `enter`.
-    holds: Arc<AtomicUsize>,
+    /// A new connection must wait for the preceding teardown, even if
+    /// the two notifications would coalesce in the watcher's queue.
+    pub released: Arc<Notify>,
+    /// One session is served at a time. A timer can only expire its own hold.
+    hold: Arc<std::sync::Mutex<Option<Arc<()>>>>,
+    /// Serialize setup, re-layout and teardown. The server's long-lived
+    /// CaptureDisplay itself never holds a display handle.
+    pub displays: Arc<tokio::sync::Mutex<Option<crate::virtual_display::AttachedDisplays>>>,
+    pub target: crate::virtual_display::DisplayTarget,
 }
 
 /// How long a reactivation hold lasts if no new display stream takes it over
@@ -399,42 +400,66 @@ pub struct SessionTracker {
 const REACTIVATION_HOLD_MAX: Duration = Duration::from_secs(15);
 
 impl SessionTracker {
+    async fn display_for_setup(
+        &self,
+    ) -> tokio::sync::MutexGuard<'_, Option<crate::virtual_display::AttachedDisplays>> {
+        loop {
+            let slot = self.displays.lock().await;
+            // Only a Resize hands the existing desktop to another stream.
+            // A fresh accepted client must never inherit the old session.
+            if slot.is_none()
+                || self
+                    .hold
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some()
+            {
+                return slot;
+            }
+            let released = self.released.notified();
+            drop(slot);
+            self.notify.notify_one();
+            released.await;
+        }
+    }
+
     /// Keeps the session counted across a reactivation macrdp triggered: the
     /// old display stream ends before the new one starts, and a multi-monitor
-    /// re-layout takes 2-4 s in between (re-moding and arranging displays),
-    /// longer than the session watcher's grace, so it read as a disconnect and
-    /// a reconnect (window-follow swept the windows away and back, live
+    /// re-layout takes 2-4 s in between (re-moding and arranging displays).
+    /// The old polling grace could mistake this for a disconnect and
+    /// reconnect (window-follow swept the windows away and back, live
     /// 2026-11-25). The next `enter` takes the hold over; if none comes within
     /// `max`, the hold is released as a leave.
     fn hold_for_reactivation(&self, max: Duration) {
-        self.holds.fetch_add(1, Ordering::SeqCst);
-        let prev = self.count.fetch_add(1, Ordering::SeqCst);
-        tracing::info!(
-            prev,
-            now = prev + 1,
-            "SessionTracker::hold (macrdp-triggered reactivation)"
-        );
-        self.notify.notify_one();
+        let token = Arc::new(());
+        {
+            let mut hold = self.hold.lock().unwrap_or_else(|e| e.into_inner());
+            if hold.replace(token.clone()).is_none() {
+                self.count.fetch_add(1, Ordering::SeqCst);
+            }
+        }
         let tracker = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(max);
-            if tracker.take_hold() {
-                tracing::warn!(
-                    "SessionTracker: no display stream after a reactivation — releasing its hold"
-                );
+            if tracker.take_hold(Some(&token)) {
+                tracing::warn!("no display stream after a reactivation — releasing its hold");
                 tracker.leave();
             }
         });
     }
 
-    fn take_hold(&self) -> bool {
-        self.holds
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |h| h.checked_sub(1))
-            .is_ok()
+    fn take_hold(&self, token: Option<&Arc<()>>) -> bool {
+        let mut hold = self.hold.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(token) = token {
+            if !hold.as_ref().is_some_and(|h| Arc::ptr_eq(h, token)) {
+                return false;
+            }
+        }
+        hold.take().is_some()
     }
 
     fn enter(&self) {
-        if self.take_hold() {
+        if self.take_hold(None) {
             tracing::info!(
                 now = self.count.load(Ordering::SeqCst),
                 "SessionTracker::enter (takes over the reactivation hold)"
@@ -447,8 +472,37 @@ impl SessionTracker {
     }
     fn leave(&self) {
         let prev = self.count.fetch_sub(1, Ordering::SeqCst);
+        if prev == 1 {
+            // No input to an old desktop while its overlay is being restored.
+            self.target.clear();
+        }
         tracing::info!(prev, now = prev.saturating_sub(1), "SessionTracker::leave");
         self.notify.notify_one();
+    }
+}
+
+/// A real disconnect in the middle of a resize can release its hold
+/// immediately. A reactivation does not call this hook.
+impl ironrdp_server::ConnectionHandler for SessionTracker {
+    fn on_connection_info(&mut self, _info: &ironrdp_server::ConnectionInfo) {
+        self.target.clear();
+        // A prior transport without a peer address might have left a
+        // reactivation hold. IronRDP calls this only on a fresh connection.
+        if self.take_hold(None) {
+            self.leave();
+        }
+    }
+
+    fn on_disconnected(
+        &mut self,
+        _peer: std::net::SocketAddr,
+        _duration: Duration,
+        _error: Option<&ServerError>,
+    ) -> ironrdp_server::PostConnectionAction {
+        if self.take_hold(None) {
+            self.leave();
+        }
+        ironrdp_server::PostConnectionAction::Continue
     }
 }
 
@@ -462,19 +516,25 @@ struct CountedUpdates {
     // it under tokio::select!). The concrete inner types satisfy Send;
     // the trait object would otherwise lose it.
     inner: Box<dyn RdpServerDisplayUpdates + Send>,
-    tracker: SessionTracker,
+    // Fields drop in declaration order: stop capture before waking teardown.
+    lease: DisplayLease,
 }
+
+struct DisplayLease(SessionTracker);
 
 impl CountedUpdates {
     fn new(inner: Box<dyn RdpServerDisplayUpdates + Send>, tracker: SessionTracker) -> Self {
         tracker.enter();
-        Self { inner, tracker }
+        Self {
+            inner,
+            lease: DisplayLease(tracker),
+        }
     }
 }
 
-impl Drop for CountedUpdates {
+impl Drop for DisplayLease {
     fn drop(&mut self) {
-        self.tracker.leave();
+        self.0.leave();
     }
 }
 
@@ -484,7 +544,7 @@ impl RdpServerDisplayUpdates for CountedUpdates {
         let update = self.inner.next_update().await;
         // The server reactivates on a Resize and then drops this stream.
         if let Ok(Some(DisplayUpdate::Resize(_))) = &update {
-            self.tracker.hold_for_reactivation(REACTIVATION_HOLD_MAX);
+            self.lease.0.hold_for_reactivation(REACTIVATION_HOLD_MAX);
         }
         update
     }
@@ -556,24 +616,13 @@ pub struct CaptureDisplay {
     /// Caller queries it from `CGDisplay::main()` for the primary path, or
     /// from `VirtualDisplay::size_pts()`.
     pub screen_size_pts: (f64, f64),
-    /// True when serving a `--virtual-display`. On disconnect the capture
-    /// session warps the cursor back onto the primary physical display, so it
-    /// isn't left stranded in the (off-panel) virtual-display coordinate region.
-    pub warp_cursor_home: bool,
     /// User-facing cursor size multiplier (`--cursor-scale`, default 1.0).
     /// Multiplies the automatic backing→session pointer downscale; lets the
     /// user enlarge the pointer for comfort without affecting hotspot accuracy.
     pub cursor_scale: f64,
-    /// Optional session tracker — when `Some`, the returned
-    /// `RdpServerDisplayUpdates` is wrapped so its lifetime bumps the
-    /// counter that drives the `--detach-primary` session-transition
-    /// watcher. `None` disables the wrap entirely (zero overhead).
+    /// Set for every virtual desktop, including plain extended display.
     pub session_tracker: Option<SessionTracker>,
-    /// A headless mode (--detach-primary / --capture-primary /
-    /// --shield-primary) is on: the virtual display is the only visible one,
-    /// so it is re-anchored as main and windows are gathered after a re-mode.
-    /// Not implied by `session_tracker`, which plain --virtual-display also
-    /// has with --restore-windows-on-disconnect.
+    /// Headless modes re-anchor and gather windows on a live resize.
     pub headless: bool,
     /// EGFX/H.264 frame sink (macOS-only, off with `--no-h264`). When
     /// `Some`, every captured SCK frame is submitted to the H.264 encoder; once
@@ -624,12 +673,7 @@ pub struct CaptureDisplay {
     /// very next call to skip re-adopting the client's reactivation-echo
     /// size. See `request_initial_size`'s doc comment for why this exists.
     pub suppress_next_adopt: Arc<AtomicBool>,
-    /// The `--virtual-display` this session serves, when there is one.
-    /// Shared with `main.rs`, which created it. Enables live client-driven
-    /// resize on the virtual-display path:
-    /// `request_layout` accepts the request even though `auto_size` is
-    /// pinned off there, and `updates()` re-modes the display to match
-    /// `desktop_size` before each capture stream is built.
+    /// Populated only on a setup-local clone. The connection owns the handles.
     pub virtual_display: Option<Arc<std::sync::Mutex<crate::virtual_display::VirtualDisplay>>>,
     /// When the virtual display runs HiDPI (`--virtual-display-hidpi`). With
     /// `Auto`, decided per connection from the client's desktop scale factor
@@ -639,10 +683,9 @@ pub struct CaptureDisplay {
     /// single-monitor client), and the extra virtual displays serving its
     /// non-primary monitors (`None` without --multi-monitor).
     pub session_layout: crate::multi_monitor::SessionLayout,
-    /// Where the main virtual display's size is remembered after each re-mode,
-    /// for the next start (src/last_size.rs). `None` without a virtual display
-    /// or with --no-client-resolution.
-    pub last_size_path: Option<std::path::PathBuf>,
+    pub multi_monitor: bool,
+    /// --make-primary promotion, also restored on a shutdown signal.
+    pub promotion: Option<Arc<std::sync::Mutex<Option<crate::virtual_display::PrimaryOverride>>>>,
     /// --main-display-while-connected: the session's primary display is the
     /// main display while connected (src/main_display.rs).
     pub main_display_while_connected: bool,
@@ -723,6 +766,16 @@ struct DeferredUpdates {
     task: Option<tokio::task::JoinHandle<anyhow::Result<Box<dyn RdpServerDisplayUpdates + Send>>>>,
     inner: Option<Box<dyn RdpServerDisplayUpdates + Send>>,
     disconnect: Arc<std::sync::OnceLock<ironrdp_server::ErrorInfoDisconnectHandle>>,
+}
+
+impl Drop for DeferredUpdates {
+    fn drop(&mut self) {
+        // Dropping a JoinHandle normally detaches it. A disconnected client
+        // must not finish attaching displays or starting capture in the background.
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
 }
 
 impl DeferredUpdates {
@@ -924,7 +977,7 @@ impl RdpServerDisplay for CaptureDisplay {
     /// open graphics on a reconnect after a server restart (2 works, live
     /// 2026-11-25).
     async fn monitor_count(&mut self) -> u32 {
-        if self.extra_displays.is_none() {
+        if !self.multi_monitor {
             return 1;
         }
         if let Some(n) = std::env::var("MACRDP_MULTI_MONITOR_MAX")
@@ -1051,11 +1104,8 @@ impl RdpServerDisplay for CaptureDisplay {
     /// and calls this on every layout change — the default trait impl is a
     /// no-op debug log, which is why this used to silently do nothing).
     ///
-    /// Engages on the auto-adopt path (mirrors `request_initial_size`) AND on
-    /// the virtual-display path (`virtual_display` is `Some` — the display
-    /// itself is re-moded to the requested size in `updates()`, so the
-    /// session stays a 1:1 native capture at the new size). Still a no-op
-    /// for a pinned size (`--width`/`--height`/`--hidpi` without a vd).
+    /// Engages on the auto-adopt path, including virtual displays. A pinned
+    /// --no-client-resolution desktop must also ignore mid-session resizes.
     /// Debounced by the capture loop via `pending_resize` so a window drag
     /// (many PDUs/sec) produces one resize, not one per tick. Both codec
     /// paths ride the same core deactivation-reactivation; on the EGFX
@@ -1068,10 +1118,10 @@ impl RdpServerDisplay for CaptureDisplay {
     fn request_layout(&mut self, layout: ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout) {
         // --multi-monitor: a layout with several monitors, or one monitor in a
         // multi-monitor session, changes the session's layout.
-        if self.extra_displays.is_some() && self.request_multi_monitor_layout(&layout) {
+        if self.multi_monitor && self.request_multi_monitor_layout(&layout) {
             return;
         }
-        let resizable = self.auto_size || self.virtual_display.is_some();
+        let resizable = self.auto_size;
         if !resizable {
             tracing::debug!(
                 "client requested a live resize (window drag) but the session size \
@@ -1206,7 +1256,7 @@ impl CaptureDisplay {
     /// single-monitor layout, so an earlier multi-monitor layout still
     /// waiting on the debounce can't be applied with this size.
     fn queue_resize(&self, width: u16, height: u16) {
-        if self.extra_displays.is_some() {
+        if self.multi_monitor {
             self.pending_resize.request_with_layout(width, height, None);
         } else {
             self.pending_resize.request(width, height);
@@ -1376,13 +1426,8 @@ impl CaptureDisplay {
     /// returning the (possibly corrected) size to serve.
     /// [`RdpServerDisplay::updates`] runs at connect AND after every
     /// deactivation-reactivation — including the one a live client-driven
-    /// resize just triggered (which is the only thing that changes
-    /// `desktop_size` on the vd path, since auto-adopt is off there) — so
-    /// re-moding here means the fresh capture stream opens against a display
-    /// that is already the right size (a 1:1 native capture, no SCK scaling,
-    /// no letterbox). On failure the session must still come up, so fall
-    /// back to serving the display's actual current size. No-op without a
-    /// virtual display (mirror-primary).
+    /// resize just triggered. On a failed re-mode the session retains
+    /// the negotiated size and SCK scales from the current display mode.
     fn sync_virtual_display(&mut self) -> (u16, u16) {
         let layout = self
             .session_layout
@@ -1473,9 +1518,6 @@ impl CaptureDisplay {
         match vd.resize(u32::from(mode_w), u32::from(mode_h), ui_scale) {
             Ok(()) => {
                 self.screen_size_pts = vd.size_pts();
-                if let Some(path) = self.last_size_path.as_deref() {
-                    crate::last_size::save(path, mode_w, mode_h);
-                }
                 let vd_id = vd.display_id();
                 tracing::info!(
                     width = mode_w,
@@ -1591,6 +1633,7 @@ impl CaptureDisplay {
                             tracing::info!(failed, "re-fitted shield windows after re-mode");
                         }
                     }
+                    let session = self.virtual_display.as_ref().map(Arc::downgrade);
                     let captured_primary = self.captured_primary.clone();
                     let shielded_primary = self.shielded_primary.clone();
                     std::thread::spawn(move || {
@@ -1629,9 +1672,15 @@ impl CaptureDisplay {
                         // however long the relayout takes; a no-op second sweep is
                         // cheap when the first already stuck.
                         std::thread::sleep(std::time::Duration::from_millis(700));
+                        if !session.as_ref().is_some_and(|s| s.strong_count() > 0) {
+                            return;
+                        }
                         let first = crate::input::gather_windows_onto_display(vd_id);
                         reblank();
                         std::thread::sleep(std::time::Duration::from_millis(1000));
+                        if !session.as_ref().is_some_and(|s| s.strong_count() > 0) {
+                            return;
+                        }
                         let second = crate::input::gather_windows_onto_display(vd_id);
                         reblank();
                         // One more after the relayout has fully settled, in case
@@ -1730,8 +1779,11 @@ impl CaptureDisplay {
             crate::capture_multi::Relayout {
                 session_layout: self.session_layout.clone(),
                 active_monitors: self.active_monitors.clone(),
-                virtual_display: vd,
-                extra_displays: extras,
+                tracker: self
+                    .session_tracker
+                    .clone()
+                    .expect("multi-monitor uses virtual displays"),
+                primary: Arc::downgrade(&vd),
             },
         )
         .await
@@ -1750,11 +1802,64 @@ impl CaptureDisplay {
         })
         .await
         .ok();
-        // `sync_virtual_display` is a sync block (no awaits) so the display
-        // mutex guard never lives across an await point (Send bound on the
-        // returned future).
-        let (width, height) = self.sync_virtual_display();
-        self.build_updates(width, height).await
+        let Some(tracker) = self.session_tracker.clone() else {
+            let (width, height) = self.desktop_size.get();
+            return self.build_updates(width, height).await;
+        };
+
+        // IronRDP calls updates() after validation and size negotiation, and
+        // again on a resize. Create once at the negotiated primary size.
+        let mut slot = tracker.display_for_setup().await;
+        if slot.is_none() {
+            let primary = self
+                .session_layout
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|layout| {
+                    let p = layout.monitors()[layout.primary()];
+                    (p.width, p.height)
+                });
+            let scale = session_ui_scale(primary.is_some(), self.vd_hidpi.ui_scale());
+            *slot = Some(crate::virtual_display::AttachedDisplays::attach(
+                primary.unwrap_or_else(|| self.desktop_size.get()),
+                self.vd_hidpi.capable(),
+                scale,
+                tracker.target.clone(),
+                self.active_monitors.clone(),
+                self.promotion.clone(),
+                self.multi_monitor,
+                self.main_display_while_connected,
+            )?);
+            // The watcher takes the same lock. Even if setup fails or is
+            // cancelled before a CountedUpdates exists it must free the set.
+            tracker.notify.notify_one();
+        }
+        let displays = slot.as_ref().expect("session displays attached");
+        let mut setup = self.clone();
+        setup.virtual_display = Some(displays.primary.clone());
+        setup.extra_displays = displays.extras.clone();
+        setup.screen_size_pts = displays
+            .primary
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .size_pts();
+        let (width, height) = setup.sync_virtual_display();
+        #[cfg(target_os = "macos")]
+        if !self.headless && self.promotion.is_none() && !self.main_display_while_connected {
+            displays.preserve_extended();
+        }
+        self.screen_size_pts = setup.screen_size_pts;
+        #[cfg(target_os = "macos")]
+        if self.promotion.is_some() {
+            let mut vd = displays.primary.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(error) = vd.reanchor_as_main() {
+                tracing::warn!(%error, "re-anchoring --make-primary after a virtual resize failed");
+            }
+        }
+        let updates = setup.build_updates(width, height).await?;
+        displays.ready();
+        Ok(updates)
     }
 
     async fn build_updates(
@@ -1783,7 +1888,6 @@ impl CaptureDisplay {
                 self.fps,
                 self.display_id,
                 self.cursor_scale * self.pointer_scale(width),
-                self.warp_cursor_home,
                 self.gfx.clone(),
                 self.keyframe_on_change,
                 self.click_signal.clone(),
@@ -2384,14 +2488,6 @@ pub(crate) mod macos {
         /// Changes from samples whose areas weren't sent yet (dropped by the
         /// sample buffer or skipped here); added to the next legacy frame.
         lost_damage: LostDamage,
-        /// When capturing a virtual display, the RDP session drives the cursor
-        /// into that display's slot of the global coordinate space (to the
-        /// right of / beyond the physical panels). On disconnect the cursor is
-        /// stranded there — off every physical screen — until the virtual
-        /// display is removed. When set, `Drop` warps the cursor back onto the
-        /// primary physical display so the local Mac stays usable. Only set on
-        /// the `--virtual-display` path.
-        warp_cursor_home: bool,
         /// Client-driven live-resize request (window drag), debounced — see
         /// `super::CaptureDisplay::pending_resize`. Polled once per loop
         /// iteration; once settled, changes `desktop_size` and returns a
@@ -2617,7 +2713,6 @@ pub(crate) mod macos {
             fps: u32,
             target_display_id: Option<u32>,
             cursor_scale_multiplier: f64,
-            warp_cursor_home: bool,
             gfx: Option<crate::h264::Gfx>,
             keyframe_on_change: KeyframeOnChange,
             click_signal: Option<ClickSignal>,
@@ -2848,7 +2943,6 @@ pub(crate) mod macos {
                 first_egfx_frame_sent: false,
                 held_frame: false,
                 lost_damage: LostDamage::Nothing,
-                warp_cursor_home,
                 pending_resize,
                 desktop_size,
                 suppress_next_adopt,
@@ -3132,30 +3226,8 @@ pub(crate) mod macos {
     impl Drop for ScreenCaptureUpdates {
         fn drop(&mut self) {
             let _ = self.stream.stream.stop_capture();
-            // On a virtual-display session the cursor was last posted into the
-            // virtual display's region of the global coordinate space, which is
-            // off every physical panel. The virtual display outlives this
-            // per-connection object (the server keeps running for the next
-            // client), so without intervention the local cursor is stranded and
-            // invisible after disconnect. Warp it back to the center of the
-            // primary physical display so the Mac stays usable. Best-effort.
-            if self.warp_cursor_home {
-                use core_graphics::display::CGDisplay;
-                use core_graphics::geometry::CGPoint;
-                let b = CGDisplay::main().bounds();
-                let center = CGPoint::new(
-                    b.origin.x + b.size.width / 2.0,
-                    b.origin.y + b.size.height / 2.0,
-                );
-                match CGDisplay::warp_mouse_cursor_position(center) {
-                    Ok(()) => tracing::debug!(
-                        x = center.x,
-                        y = center.y,
-                        "warped cursor to primary on disconnect"
-                    ),
-                    Err(e) => tracing::warn!(?e, "failed to warp cursor home on disconnect"),
-                }
-            }
+            // Stream teardown also runs on a live resize. Leave the pointer
+            // alone until the session display itself has been removed.
         }
     }
 
@@ -3853,6 +3925,35 @@ mod tests {
     }
 
     #[test]
+    fn disconnect_in_a_resize_releases_the_display_immediately() {
+        use ironrdp_server::ConnectionHandler;
+        let mut tracker = SessionTracker::default();
+        tracker.enter();
+        tracker.hold_for_reactivation(Duration::from_secs(60));
+        tracker.leave();
+        tracker.on_disconnected("127.0.0.1:3901".parse().unwrap(), Duration::ZERO, None);
+        assert_eq!(tracker.count.load(Ordering::SeqCst), 0);
+        tracker.enter();
+        assert_eq!(tracker.count.load(Ordering::SeqCst), 1);
+        tracker.leave();
+    }
+
+    #[test]
+    fn a_previous_timer_cannot_release_the_next_resize() {
+        let tracker = SessionTracker::default();
+        tracker.hold_for_reactivation(Duration::from_secs(60));
+        let old = tracker.hold.lock().unwrap().clone().unwrap();
+        tracker.enter();
+        tracker.hold_for_reactivation(Duration::from_secs(60));
+        tracker.leave();
+        assert!(!tracker.take_hold(Some(&old)));
+        assert_eq!(tracker.count.load(Ordering::SeqCst), 1);
+        tracker.enter();
+        tracker.leave();
+        assert_eq!(tracker.count.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn pending_resize_starts_empty() {
         let pr = PendingResize::new();
         assert!(!pr.has_pending());
@@ -3963,7 +4064,6 @@ mod tests {
             fps: 60,
             display_id: None,
             screen_size_pts: (f64::from(width), f64::from(height)),
-            warp_cursor_home: false,
             cursor_scale: 1.0,
             session_tracker: None,
             headless: false,
@@ -3985,7 +4085,8 @@ mod tests {
             virtual_display: None,
             vd_hidpi: crate::virtual_display::HidpiPolicy::Off,
             session_layout: Arc::default(),
-            last_size_path: None,
+            multi_monitor: false,
+            promotion: None,
             main_display_while_connected: false,
             extra_displays: None,
             active_monitors: Arc::default(),
@@ -4018,6 +4119,59 @@ mod tests {
             inner: None,
             disconnect: Arc::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn dropping_a_connection_cancels_its_deferred_setup() {
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let updates = deferred(tokio::spawn(async move {
+            let _ = wait.await;
+            Ok(Box::new(OneUpdate(true)) as Box<dyn RdpServerDisplayUpdates + Send>)
+        }));
+        drop(updates);
+        let mut go = go;
+        tokio::time::timeout(Duration::from_secs(2), go.closed())
+            .await
+            .expect("setup cancelled");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn virtual_display_survives_a_resize_but_a_reconnect_waits_for_its_release() {
+        let tracker = SessionTracker::default();
+        let displays = crate::virtual_display::AttachedDisplays::stub();
+        let primary = Arc::downgrade(&displays.primary);
+        assert!(tracker.displays.lock().await.is_none());
+        *tracker.display_for_setup().await = Some(displays);
+        let first = CountedUpdates::new(Box::new(OneUpdate(false)), tracker.clone());
+        tracker.hold_for_reactivation(Duration::from_secs(60));
+        drop(first);
+        assert!(tracker.display_for_setup().await.is_some());
+        let resized = CountedUpdates::new(Box::new(OneUpdate(false)), tracker.clone());
+        drop(resized);
+        // A new client got here before the watcher ran. It must not be
+        // allowed to re-use the old displays just because they still exist.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), tracker.display_for_setup())
+                .await
+                .is_err()
+        );
+        crate::spawn_primary_overlay_watcher(
+            "plain",
+            tracker.clone(),
+            Arc::default(),
+            |_| Ok(()),
+            false,
+            None,
+            Arc::new(zeroize::Zeroizing::new(String::new())),
+            false,
+            None,
+        );
+        let new = tokio::time::timeout(Duration::from_secs(2), tracker.display_for_setup())
+            .await
+            .expect("disconnect cleanup completed");
+        assert!(new.is_none());
+        assert!(primary.upgrade().is_none());
     }
 
     /// Fast connect: once the setup task finishes, its stream's updates come
@@ -4115,6 +4269,41 @@ mod tests {
 
         assert_eq!((size.width, size.height), (3456, 2168));
         assert_eq!(display.pending_resize.take_settled(Duration::ZERO), None);
+    }
+
+    #[tokio::test]
+    async fn session_display_adopts_the_client_then_follows_rotation_in_place() {
+        use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
+        let mut display = test_display(1920, 1080);
+        display.session_tracker = Some(SessionTracker::default());
+        let initial = DesktopSize {
+            width: 2048,
+            height: 1536,
+        };
+        assert_eq!(display.request_initial_size(initial).await, initial);
+        let rotate = || {
+            DisplayControlMonitorLayout::new_single_primary_monitor(1536, 2048, Some(200), None)
+                .unwrap()
+        };
+        display.request_layout(rotate());
+        assert_eq!(
+            display.pending_resize.take_settled(Duration::ZERO),
+            Some((1536, 2048))
+        );
+        // A resize is a reactivation, not a new connection. The client can
+        // echo the initial dimensions even after requesting portrait mode.
+        display.desktop_size.set(1536, 2048);
+        display.suppress_next_adopt.store(true, Ordering::Relaxed);
+        display.request_initial_size(initial).await;
+        assert_eq!(display.desktop_size.get(), (1536, 2048));
+        display.request_layout(
+            DisplayControlMonitorLayout::new_single_primary_monitor(2048, 1536, Some(200), None)
+                .unwrap(),
+        );
+        assert_eq!(
+            display.pending_resize.take_settled(Duration::ZERO),
+            Some((2048, 1536))
+        );
     }
 
     #[tokio::test]

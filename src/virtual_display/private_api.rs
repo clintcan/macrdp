@@ -191,8 +191,8 @@ impl Handle {
 
 /// Build a one-mode `CGVirtualDisplaySettings` and `applySettings:` it onto
 /// `display`. Shared by `create` (initial registration) and
-/// `Handle::apply_mode` (live resize). The temporaries are leaked, same
-/// rationale as in `create` — tiny, rare, and obviously double-free-proof.
+/// `Handle::apply_mode` (live resize). Release each owned temporary on
+/// both success and failure, as these calls repeat with every session.
 ///
 /// With `hidpi`, macOS reads the mode's width/height as POINTS and backs the
 /// display with a 2× pixel framebuffer — provided the descriptor's physical
@@ -209,7 +209,7 @@ fn apply_single_mode(
     let mode_class = class_required("CGVirtualDisplayMode")?;
     let nsarray_class = class_required("NSArray")?;
 
-    unsafe {
+    objc2::rc::autoreleasepool(|_| unsafe {
         let mode: *mut AnyObject = msg_send![mode_class, alloc];
         let mode: *mut AnyObject = msg_send![
             mode,
@@ -221,6 +221,7 @@ fn apply_single_mode(
             return Err(anyhow!("[CGVirtualDisplayMode init...] returned nil"));
         }
         let modes: *mut AnyObject = msg_send![nsarray_class, arrayWithObject: mode];
+        let _: () = msg_send![mode, release];
 
         let settings: *mut AnyObject = msg_send![settings_class, alloc];
         let settings: *mut AnyObject = msg_send![settings, init];
@@ -231,14 +232,15 @@ fn apply_single_mode(
         let _: () = msg_send![settings, setModes: modes];
 
         let ok: bool = msg_send![display, applySettings: settings];
+        let _: () = msg_send![settings, release];
         if !ok {
             return Err(anyhow!(
                 "[CGVirtualDisplay applySettings:] returned false — mode {width}x{height}@{refresh_hz} \
                  is likely unsupported"
             ));
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 impl Drop for Handle {
@@ -366,11 +368,6 @@ pub(super) fn select_mode(display: u32, w: u32, h: u32, px_w: u32) -> Result<boo
 /// Allocate a virtual display at the requested pixel size, apply a
 /// single-mode settings object, and return the owning handle.
 ///
-/// Temporary Obj-C objects (descriptor, mode, mode-array, settings)
-/// are intentionally leaked — they're tiny, only allocated once per
-/// process, and avoiding manual `release` calls keeps the code
-/// obviously free of double-free hazards.
-///
 /// `width`/`height` are the mode size: pixels when `hidpi` is false, points
 /// (backed by 2× pixels) when it is true. `size_mm` is the physical panel
 /// size the display reports; with `hidpi` it decides whether macOS actually
@@ -443,14 +440,14 @@ pub(super) fn create(
         // installs, or dev testing alongside a running instance) registering a
         // display with an identical vendor/product/serial triple gets its
         // descriptor rejected by CGVirtualDisplay initWithDescriptor: outright
-        // (returns nil). The caller passes a stable per-user serial (falling
-        // back to the pid when another process holds it) and, with several
-        // displays, a per-display one, so they don't collide.
+        // (returns nil). The caller uses one stable serial per user and
+        // display and retries that same identity on a quick reconnect.
         let _: () = msg_send![desc, setSerialNum: serial];
 
         // 2. CGVirtualDisplay instance from the descriptor.
         let display: *mut AnyObject = msg_send![display_class, alloc];
         let display: *mut AnyObject = msg_send![display, initWithDescriptor: desc];
+        let _: () = msg_send![desc, release];
         if display.is_null() {
             return Err(anyhow!(
                 "[CGVirtualDisplay initWithDescriptor:] returned nil — the \
