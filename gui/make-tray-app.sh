@@ -60,10 +60,7 @@ for c in "$REPO_ROOT/packaging/macrdpController.png" "$REPO_ROOT/packaging/icon.
     [ -f "$c" ] && { ICON_SRC="$c"; break; }
 done
 if [ -n "$ICON_SRC" ]; then
-    "$REPO_ROOT/packaging/make-icns.sh" "$ICON_SRC" "$STAGE/Contents/Resources/AppIcon.icns"
-    /usr/libexec/PlistBuddy -c 'Add :CFBundleIconFile string AppIcon' "$STAGE/Contents/Info.plist" \
-        2>/dev/null || /usr/libexec/PlistBuddy -c 'Set :CFBundleIconFile AppIcon' "$STAGE/Contents/Info.plist"
-    echo "==> app icon: $(basename "$ICON_SRC")"
+    "$REPO_ROOT/packaging/make-bundle-icon.sh" "$STAGE" "$ICON_SRC"
 fi
 
 # Ad-hoc ("-") can't use a secure timestamp; a real Developer ID must

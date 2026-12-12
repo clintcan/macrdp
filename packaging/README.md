@@ -45,7 +45,15 @@ LaunchAgent and edits the same `config.env` — no re-permissioning.
 
 ### App icon & DMG styling
 
-Drop a square (1024×1024) **`packaging/icon.png`** and the build bakes it into
+With the supplied `packaging/icon.png`, the controller follows the system
+appearance while running. Xcode 26 or newer also builds the light and dark
+variants into both apps for Finder. Set `ICON_DEVELOPER_DIR` to select a
+different Xcode for this step. Older tools still produce the static ICNS.
+
+The renderer uses coordinates specific to the supplied artwork.
+Replacing the shared PNG or using a per-app override skips that renderer.
+To use a custom icon, drop a square **`packaging/icon.png`** into the tree.
+The build bakes it into
 both bundles' `AppIcon.icns` + `CFBundleIconFile`. Per-app overrides:
 `packaging/macrdp.png` (server) and `packaging/macrdpController.png` (controller);
 each falls back to `icon.png`. No icon file → bundles use the default (generic) icon.
