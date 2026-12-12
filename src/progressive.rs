@@ -358,7 +358,7 @@ mod tests {
         let mut after = before.clone();
         for y in TILE_DIM..h {
             for x in (TILE_DIM..w).step_by(TILE) {
-                if (x / TILE_DIM + y / TILE_DIM) % 2 == 0 {
+                if (x / TILE_DIM + y / TILE_DIM).is_multiple_of(2) {
                     let start = usize::from(y) * stride + usize::from(x) * 4;
                     after[start..start + TILE * 4].fill(220);
                 }

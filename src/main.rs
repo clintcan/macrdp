@@ -45,8 +45,6 @@ mod main_display;
 mod monitor_layout;
 mod multi_monitor;
 mod multitransport;
-#[cfg(any(target_os = "macos", test))]
-mod progressive;
 mod proxy_v2;
 mod rdpdr;
 mod reaper;
@@ -62,6 +60,10 @@ mod usb_redirect;
 mod version;
 mod videotoolbox;
 mod virtual_display;
+
+// The tile encoder also builds on Linux for the independent FreeRDP decoder tests.
+#[cfg(any(target_os = "macos", test))]
+mod progressive;
 
 /// Manual A/V resync hotkey (Ctrl+Alt+Shift+R — handled in `input.rs`). Set true
 /// by the input handler on the chord; consumed independently by the video path
@@ -4465,12 +4467,12 @@ async fn async_main() -> Result<()> {
             &relay_limit,
         ))));
     }
-    hooks.push(Box::new(display_awake::AwakeHook));
     #[cfg(target_os = "macos")]
     if let Some(gfx) = gfx {
         // Abrupt disconnects can bypass the EGFX DVC close callback.
         hooks.push(Box::new(gfx));
     }
+    hooks.push(Box::new(display_awake::AwakeHook));
     if let Some(activity) = &lock_activity {
         hooks.push(Box::new(lock_activity::ActivityHook(Arc::clone(activity))));
     }
