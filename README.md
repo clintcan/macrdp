@@ -80,7 +80,15 @@ brew trust clintcan/tap    # current Homebrew asks you to trust third-party taps
 brew install --cask macrdp
 ```
 
-Then open **macrdpController** from /Applications. It's a menu-bar app, so nothing appears in the Dock; the first time, a short welcome points you to it. Look for a small display icon in the menu bar (dimmed while the server isn't running), click it and choose **Start (first run sets up)**. That asks for your Mac password, stores it in the Keychain, and sets the server to start at login; then turn on Screen Recording and Accessibility for macrdp in System Settings › Privacy & Security (the controller offers to open it). If you can't see the icon, it may be hidden behind the notch or by the Menu Bar settings in System Settings. After `brew upgrade`, restart the server with `launchctl kickstart -k gui/$UID/com.clintcan.macrdp`. It's a cask rather than a formula on purpose: only the signed app carries the entitlement USB redirection needs, and it keeps your permission grants across upgrades.
+Open **macrdpController** in Applications and click **Start Server** in the
+[setup guide](docs/user-manual.md#first-start). The controller stores your Mac password
+in Keychain and sets the server to start at login. Use **Open Settings** to enable Screen
+Recording and Accessibility for **macrdp.app**. Click **Recheck** and restart the server
+if requested. You can reopen **Setup Guide…** from the display icon in the menu bar.
+
+After `brew upgrade`, restart the server with `launchctl kickstart -k gui/$UID/com.clintcan.macrdp`.
+The cask ships the signed app with the USB redirection entitlement and a stable signing
+identity so permissions survive upgrades.
 
 **After a reboot, someone has to log in before you can connect.** macrdp runs in your user session, which only starts once you log in, so it can't show the login screen ([#237](https://github.com/clintcan/macrdp/issues/237)). With FileVault on, no remote-desktop server can, since the disk unlocks before macOS starts any network service. To get in after a reboot, log in once with macOS Screen Sharing (VNC) and then connect over RDP. For a planned reboot with FileVault on, `sudo fdesetup authrestart` unlocks the disk for that one restart. Automatic login (System Settings › Users & Groups, FileVault off only) also works, at the cost of the Mac booting straight to an unlocked desktop.
 
@@ -92,10 +100,12 @@ codesign -s - --force target/release/macrdp   # ad-hoc sign: TCC grants hold for
 ./target/release/macrdp
 ```
 
-First run will prompt for:
-1. **Screen Recording permission** (System Settings → Privacy & Security → Screen Recording → enable `macrdp` → restart it). If the permission is removed while macrdp runs, the client is told why it can't connect; mstsc words this as "the user account is not authorized for remote login", so check Screen Recording first.
-2. **Accessibility permission** (same path, "Accessibility" — required to forward keyboard and mouse).
-3. Your Mac password at the terminal — validated against your local account via PAM `checkpw`, then used as the RDP credential.
+Enter your Mac password at the terminal. macrdp checks it against your local account
+with PAM `checkpw` and uses it as the RDP credential. At startup macrdp requests at most
+one missing permission. In System Settings → Privacy & Security, enable **Screen Recording**
+for the desktop and **Accessibility** for the keyboard and mouse, then restart macrdp.
+If mstsc reports "the user account is not authorized for remote login", check Screen
+Recording first.
 
 Then connect from a client to `<your-mac-ip>:3390` with your Mac username and password. `mstsc` will prompt for credentials in its own NLA dialog — no need to pre-type the username.
 
@@ -142,7 +152,10 @@ launchctl bootout gui/$UID/com.user.macrdp         # stop / uninstall
 
 ## Building the full app
 
-`dist/install.sh` installs a bare binary. For a proper **signed `macrdp.app`** — stable bundle identity (TCC grants survive rebuilds), background-agent behavior, the embedded smart-card IFD handler, optional notarization, the menu-bar controller app, and a distributable DMG:
+`dist/install.sh` installs a bare binary. The signed **macrdp.app** includes background-agent
+support and the smart-card IFD handler. The packaging tools also build the menu-bar controller
+and a distributable DMG with optional notarization. Keeping TCC grants across rebuilds
+requires a stable signing identity.
 
 ```bash
 packaging/make-app.sh                                 # build + sign + install to /Applications
