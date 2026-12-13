@@ -347,8 +347,9 @@ private struct DisplayTab: View {
         Form {
             Section("Virtual display") {
                 Toggle("Headless virtual display", isOn: model.boolBinding("VIRTUAL_DISPLAY"))
-                Text("Serves a headless display at the resolution below instead of mirroring the "
-                    + "physical panel — the local Mac screen stays free.")
+                Text("Creates a display when a client connects and removes it on disconnect. "
+                    + "By default it follows the client's resolution, including live changes. "
+                    + "The size below applies when the client gives no size or resizing is disabled.")
                     .font(.caption).foregroundColor(.secondary)
                 Picker("Resolution", selection: Binding(
                     get: { model.resolution }, set: { model.setResolution($0) })) {
@@ -406,15 +407,17 @@ private struct DisplayTab: View {
                 if !headless {
                     Text("Needs one of the Detach/Blank modes above.")
                         .font(.caption).foregroundColor(.secondary)
-                } else if model.bool("LOCK_ON_DISCONNECT") && !model.bool("AUTO_UNLOCK") {
-                    Text("Without automatic unlock you'll need to be at the Mac to unlock it — "
-                        + "a remote-only Mac would be unreachable once it locks.")
+                } else if !model.bool("LOCK_ON_DISCONNECT") {
+                    Text("After a 2.5 s reconnect window, anyone at the Mac may see and use "
+                        + "your desktop, including windows from the remote display.")
+                        .font(.caption).foregroundColor(.orange)
+                } else if !model.bool("AUTO_UNLOCK") {
+                    Text("Make sure you can unlock the Mac manually before leaving it unattended.")
                         .font(.caption).foregroundColor(.orange)
                 }
-                Text("Locking starts the screen saver about 25 s after you leave; it's only a real lock "
-                    + "if “Require password after screen saver begins” is set to Immediately "
-                    + "(Lock Screen settings). Automatic unlock types your account password into the "
-                    + "lock screen — while it's unlocked, anyone at the Mac has your desktop.")
+                Text("Detach locks before waking displays. Disconnect locking keeps screens hidden "
+                    + "until the lock is confirmed (about 25 s by default). Automatic unlock types "
+                    + "your password for a fresh session. A takeover requires manual unlock.")
                     .font(.caption).foregroundColor(.secondary)
             }
         }
