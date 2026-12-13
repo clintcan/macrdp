@@ -197,6 +197,120 @@ impl Drop for AttachedDisplays {
 mod tests {
     use super::*;
 
+    /// Run only on a disposable macOS desktop. This uses the real
+    /// CGVirtualDisplay API and the test-only macT product identifier.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "attaches real displays and changes their modes"]
+    fn session_display_windowserver_cycles() {
+        use core_graphics::display::CGDisplay;
+        use std::time::Duration;
+
+        fn screens() -> Vec<(u32, i32, i32, u32, u32)> {
+            let mut screens: Vec<_> = CGDisplay::active_displays()
+                .unwrap()
+                .into_iter()
+                .map(|id| {
+                    let b = CGDisplay::new(id).bounds();
+                    (
+                        id,
+                        b.origin.x as i32,
+                        b.origin.y as i32,
+                        b.size.width as u32,
+                        b.size.height as u32,
+                    )
+                })
+                .collect();
+            screens.sort_unstable();
+            screens
+        }
+
+        fn profiles() -> std::collections::BTreeSet<String> {
+            let entries = match std::fs::read_dir("/Library/ColorSync/Profiles/Displays") {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Default::default(),
+                Err(e) => panic!("listing ColorSync display profiles: {e}"),
+            };
+            entries
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("macrdp-") && name.ends_with(".icc"))
+                .collect()
+        }
+
+        let original = screens();
+        let start = profiles();
+        let target = DisplayTarget::default();
+        let mut observed = std::collections::BTreeSet::new();
+        for (w, h) in [
+            (1200, 590),
+            (600, 1252),
+            (1280, 720),
+            (1440, 900),
+            (1920, 1080),
+        ] {
+            let displays = AttachedDisplays::attach(
+                (w, h),
+                false,
+                1,
+                target.clone(),
+                Arc::default(),
+                None,
+                false,
+                false,
+            )
+            .expect("creating the session display");
+            displays.preserve_extended();
+            displays.ready();
+            let id = displays.id();
+            assert_eq!(target.id(), Some(id));
+            assert_eq!(displays.primary.lock().unwrap().refresh_id(), Some(id));
+            assert!(screens().iter().any(|s| s.0 == id));
+            assert_eq!(
+                displays.primary.lock().unwrap().serial(),
+                crate::virtual_display::display_serial()
+            );
+            for (rw, rh) in [(w, h), (h, w), (w, h)] {
+                {
+                    let mut vd = displays.primary.lock().unwrap();
+                    if vd.mode_px() != (u32::from(rw), u32::from(rh)) {
+                        vd.resize(rw.into(), rh.into(), 1)
+                            .expect("changing the session mode");
+                    }
+                }
+                displays.preserve_extended();
+                assert_eq!(displays.id(), id);
+                let bounds = CGDisplay::new(id).bounds();
+                assert_eq!(
+                    (bounds.size.width as u16, bounds.size.height as u16),
+                    (rw, rh)
+                );
+                std::thread::sleep(Duration::from_millis(200));
+                observed.extend(profiles().difference(&start).cloned());
+            }
+            let retained = displays.primary.clone();
+            drop(displays);
+            assert_eq!(retained.lock().unwrap().handle_id(), 0);
+            assert_eq!(target.id(), None);
+            for _ in 0..40 {
+                if screens() == original
+                    && !crate::virtual_display::online_display_ids().contains(&id)
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(screens(), original);
+            assert!(!crate::virtual_display::online_display_ids().contains(&id));
+            std::thread::sleep(Duration::from_millis(250));
+            observed.extend(profiles().difference(&start).cloned());
+            println!("WindowServer {w}x{h}: rotation and removal verified, original layout restored, {} distinct new macrdp ICC profiles", observed.len());
+            assert!(
+                observed.len() <= 1,
+                "one stable identity accumulated multiple profiles"
+            );
+        }
+    }
+
     #[test]
     fn handlers_follow_each_session_and_do_not_target_a_display_while_idle() {
         let target = DisplayTarget::default();
