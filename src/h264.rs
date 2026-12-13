@@ -4908,7 +4908,12 @@ impl GraphicsPipelineHandler for GfxHandler {
         let Some(ctx) = guard.as_mut() else {
             return true;
         };
+        // The confirmed set wins over AVC flags in lower-priority sets.
+        if !matches!(negotiated, CapabilitySet::V10_1) {
+            ctx.client_supports_avc &= caps_indicate_avc(std::slice::from_ref(negotiated));
+        }
         if ctx.client_supports_avc {
+            ctx.egfx_declined.store(false, Ordering::Relaxed);
             return true;
         }
         ctx.is_ready = false;
@@ -8733,6 +8738,25 @@ mod tests {
         *gfx.ctx.lock().unwrap() = None;
         assert!(!gfx.pipeline_ready());
         assert!(!gfx.pipeline_pending());
+    }
+
+    #[test]
+    fn negotiated_avc_disabled_overrides_a_lower_caps_avc_signal() {
+        let gfx = gfx_with_context();
+        let mut handler = GfxHandler {
+            ctx: gfx.ctx.clone(),
+        };
+        let older = CapabilitySet::V10_3 {
+            flags: CapabilitiesV103Flags::AVC_DISABLED,
+        };
+        {
+            let mut guard = gfx.ctx.lock().unwrap();
+            let ctx = guard.as_mut().unwrap();
+            ctx.client_supports_avc = caps_indicate_avc(&[older.clone(), avc_ready()]);
+            assert!(ctx.client_supports_avc);
+        }
+        assert!(!handler.accept_capabilities(&older));
+        assert!(!gfx.pipeline_ready());
     }
 
     /// After the graphics channel closes the client no longer shows our
