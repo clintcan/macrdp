@@ -418,6 +418,8 @@ impl SharedDesktopSize {
 /// attach them as soon as the last client disconnects.
 #[derive(Clone, Default)]
 pub struct SessionTracker {
+    /// Read leases span overlay work, including pending disconnect locks.
+    pub overlay_work: Arc<tokio::sync::RwLock<()>>,
     pub count: Arc<AtomicUsize>,
     /// Notified whenever `count` changes. `tokio::sync::Notify` is
     /// edge-triggered; we wake one waiter per state transition, which

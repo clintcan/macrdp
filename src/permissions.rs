@@ -12,7 +12,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+mod apply;
 mod recovery;
+#[cfg(target_os = "macos")]
+pub(crate) use apply::ActivityHook;
 #[cfg(target_os = "macos")]
 pub(crate) use recovery::Trial;
 #[cfg(target_os = "macos")]
@@ -31,6 +34,7 @@ const MAX_FILE_BYTES: u64 = 4096;
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Action {
+    Apply,
     Check,
     Screen,
     Accessibility,
@@ -92,7 +96,7 @@ impl Reminders {
         let last = match target {
             Action::Screen => &mut self.screen,
             Action::Accessibility => &mut self.accessibility,
-            Action::Check => unreachable!(),
+            Action::Check | Action::Apply => unreachable!(),
         };
         // Asking for one grant should never silence the other button.
         let interval = if action.is_none() {
@@ -121,6 +125,10 @@ struct Status {
     request_id: String,
     restart_needed: bool,
     #[serde(default)]
+    idle_apply: bool,
+    #[serde(default)]
+    restart_deferred: bool,
+    #[serde(default)]
     capture_retry_pending: bool,
     // Older snapshots encode only the aggregate restart flag.
     #[serde(default)]
@@ -141,6 +149,8 @@ impl Status {
             checked_at: 0,
             request_id: String::new(),
             restart_needed: false,
+            idle_apply: true,
+            restart_deferred: false,
             capture_retry_pending: false,
             screen_restart_needed: false,
             accessibility_restart_needed: false,
@@ -371,7 +381,7 @@ fn prompt(action: Action) {
 }
 
 #[cfg(target_os = "macos")]
-pub fn start() {
+pub fn start(tracker: crate::capture::SessionTracker, activity: ActivityHook) {
     let initial = probe();
     if initial.screen {
         tracing::info!("Screen Recording permission already granted");
@@ -387,7 +397,7 @@ pub fn start() {
     // Keep requests off the RDP runtime. A system dialog can remain open
     // indefinitely and must never delay the listener or watchdog.
     if let Err(error) = std::thread::Builder::new().name("macrdp-permissions".into()).spawn(move || {
-        if let Err(error) = monitor(initial) {
+        if let Err(error) = monitor(initial, tracker, activity) {
             tracing::warn!(%error, "could not start permission reporting; no automatic prompts");
         }
     }) {
@@ -407,7 +417,11 @@ fn start_prompt(action: Action) -> Option<std::thread::JoinHandle<()>> {
 }
 
 #[cfg(target_os = "macos")]
-fn monitor(initial: Access) -> anyhow::Result<()> {
+fn monitor(
+    initial: Access,
+    tracker: crate::capture::SessionTracker,
+    activity: ActivityHook,
+) -> anyhow::Result<()> {
     let dir = crate::default_cert_dir()?;
     prepare(&dir)?;
     let mut inbox = Inbox::new();
@@ -435,8 +449,10 @@ fn monitor(initial: Access) -> anyhow::Result<()> {
             .map_err(|error| tracing::warn!(%error, "could not refresh permission preflight"))
             .ok();
         let mut live = probe();
+        let apply = request.as_ref().is_some_and(|r| r.action == Action::Apply);
         {
             let mut gate = GATE.lock().unwrap();
+            status.restart_deferred = false;
             if gate.reconcile(
                 version,
                 fresh.map(|x| x.screen),
@@ -449,6 +465,18 @@ fn monitor(initial: Access) -> anyhow::Result<()> {
                 if gate.state == State::Suspect || (gate.state == State::Blocked && fresh.is_none())
                 {
                     status.capture_rejected();
+                }
+                if apply
+                    && worker.is_none()
+                    && status.restart_needed
+                    && !status.capture_retry_pending
+                    && !status.fresh_check_failed
+                    && status.grants.screen
+                    && status.grants.accessibility
+                    && unsafe { libc::getppid() } == 1
+                {
+                    activity.apply(&tracker);
+                    status.restart_deferred = true;
                 }
             } else {
                 // A denial, cancellation or first frame overtook the probe.

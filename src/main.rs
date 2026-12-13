@@ -2344,6 +2344,7 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
         const REACTIVATION_POLL: Duration = Duration::from_millis(75);
         let mut was_zero = true;
         let mut installed_at: Option<Instant> = None;
+        let mut overlay_work = None;
         loop {
             tracker.notify.notified().await;
             let count = tracker.count.load(Ordering::SeqCst);
@@ -2351,6 +2352,7 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
             info!(label, was_zero, now_zero, count, "overlay watcher woke");
             match (was_zero, now_zero) {
                 (true, false) => {
+                    let lease = Arc::new(tracker.overlay_work.clone().read_owned().await);
                     tokio::time::sleep(CONNECT_DEBOUNCE).await;
                     if tracker.count.load(Ordering::SeqCst) == 0 {
                         info!(
@@ -2361,11 +2363,15 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                         // installed (--main-display-while-connected arranges
                         // the displays as the capture starts).
                         if let Some(cleanup) = on_flap {
-                            tokio::task::spawn_blocking(cleanup);
+                            tokio::task::spawn_blocking(move || {
+                                let _lease = lease;
+                                cleanup();
+                            });
                         }
                         was_zero = true;
                         continue;
                     }
+                    overlay_work = Some(lease);
                     match install_overlay(label, install, virtual_display::current_id(vd_id)).await
                     {
                         Ok(ovr) => {
@@ -2380,7 +2386,9 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                             // already settled, so the vd's live bounds are correct.
                             if restore_windows {
                                 let vd_id = virtual_display::current_id(vd_id);
+                                let task_work = overlay_work.clone();
                                 std::thread::spawn(move || {
+                                    let _lease = task_work;
                                     let moved = restore_gather_windows(vd_id);
                                     if moved > 0 {
                                         info!(
@@ -2402,7 +2410,9 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                             // inside attempt_auto_unlock.
                             if auto_unlock {
                                 let password = Arc::clone(&password);
+                                let task_work = overlay_work.clone();
                                 std::thread::spawn(move || {
+                                    let _lease = task_work;
                                     use std::sync::atomic::Ordering as AtomicOrdering;
                                     match attempt_auto_unlock(password.as_str()) {
                                         AutoUnlockOutcome::NotLocked
@@ -2546,7 +2556,9 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                         // the vd off (0,0); the gather reads each display's live
                         // bounds. Off-thread so the watcher loop isn't blocked.
                         if restore_windows {
+                            let task_work = overlay_work.clone();
                             std::thread::spawn(move || {
+                                let _lease = task_work;
                                 let moved = restore_gather_windows(physical_main_id);
                                 if moved > 0 {
                                     info!(
@@ -2580,7 +2592,9 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                             // lock (it arms its own, timed from ITS edge).
                             let generation = LOCK_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
                             let disconnect_ms = activity.now_ms();
+                            let lock_work = overlay_work.clone();
                             std::thread::spawn(move || {
+                                let _lease = lock_work;
                                 let delay = Duration::from_millis(lock_on_disconnect_delay_ms());
                                 std::thread::sleep(delay);
                                 // A client reconnecting late in the buffer only
@@ -2675,6 +2689,9 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                     }
                 }
                 _ => {}
+            }
+            if now_zero {
+                drop(overlay_work.take());
             }
             was_zero = now_zero;
         }
@@ -3652,12 +3669,15 @@ async fn async_main() -> Result<()> {
         }
     }
 
+    let session_tracker = capture::SessionTracker::default();
+    #[cfg(target_os = "macos")]
+    let permission_activity = permissions::ActivityHook::default();
     #[cfg(target_os = "macos")]
     {
         if !args.allow_sleep {
             prevent_sleep();
         }
-        permissions::start();
+        permissions::start(session_tracker.clone(), permission_activity.clone());
     }
     #[cfg(not(target_os = "macos"))]
     tracing::warn!("Built for a non-macOS target — capture is a static-rectangle stub.");
@@ -3783,7 +3803,6 @@ async fn async_main() -> Result<()> {
     // flags subsume --make-primary (each puts the virtual display
     // at (0,0)), so if both are set, only the lazy path runs.
 
-    let session_tracker = capture::SessionTracker::default();
     let headless = args.detach_primary || args.capture_primary || args.shield_primary;
     // (--lock-on-disconnect) Connection activity the pending lock consults so
     // it doesn't fire under a reconnect's handshake. None when the flag is off.
@@ -4418,6 +4437,8 @@ async fn async_main() -> Result<()> {
     hooks.extend(auth_guard::AuthGuardHandler::from_env(
         args.bind.ip().is_loopback(),
     ));
+    #[cfg(target_os = "macos")]
+    hooks.push(Box::new(permission_activity));
     hooks.push(Box::new(conn_hooks::FingerprintLogHook));
     // --relay-socket: refused relayed logons are capped across all addresses.
     let relay_limit = relay_limit::RelayLimit::from_env();
