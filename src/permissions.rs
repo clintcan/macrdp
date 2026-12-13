@@ -149,7 +149,7 @@ impl Status {
             checked_at: 0,
             request_id: String::new(),
             restart_needed: false,
-            idle_apply: true,
+            idle_apply: false,
             restart_deferred: false,
             capture_retry_pending: false,
             screen_restart_needed: false,
@@ -431,6 +431,7 @@ fn monitor(
     prepare(&dir)?;
     let mut inbox = Inbox::new();
     let mut status = Status::new(initial, load_reminders(&dir)?);
+    status.idle_apply = apply::is_launch_agent();
     let startup = status.startup(timestamp());
     publish(&dir, &status)?;
     let mut worker = startup.and_then(start_prompt);
@@ -478,7 +479,7 @@ fn monitor(
                     && !status.fresh_check_failed
                     && status.grants.screen
                     && status.grants.accessibility
-                    && unsafe { libc::getppid() } == 1
+                    && status.idle_apply
                 {
                     activity.when_idle(&tracker, || {
                         tracing::info!("Applying verified permissions on an idle desktop; launchd will restart macrdp");

@@ -210,6 +210,9 @@ final class SetupModel: ObservableObject {
         if snapshot?.captureRetryPending == true {
             return "Screen Recording will be verified on the next connection."
         }
+        if running, let report = snapshot, report.idleApply != true, needsRestart || !granted {
+            return "Automatic restart is unavailable. Restart the server manually after granting both permissions."
+        }
         if waitingForDisconnect && granted {
             return "The server will restart after the remote session ends."
         }

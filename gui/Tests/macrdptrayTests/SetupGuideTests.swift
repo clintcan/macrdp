@@ -42,6 +42,23 @@ final class SetupGuideTests: XCTestCase {
         XCTAssertTrue(model.canRequest(.check))
     }
 
+    func testOnlyAnEligibleAgentOffersAutomaticRestart() {
+        let app = AppController()
+        let model = SetupModel(controller: app)
+        model.pid = 51
+        model.snapshot = PermissionSnapshot(pid: 51, screen: true, accessibility: true,
+                                            checkedAt: 123, requestID: "", restartNeeded: true)
+        let manual = model.permissionHint
+        XCTAssertNotNil(manual)
+        XCTAssertFalse(model.canRequest(.apply))
+        model.snapshot?.idleApply = false
+        XCTAssertEqual(model.permissionHint, manual)
+        XCTAssertFalse(model.canRequest(.apply))
+        model.snapshot?.idleApply = true
+        XCTAssertNotEqual(model.permissionHint, manual)
+        XCTAssertTrue(model.canRequest(.apply))
+    }
+
     func testPendingGrantDoesNotOfferDuplicateRequestAndFailedProbeIsExplained() {
         let app = AppController()
         let model = SetupModel(controller: app)

@@ -116,7 +116,8 @@ extension ScreenshotRenderer {
                     let pending = name == "pending-restart"
                     model.snapshot = PermissionSnapshot(pid: 42, screen: true, accessibility: pending,
                                                         checkedAt: 1, requestID: "", restartNeeded: pending,
-                                                        screenRestartNeeded: pending, accessibilityRestartNeeded: false)
+                                                        screenRestartNeeded: pending, accessibilityRestartNeeded: false,
+                                                        idleApply: true)
                 }
                 let root = SetupGuide(model: model)
                     .environment(\.colorScheme, dark ? .dark : .light)

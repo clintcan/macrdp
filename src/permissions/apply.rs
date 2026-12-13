@@ -3,6 +3,26 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+// The installed plist and app share the same BUNDLE_PREFIX.macrdp ID.
+// PID 1 also adopts orphaned development servers. The label is a guard
+// against accidentally exiting those processes, not an authentication token.
+fn matches_agent(parent: i32, label: Option<&str>, bundle: Option<&str>) -> bool {
+    parent == 1 && bundle.is_some_and(|id| id.ends_with(".macrdp") && label == Some(id))
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn is_launch_agent() -> bool {
+    let label = std::env::var("XPC_SERVICE_NAME").ok();
+    // SAFETY: getppid has no preconditions. Foundation returns a retained,
+    // optional identifier, which we copy before leaving the pool.
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let bundle = objc2_foundation::NSBundle::mainBundle()
+            .bundleIdentifier()
+            .map(|id| id.to_string());
+        matches_agent(libc::getppid(), label.as_deref(), bundle.as_deref())
+    })
+}
+
 #[derive(Default)]
 struct Activity {
     connected: bool,
@@ -72,6 +92,20 @@ impl ActivityHook {
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn auto_apply_requires_the_server_launch_agent() {
+        let id = Some("org.example.macrdp");
+        assert!(matches_agent(1, id, id));
+        assert!(!matches_agent(42, id, id));
+        assert!(!matches_agent(1, None, id));
+        assert!(!matches_agent(1, None, None));
+        assert!(!matches_agent(1, id, None));
+        assert!(!matches_agent(1, Some("com.clintcan.macrdp"), id));
+        assert!(!matches_agent(1, Some("org.example.macrdp.controller"), id));
+        assert!(!matches_agent(1, Some("other"), Some("other")));
+    }
+
     #[test]
     fn restart_requires_idle_transport_and_completed_display_teardown() {
         let hook = ActivityHook::default();
