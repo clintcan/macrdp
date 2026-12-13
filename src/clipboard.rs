@@ -938,6 +938,10 @@ impl Drop for MacCliprdrBackend {
         // clipboard channel (balances build_cliprdr_backend's increment).
         self.active_backends
             .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        // The connection is gone, so a request still waiting will never be
+        // answered: stop its watchdog from warning about a session that ended.
+        self.pending_reply
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         // Still pending means `on_ready` never fired: no client list was handled.
         #[cfg(target_os = "macos")]
         if !self.initial_advertise_pending {
@@ -2804,6 +2808,23 @@ mod tests {
         );
         backend.on_format_data_response(FormatDataResponse::new_error());
         assert_eq!(backend.pending_reply.load(Ordering::Relaxed), 0);
+    }
+
+    /// A request still waiting when the connection ends is not warned about
+    /// later: dropping the backend clears it, so its watchdog stays quiet.
+    #[tokio::test(start_paused = true)]
+    #[cfg(target_os = "macos")]
+    async fn a_request_pending_at_disconnect_is_not_warned_about() {
+        use std::sync::atomic::Ordering;
+        let (mut backend, _rx) = test_backend();
+        backend.send_data_request(Want::Text(ClipboardFormatId::CF_UNICODETEXT));
+        let pending = backend.pending_reply.clone();
+        let seq = pending.load(Ordering::Relaxed);
+        assert_ne!(seq, 0);
+        drop(backend);
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
+        let want = Want::Text(ClipboardFormatId::CF_UNICODETEXT);
+        assert!(!reply_watchdog(pending, seq, want, REPLY_WARN_AFTER).await);
     }
 
     #[test]
