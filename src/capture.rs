@@ -443,6 +443,23 @@ impl SessionTracker {
         }
     }
 
+    /// Consume the previous readiness under the display gate. If setup
+    /// is cancelled at any await, the watcher must take the failure path.
+    /// Only a server-driven resize may keep the previous unlock state.
+    fn begin_protected_setup(&self) -> bool {
+        self.resumable.store(false, Ordering::SeqCst);
+        self.notify.notify_one();
+        let handoff = self
+            .hold
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none();
+        if handoff {
+            self.takeover.store(true, Ordering::SeqCst);
+        }
+        handoff
+    }
+
     async fn display_for_setup(
         &self,
     ) -> tokio::sync::MutexGuard<'_, Option<crate::virtual_display::AttachedDisplays>> {
@@ -1877,6 +1894,10 @@ impl CaptureDisplay {
             Some(t) => Some(t.display_for_setup().await),
             None => None,
         };
+        let handoff = gate.as_ref().is_some_and(|slot| slot.is_some())
+            && session_tracker.as_ref().is_some_and(|tracker| {
+                tracker.privacy.is_some() && tracker.begin_protected_setup()
+            });
         #[cfg(target_os = "macos")]
         if gate.as_ref().is_some_and(|slot| slot.is_none())
             && self
@@ -1907,8 +1928,7 @@ impl CaptureDisplay {
         // again on a resize. Create once at the negotiated primary size.
         let mut slot = gate.take().expect("virtual display gate");
         let fresh = slot.is_none();
-        #[cfg(target_os = "macos")]
-        let handoff = !fresh && tracker.privacy.is_some() && tracker.hold.lock().unwrap().is_none();
+
         if fresh {
             let primary = self
                 .session_layout
@@ -1936,9 +1956,12 @@ impl CaptureDisplay {
             tracker.notify.notify_one();
         }
         let displays = slot.as_ref().expect("session displays attached");
-        #[cfg(target_os = "macos")]
         if handoff {
-            tracker.takeover.store(true, Ordering::SeqCst);
+            anyhow::ensure!(
+                !tracker.is_aborted(),
+                "cannot resume an unprotected desktop"
+            );
+            #[cfg(target_os = "macos")]
             if let Err(error) = tracker
                 .privacy
                 .as_ref()
@@ -4376,6 +4399,38 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), go.closed())
             .await
             .expect("setup cancelled");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn cancelled_handoff_cannot_resume_or_return_an_unlocked_desktop() {
+        let tracker = SessionTracker {
+            privacy: Some(Arc::new(crate::privacy::Privacy::default())),
+            ..SessionTracker::default()
+        };
+        *tracker.displays.lock().await = Some(crate::virtual_display::AttachedDisplays::stub());
+        tracker.resumable.store(true, Ordering::SeqCst);
+        let gate = tracker.display_for_setup().await;
+        assert!(tracker.begin_protected_setup());
+        assert!(tracker.takeover.load(Ordering::SeqCst));
+        assert!(!tracker.resumable.load(Ordering::SeqCst));
+        drop(gate);
+        // No replacement stream ever entered. Cleanup must still run.
+        crate::spawn_primary_overlay_watcher(tracker.clone(), false, false, None);
+        let next = tokio::time::timeout(Duration::from_secs(1), tracker.display_for_setup())
+            .await
+            .unwrap();
+        assert!(next.is_none());
+    }
+
+    #[test]
+    fn protected_resize_does_not_trigger_a_handoff() {
+        let tracker = SessionTracker::default();
+        tracker.hold_for_reactivation(Duration::from_secs(60));
+        assert!(!tracker.begin_protected_setup());
+        assert!(!tracker.takeover.load(Ordering::SeqCst));
+        tracker.enter();
+        tracker.leave();
     }
 
     #[cfg(not(target_os = "macos"))]
