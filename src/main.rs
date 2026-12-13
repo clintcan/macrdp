@@ -2746,6 +2746,8 @@ fn main() -> Result<()> {
     {
         let mut argv = std::env::args().skip(1);
         match argv.next().as_deref() {
+            #[cfg(not(test))]
+            Some(virtual_display::owner::ARG) => return virtual_display::owner::run(),
             Some(virtual_display::SELECT_MODE_ARG) => {
                 let spec = argv.next().unwrap_or_default();
                 std::process::exit(virtual_display::run_select_mode_helper(&spec));
