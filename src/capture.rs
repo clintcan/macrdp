@@ -2023,6 +2023,11 @@ pub(crate) mod macos {
         /// fallen behind and keeping what it changed.
         fn push(&mut self, sample: S) {
             if self.samples.len() >= SAMPLE_BUFFER {
+                // Even before choosing a codec, idle notifications must not
+                // evict the last image while a desktop has stopped changing.
+                if !sample.changed() {
+                    return;
+                }
                 if let Some(dropped) = self.samples.pop_front() {
                     // Once the next frame goes out whole, rects add nothing.
                     if dropped.changed() && !self.lost.is_full() {
@@ -2206,6 +2211,16 @@ pub(crate) mod macos {
 
         fn fake(x: f64) -> Fake {
             Fake(Some(Some(vec![r(x)])))
+        }
+
+        #[test]
+        fn idle_samples_cannot_evict_the_last_picture_during_negotiation() {
+            let mut q = SampleQueue::<Fake>::default();
+            q.push(fake(3.0));
+            for _ in 0..20 {
+                q.push(Fake(None));
+            }
+            assert_eq!(q.pop().unwrap().0.damage(), Some(vec![r(3.0)]));
         }
 
         #[test]
@@ -3530,9 +3545,13 @@ pub(crate) mod macos {
                 };
                 self.lost_damage.absorb(lost);
 
-                // Skip non-renderable frames (Idle, Blank, Suspended, Stopped).
+                // An idle notification can arrive instead of a timeout. On a
+                // static desktop the held frame may be the only picture.
                 if let Some(status) = sample.frame_status() {
                     if !status.has_content() {
+                        if self.held_frame {
+                            self.send_held_frame();
+                        }
                         continue;
                     }
                 }
