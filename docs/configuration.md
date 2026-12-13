@@ -457,13 +457,13 @@ To go *fully* headless while a client is connected, choose one of these options.
 - **`--capture-primary`** — takes exclusive `CGDisplayCapture` of every physical display and forces the gamma LUT to map every input to black. Backlight stays on but panels render solid black. Uses only public CG symbols.
 - **`--shield-primary`** — covers the local screens with opaque black windows while allowing the Mac to lock.
 
-All three modes require the bundled `macrdpshield` helper and permission to filter local input. Detach requests a lock before waking the displays. Panels that wake late are checked again during a session. These modes share the logged-in console. A helper crash, secure input or a display change can defeat local protection.
+All three modes require the bundled `macrdpshield` helper and permission to filter local input. With disconnect locking enabled, macrdp locks before waking displays and before handing over a retained desktop. Panels that wake late are checked again during a session. These modes share the logged-in console. A helper crash, secure input or a display change can defeat local protection.
 
 Switching to Detach or either Blank mode in the controller initially enables locking. You can turn it off independently of automatic unlock.
 
 - **`LOCK_ON_DISCONNECT=0` (server default)** keeps the display and guards for a 2.5 s reconnect grace. On normal return the desktop can be **visible and usable locally**, including windows moved by macOS even with `RESTORE_WINDOWS_ON_DISCONNECT=0`.
 - **`LOCK_ON_DISCONNECT=1`** keeps the guards for an additional `LOCK_ON_DISCONNECT_DELAY_MS` (default 22500, total about 25 s). An in-progress handshake can extend this by up to 30 s. macrdp waits for lock confirmation before restoring the screens. If confirmation fails, the screens can remain hidden. Set Require password to Immediately for the screen saver fallback.
-- **`AUTO_UNLOCK=1`** independently allows automatic password entry on a fresh authenticated session. A new connection taking over a protected desktop must unlock manually. Neither option applies to plain virtual displays.
+- **`AUTO_UNLOCK=1`** allows automatic password entry on each authenticated connection, including reconnects and takeovers. Only one client can control the console. A new authenticated client replaces the old one. If both options are on, macrdp confirms the lock first and attempts unlock only after protection and capture are ready. With both off the console keeps its current lock state during normal transitions. Neither option applies to plain virtual displays.
 
 A protection failure or orderly service shutdown with a protected desktop requests a lock even when normal disconnect locking is off. Hardware and macOS determine how quickly detached screens return.
 

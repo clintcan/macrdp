@@ -401,7 +401,7 @@ struct Args {
     /// (built-in panel + any external monitors) so the Mac is headless
     /// via the virtual display alone: backlights off, no menu bar, no
     /// windows can be placed there, cursor can't cross onto them.
-    /// Locks before waking the displays. Restore panels after reconnect
+    /// With locking enabled, lock before wake. Restore panels after reconnect
     /// grace and any requested lock. Requires --virtual-display and the
     /// bundled shield helper, as do both blanking modes.
     #[arg(long)]
@@ -454,7 +454,7 @@ struct Args {
     #[arg(long)]
     main_display_while_connected: bool,
 
-    /// Lock before restoring local screens in Detach and Blank modes.
+    /// Lock before wake, handoff and local display restoration in hiding modes.
     /// Wait 2.5 s plus LOCK_ON_DISCONNECT_DELAY_MS (default 22500).
     /// Without this flag a normal disconnect can expose remote windows
     /// on the local desktop after the 2.5 s reconnect grace. macOS only.
@@ -468,8 +468,8 @@ struct Args {
     /// passed (config AUTO_UNLOCK=1); a no-op when the screen isn't locked,
     /// and skipped entirely under --skip-auth (where the password was never
     /// PAM-validated). Off by default because the effect lands on the
-    /// shared console. Skipped on protected handoffs, including fast
-    /// reconnects. Reuses the credential PAM already
+    /// shared console. Includes authenticated takeovers and reconnects.
+    /// Reuses the credential PAM already
     /// validated at startup, so no fresh keychain read. Verified on one
     /// machine, one macOS version, one keyboard layout; rests on typing
     /// real keycode events into a secure field, a private lock-state check,
@@ -1903,7 +1903,7 @@ fn alert_auto_unlock_gave_up() {}
 ///    keyboard sends, and what the original successful manual test used)
 ///    make the field accept a submit.
 #[cfg(target_os = "macos")]
-fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
+fn attempt_auto_unlock(password: &str, protected: impl Fn() -> bool) -> AutoUnlockOutcome {
     use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
@@ -2066,6 +2066,10 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
         }
         f
     };
+    // Wake and field preparation can span a disconnect or manual unlock.
+    if !protected() || virtual_display::screen_is_locked() != Some(true) {
+        return AutoUnlockOutcome::SkippedUnsafe;
+    }
     for (vk, shift, option) in &plan {
         let (shift, option) = (*shift, *option);
         if shift != shift_held || option != option_held {
@@ -2127,6 +2131,9 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
     const RETURN_ATTEMPT_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
     const UNLOCK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
     loop {
+        if !protected() || virtual_display::screen_is_locked() != Some(true) {
+            return AutoUnlockOutcome::SkippedUnsafe;
+        }
         if !try_reserve_submission(&AUTO_UNLOCK_SUBMISSIONS, AUTO_UNLOCK_MAX_SUBMISSIONS) {
             tracing::debug!(
                 "auto-unlock: submission budget exhausted — stopping without a \
@@ -2164,7 +2171,7 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
     }
 }
 #[cfg(not(target_os = "macos"))]
-fn attempt_auto_unlock(_password: &str) -> AutoUnlockOutcome {
+fn attempt_auto_unlock(_password: &str, _protected: impl Fn() -> bool) -> AutoUnlockOutcome {
     AutoUnlockOutcome::NotLocked
 }
 
@@ -2346,23 +2353,26 @@ fn spawn_primary_overlay_watcher(
                 if tracker.follow_windows {
                     restore_gather_windows(session.id());
                 }
-                // Serialize password entry with teardown. An old background
-                // worker must never unlock a newly locked desktop.
-                if let Some(password) = &auto_unlock {
-                    if tracker.takeover.load(Ordering::SeqCst)
-                        || tracker.is_aborted()
-                        || !matches!(
-                            tracker.privacy.as_ref().map(|p| p.reconcile()),
-                            Some(Ok(false))
-                        )
-                        || tracker.count.load(Ordering::SeqCst) == 0
-                    {
+            }
+            // The display gate spans setup, password entry and teardown.
+            // A takeover is a new login opportunity even while connected.
+            if let Some(password) = &auto_unlock {
+                if tracker.take_unlock_request() {
+                    let protected = || {
+                        tracker.count.load(Ordering::SeqCst) != 0
+                            && !tracker.is_aborted()
+                            && matches!(
+                                tracker.privacy.as_ref().map(|p| p.reconcile()),
+                                Some(Ok(false))
+                            )
+                    };
+                    if !protected() {
                         warn!("skipping automatic unlock without a stable protected session");
                         continue;
                     }
                     let label = "headless";
                     use std::sync::atomic::Ordering as AtomicOrdering;
-                    match attempt_auto_unlock(password.as_str()) {
+                    match attempt_auto_unlock(password.as_str(), protected) {
                         AutoUnlockOutcome::NotLocked | AutoUnlockOutcome::SkippedUnsafe => {}
                         AutoUnlockOutcome::Unlocked => {
                             info!(label, "auto-unlock: succeeded");
@@ -3846,7 +3856,7 @@ async fn async_main() -> Result<()> {
             &relay_limit,
         ))));
     }
-    if !args.detach_primary {
+    if !headless {
         hooks.push(Box::new(display_awake::AwakeHook));
     }
     if args.virtual_display {

@@ -163,15 +163,17 @@ bitrate, frame rate and network delay.
   - *Blank (lockable)*: it's covered with black, and the Mac can still be locked;
   - *Blank (can't lock)*: an older blanking method; while connected, the Mac **can't be locked**.
 
-  Choosing Detach or Blank enables disconnect locking initially. Detach locks the Mac before waking the displays. All three hiding modes need the bundled
+  Choosing Detach or Blank enables disconnect locking initially. When enabled, locking also applies before wake and takeover. All three hiding modes need the bundled
   shield helper and access to filter local input. They share your Mac login.
 - **Lock while away (experimental)** works with Detach and both Blank modes. With locking
   off, **someone at the Mac may see and use your desktop** after a 2.5 second
   reconnect window. Turn locking on to keep the displays hidden until macrdp confirms the lock
   (about 25 seconds by default). Choose *Immediately* for Require password in Lock Screen
   settings for the screen saver fallback. If the lock cannot be confirmed, screens can stay dark.
-  Automatic unlock is separate and only runs on fresh sessions. Reconnecting to a retained
-  desktop requires manual unlock.
+  Only one client controls the Mac. A new authenticated client takes over the session.
+  Automatic unlock applies to connections, reconnects and takeovers. With both switches on,
+  macrdp first locks the Mac, then attempts to unlock it after local protection is ready.
+  Leaving automatic unlock off never submits a password. Resizing does not trigger either action.
 
 As with an external monitor, macOS may move windows or icons when a screen appears, changes
 size or disappears. macrdp tries to restore the original screen arrangement, but individual windows

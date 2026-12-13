@@ -71,12 +71,19 @@ impl Privacy {
         Ok(())
     }
 
-    /// A new transport must not inherit the unlocked session. Keep the
+    pub fn lock_enabled(&self) -> bool {
+        self.activity.is_some()
+    }
+
+    /// When locking is enabled, lock before passing control. Keep the
     /// helper and local input filter up even when capture has to be lowered.
     #[cfg(target_os = "macos")]
     pub async fn handoff(&self, id: u32) -> Result<()> {
         if self.reconcile()? {
             self.settle().await?;
+        }
+        if !self.lock_enabled() {
+            return Ok(());
         }
         drop(self.captured.lock().unwrap().take());
         ensure!(lock(), "could not lock for session handoff");
@@ -157,7 +164,7 @@ impl Privacy {
 
     pub fn finish(&self, normal_disconnect: bool, release: impl FnOnce()) {
         let confirm = || {
-            if needs_lock(self.activity.is_some(), normal_disconnect) {
+            if needs_lock(self.lock_enabled(), normal_disconnect) {
                 wait_for_lock();
             }
         };

@@ -232,10 +232,10 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   LOCK_ON_DISCONNECT_DELAY_MS (default 22500) to
                           #   that grace. Handshake extension capped at 30 s.
                           #   Lock confirmation failure can keep panels dark.
-                          #   Detach also locks before waking the displays.
+                          #   Also lock before wake and client takeover.
 --auto-unlock             # EXPERIMENTAL, opt-in (default OFF; config AUTO_UNLOCK=1).
-                          #   Skipped on protected handoff or fast reconnect.
-                          #   When a fresh session starts while the local screen
+                          #   Includes authenticated handoffs and reconnects.
+                          #   When a client connects while the local screen
                           #   happens to be locked — for ANY reason, not just a lock
                           #   --lock-on-disconnect caused — try to unlock it by
                           #   typing the same password already validated by PAM at

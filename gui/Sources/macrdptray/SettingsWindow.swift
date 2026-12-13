@@ -395,10 +395,10 @@ private struct DisplayTab: View {
             }
             Section("Lock while away (experimental)") {
                 let headless = model.primaryMode != "none"
-                Toggle("Lock the Mac when the last client disconnects",
+                Toggle("Automatically lock the Mac on disconnect",
                        isOn: model.boolBinding("LOCK_ON_DISCONNECT"))
                     .disabled(!headless)
-                Toggle("Unlock it automatically when a client reconnects",
+                Toggle("Automatically unlock the Mac on connection",
                        isOn: model.boolBinding("AUTO_UNLOCK"))
                     .disabled(!headless)
                 if !headless {
@@ -412,9 +412,7 @@ private struct DisplayTab: View {
                     Text("Make sure you can unlock the Mac manually before leaving it unattended.")
                         .font(.caption).foregroundColor(.orange)
                 }
-                Text("Detach locks before waking displays. Disconnect locking keeps screens hidden "
-                    + "until the lock is confirmed (about 25 s by default). Automatic unlock types "
-                    + "your password for a fresh session. A takeover requires manual unlock.")
+                Text("Only one client controls the Mac. Locking also applies before wake and takeover. Automatic unlock types your password after a protected connection, including reconnects and takeovers. Disconnect locking normally waits about 25 s.")
                     .font(.caption).foregroundColor(.secondary)
             }
         }

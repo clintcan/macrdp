@@ -381,7 +381,9 @@ pub struct SessionTracker {
     pub privacy: Option<Arc<crate::privacy::Privacy>>,
     // Only a fully protected desktop may cross a short transport gap.
     pub resumable: Arc<AtomicBool>,
-    pub takeover: Arc<AtomicBool>,
+    // A display can survive several authenticated connections. Publish
+    // one unlock opportunity per ready transport, never per display poll.
+    unlock_pending: Arc<AtomicBool>,
     abort: Arc<Notify>,
     aborted: Arc<AtomicBool>,
     pub count: Arc<AtomicUsize>,
@@ -456,9 +458,24 @@ impl SessionTracker {
             .unwrap_or_else(|e| e.into_inner())
             .is_none();
         if handoff {
-            self.takeover.store(true, Ordering::SeqCst);
+            self.unlock_pending.store(false, Ordering::SeqCst);
         }
         handoff
+    }
+
+    fn protected_ready(&self, new_connection: bool) {
+        self.resumable.store(true, Ordering::SeqCst);
+        if new_connection {
+            self.unlock_pending.store(true, Ordering::SeqCst);
+        }
+        self.notify.notify_one();
+    }
+
+    pub fn take_unlock_request(&self) -> bool {
+        self.unlock_pending.swap(false, Ordering::SeqCst)
+            && self.resumable.load(Ordering::SeqCst)
+            && !self.is_aborted()
+            && self.count.load(Ordering::SeqCst) != 0
     }
 
     async fn display_for_setup(
@@ -537,6 +554,7 @@ impl SessionTracker {
     fn leave(&self) {
         let prev = self.count.fetch_sub(1, Ordering::SeqCst);
         if prev == 1 {
+            self.unlock_pending.store(false, Ordering::SeqCst);
             // No input to an old desktop while its overlay is being restored.
             self.target.clear();
             self.released.notify_waiters();
@@ -550,8 +568,7 @@ impl SessionTracker {
 /// immediately. A reactivation does not call this hook.
 impl ironrdp_server::ConnectionHandler for SessionTracker {
     fn on_connection_info(&mut self, _info: &ironrdp_server::ConnectionInfo) {
-        self.takeover
-            .store(self.resumable.load(Ordering::SeqCst), Ordering::SeqCst);
+        self.unlock_pending.store(false, Ordering::SeqCst);
         self.target.clear();
         // A prior transport without a peer address might have left a
         // reactivation hold. IronRDP calls this only on a fresh connection.
@@ -1917,7 +1934,7 @@ impl CaptureDisplay {
                 .session_tracker
                 .as_ref()
                 .and_then(|t| t.privacy.as_ref())
-                .is_some_and(|p| p.detach)
+                .is_some_and(|p| p.lock_enabled())
         {
             anyhow::ensure!(
                 crate::privacy::lock(),
@@ -2035,17 +2052,17 @@ impl CaptureDisplay {
                 privacy.settle().await?;
             }
             #[cfg(target_os = "macos")]
-            if (fresh && privacy.detach) || handoff {
+            if (fresh || handoff) && privacy.lock_enabled() {
                 anyhow::ensure!(
                     crate::virtual_display::screen_is_locked() == Some(true),
                     "console unlocked during setup"
                 );
             }
         }
-        if tracker.privacy.is_some() {
-            tracker.resumable.store(true, Ordering::SeqCst);
-        }
         displays.ready();
+        if tracker.privacy.is_some() {
+            tracker.protected_ready(fresh || handoff);
+        }
         Ok(updates)
     }
 
@@ -4449,7 +4466,7 @@ mod tests {
         tracker.resumable.store(true, Ordering::SeqCst);
         let gate = tracker.display_for_setup().await;
         assert!(tracker.begin_protected_setup());
-        assert!(tracker.takeover.load(Ordering::SeqCst));
+        assert!(!tracker.take_unlock_request());
         assert!(!tracker.resumable.load(Ordering::SeqCst));
         drop(gate);
         // No replacement stream ever entered. Cleanup must still run.
@@ -4461,11 +4478,40 @@ mod tests {
     }
 
     #[test]
+    fn unlock_is_once_per_ready_connection_even_without_display_teardown() {
+        let tracker = SessionTracker::default();
+        tracker.enter();
+        tracker.protected_ready(true);
+        assert!(tracker.take_unlock_request());
+        assert!(!tracker.take_unlock_request());
+        tracker.protected_ready(false);
+        assert!(!tracker.take_unlock_request());
+        tracker.leave();
+        let handoff = tracker.begin_protected_setup();
+        assert!(handoff);
+        tracker.enter();
+        assert!(!tracker.take_unlock_request());
+        tracker.protected_ready(handoff);
+        assert!(tracker.take_unlock_request());
+        assert!(!tracker.take_unlock_request());
+        tracker.leave();
+        tracker.enter();
+        tracker.protected_ready(true);
+        tracker.leave();
+        assert!(!tracker.take_unlock_request());
+        tracker.enter();
+        tracker.protected_ready(true);
+        tracker.abort_private_session();
+        assert!(!tracker.take_unlock_request());
+        tracker.leave();
+    }
+
+    #[test]
     fn protected_resize_does_not_trigger_a_handoff() {
         let tracker = SessionTracker::default();
         tracker.hold_for_reactivation(Duration::from_secs(60));
         assert!(!tracker.begin_protected_setup());
-        assert!(!tracker.takeover.load(Ordering::SeqCst));
+        assert!(!tracker.take_unlock_request());
         tracker.enter();
         tracker.leave();
     }
