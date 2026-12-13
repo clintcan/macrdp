@@ -12,28 +12,26 @@ use anyhow::Result;
 use bytes::Bytes;
 use ironrdp_server::{
     BitmapUpdate, DesktopSize, DisplayContext, DisplayUpdate, PixelFormat, RdpServerDisplay,
-    RdpServerDisplayUpdates, ServerError, ServerErrorExt as _, ServerResult,
+    RdpServerDisplayUpdates, ServerError, ServerResult,
 };
 
-/// The server's display traits use its own error type; capture code uses anyhow.
-/// Keeps the whole context chain in the message (the server logs it with `{:#}`).
-///
-/// A capture that did not start for lack of Screen Recording permission
-/// becomes a `ServerErrorKind::ErrorInfo` error: the server then sends
-/// ERRINFO_SERVER_INSUFFICIENT_PRIVILEGES, so the client shows why the
-/// connection ended.
-pub(crate) fn display_error(error: anyhow::Error) -> ServerError {
+/// A plain EOF looks like network loss and makes clients auto-reconnect
+/// into a failing setup. Send an explicit server-side disconnect instead.
+fn setup_disconnect(error: &anyhow::Error) -> ironrdp_pdu::rdp::server_error_info::ErrorInfo {
     use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
-    if error.downcast_ref::<ScreenRecordingDenied>().is_some() {
-        return ServerError::new(
-            "display capture",
-            ironrdp_server::ServerErrorKind::ErrorInfo(ErrorInfo::ProtocolIndependentCode(
-                ProtocolIndependentCode::ServerInsufficientPrivileges,
-            )),
-        )
-        .with_source(std::io::Error::other(format!("{error:#}")));
-    }
-    ServerError::reason("display capture", format!("{error:#}"))
+    ErrorInfo::ProtocolIndependentCode(if error.is::<ScreenRecordingDenied>() {
+        ProtocolIndependentCode::ServerInsufficientPrivileges
+    } else {
+        ProtocolIndependentCode::RpcInitiatedDisconnect
+    })
+}
+
+pub(crate) fn display_error(error: anyhow::Error) -> ServerError {
+    ServerError::new(
+        "display capture",
+        ironrdp_server::ServerErrorKind::ErrorInfo(setup_disconnect(&error)),
+    )
+    .with_source(std::io::Error::other(format!("{error:#}")))
 }
 
 /// Context on a capture start error when the Mac has no Screen Recording
@@ -726,24 +724,13 @@ struct DeferredUpdates {
 }
 
 impl DeferredUpdates {
-    /// A failed setup ends the connection as the inline path did: with
-    /// ERRINFO_SERVER_INSUFFICIENT_PRIVILEGES for a missing Screen Recording
-    /// grant (the server only logs a `next_update` error, so the handle sends
-    /// it), otherwise a plain disconnect. Returns whether the handle's
-    /// disconnect is on its way.
+    /// Use the same explicit reason as inline setup. The server only
+    /// logs next_update errors, so deliver the reason through its handle.
     fn fail(&self, error: &anyhow::Error) -> bool {
         tracing::warn!(error = format!("{error:#}"), "display setup failed");
-        if error.downcast_ref::<ScreenRecordingDenied>().is_none() {
-            return false;
-        }
-        use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
-        self.disconnect.get().is_some_and(|handle| {
-            handle
-                .disconnect(ErrorInfo::ProtocolIndependentCode(
-                    ProtocolIndependentCode::ServerInsufficientPrivileges,
-                ))
-                .is_ok()
-        })
+        self.disconnect
+            .get()
+            .is_some_and(|handle| handle.disconnect(setup_disconnect(error)).is_ok())
     }
 }
 
@@ -3794,7 +3781,7 @@ mod tests {
     use super::*;
 
     /// Without Screen Recording the capture error tells the client why; with
-    /// it, the error stays a plain reason.
+    /// it, end the failed setup explicitly to prevent automatic reconnect loops.
     #[test]
     fn a_capture_error_without_screen_recording_carries_the_reason() {
         use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
@@ -3812,9 +3799,12 @@ mod tests {
         let source = core::error::Error::source(&denied).map(ToString::to_string);
         assert!(source.is_some_and(|s| s.contains("SCStream::start_capture failed")));
         let granted = display_error(with_start_reason(anyhow::anyhow!("other failure"), true));
-        assert!(
-            matches!(granted.kind(), ServerErrorKind::Reason(r) if r.contains("other failure"))
-        );
+        assert!(matches!(
+            granted.kind(),
+            ServerErrorKind::ErrorInfo(ErrorInfo::ProtocolIndependentCode(
+                ProtocolIndependentCode::RpcInitiatedDisconnect
+            ))
+        ));
     }
 
     #[test]
