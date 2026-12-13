@@ -17,6 +17,13 @@
 //   HIDE(3):    (no payload)
 // Best-effort: macrdp fire-and-forgets; if we're down the switch still works.
 //
+// After each SHOW we write one LAYOUT(0x81) back on the same socket, so macrdp
+// can hit-test the pointer against the icons (hover selects, click switches):
+//   LAYOUT(0x81): [panel x,y,w,h: f32×4][count:u16] then count×([pid:i32][x,y,w,h: f32×4])
+// Rects are global CoreGraphics points (top-left origin), the space macrdp posts
+// mouse events in. The panel itself keeps ignoring mouse events: macrdp swallows
+// clicks on it, so it never takes focus.
+//
 // SPIKE NOTE: this first cut renders a name row (no app icons yet) to validate the
 // real-window-capture approach end-to-end. Icons land once the spike gate passes.
 
@@ -64,6 +71,12 @@ final class HudView: NSView {
 
     var cell: CGFloat { iconEdge + Self.cellPad * 2 }
 
+    /// Cell `i`'s rect in view coordinates (bottom-left origin), as `draw` lays it out.
+    func cellRect(_ i: Int) -> NSRect {
+        let cx = Self.outer + CGFloat(i) * (cell + Self.gap)
+        return NSRect(x: cx, y: Self.outer + Self.nameH, width: cell, height: cell)
+    }
+
     func size(for count: Int) -> NSSize {
         let n = max(count, 1)
         let w = Self.outer * 2 + CGFloat(n) * cell + CGFloat(n - 1) * Self.gap
@@ -85,10 +98,8 @@ final class HudView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let n = items.count
         guard n > 0 else { return }
-        let rowY = Self.outer + Self.nameH // icons sit above the name strip
         for (i, item) in items.enumerated() {
-            let cx = Self.outer + CGFloat(i) * (cell + Self.gap)
-            let cellRect = NSRect(x: cx, y: rowY, width: cell, height: cell)
+            let cellRect = self.cellRect(i) // icons sit above the name strip
             if i == cursor {
                 // Dark rounded tile BEHIND the icon: it fills the icon's own
                 // transparent margin (so there's no light gap around the icon) and
@@ -144,6 +155,9 @@ final class HudPanel: NSPanel {
 // MARK: - Controller
 
 final class HudController {
+    /// Called on the main thread with each SHOW's layout, for the IPC server to
+    /// send back to macrdp.
+    var onLayout: ((Data) -> Void)?
     private var panel: HudPanel?
     private let view = HudView()
     // Cache resolved icons per pid. NSRunningApplication.icon is flaky on repeated
@@ -258,6 +272,30 @@ final class HudController {
         // orderFrontRegardless, never makeKey — must not steal focus from the
         // app macrdp just AX-activated.
         p.orderFrontRegardless()
+        onLayout?(layoutMessage(panel: p, apps: apps))
+    }
+
+    /// LAYOUT(0x81) for the panel as placed: every rect converted from Cocoa
+    /// global coordinates (bottom-left origin, primary screen at 0,0) to
+    /// CoreGraphics global coordinates (top-left origin).
+    private func layoutMessage(panel p: HudPanel, apps: [AppEntry]) -> Data {
+        let primaryH = NSScreen.screens.first?.frame.height ?? 0
+        func cg(_ r: NSRect) -> NSRect {
+            NSRect(x: r.minX, y: primaryH - r.maxY, width: r.width, height: r.height)
+        }
+        var d = Data([0x81])
+        func f32(_ v: CGFloat) { withUnsafeBytes(of: Float32(v).bitPattern.bigEndian) { d.append(contentsOf: $0) } }
+        func rect(_ r: NSRect) { f32(r.minX); f32(r.minY); f32(r.width); f32(r.height) }
+        let frame = p.frame
+        rect(cg(frame))
+        let count = UInt16(min(apps.count, Int(UInt16.max)))
+        withUnsafeBytes(of: count.bigEndian) { d.append(contentsOf: $0) }
+        for (i, a) in apps.prefix(Int(count)).enumerated() {
+            withUnsafeBytes(of: a.pid.bigEndian) { d.append(contentsOf: $0) }
+            let local = view.cellRect(i)
+            rect(cg(local.offsetBy(dx: frame.minX, dy: frame.minY)))
+        }
+        return d
     }
 }
 
@@ -340,6 +378,20 @@ final class IpcServer {
         }
     }
 
+    /// Send `data` to macrdp on the same socket. Called on the main thread, so it
+    /// must never block: MSG_DONTWAIT, and a reply that doesn't fit is dropped
+    /// (macrdp only loses hover/click for that SHOW).
+    func reply(_ data: Data) {
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            var off = 0
+            while off < raw.count {
+                let n = send(STDIN_FILENO, raw.baseAddress! + off, raw.count - off, MSG_DONTWAIT)
+                if n <= 0 { return }
+                off += n
+            }
+        }
+    }
+
     private func emit(_ cmd: HudCommand) {
         DispatchQueue.main.async { self.onCommand(cmd) }
     }
@@ -362,6 +414,7 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory) // no Dock icon; safe runloop. (.prohibited is a post-spike option)
 let controller = HudController()
 let server = IpcServer { controller.apply($0) }
+controller.onLayout = { server.reply($0) }
 server.start()
 if let pp = PARENT_PID { watchParent(pp) }
 app.run()

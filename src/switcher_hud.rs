@@ -18,10 +18,18 @@
 //!   SHOW(1):    [display_id:u32][cursor:u16][count:u16] then count×([pid:i32][name_len:u16][name])
 //!   ADVANCE(2): [cursor:u16]
 //!   HIDE(3):    (no payload)
+//!
+//! The helper answers each SHOW with one LAYOUT on the same socket, giving
+//! where it drew the panel and each icon, so the input path can hit-test the
+//! pointer ([`hit_test`]): hovering an icon selects it, clicking one switches.
+//!   LAYOUT(0x81): [panel x,y,w,h: f32×4][count:u16] then count×([pid:i32][x,y,w,h: f32×4])
+//! Rects are global CoreGraphics points (top-left origin). A LAYOUT is used only
+//! if it answers the newest SHOW written, and it's discarded the moment the
+//! switcher hides, so a stale one can't steer a later click.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -36,8 +44,171 @@ static STREAM: Mutex<Option<UnixStream>> = Mutex::new(None);
 /// the helper is spawned, before any switch can send.
 pub fn set_stream(stream: UnixStream) {
     stream.set_write_timeout(Some(WRITE_TIMEOUT)).ok();
+    match stream.try_clone() {
+        Ok(reader) => spawn_layout_reader(reader),
+        Err(e) => {
+            tracing::warn!(error = %e, "app-switcher HUD: no reader for icon layouts; clicks on it won't switch")
+        }
+    }
     *STREAM.lock().unwrap_or_else(|e| e.into_inner()) = Some(stream);
 }
+
+/// Where the helper drew the switcher, in global CoreGraphics points.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layout {
+    panel: Rect,
+    cells: Vec<(i32, Rect)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl Rect {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
+/// What the pointer is over while the switcher is showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    /// The icon of the app with this pid.
+    App(i32),
+    /// The panel, but not an icon (a gap, the margin, the name strip).
+    Panel,
+}
+
+impl Layout {
+    fn hit(&self, x: f64, y: f64) -> Option<Hit> {
+        if !self.panel.contains(x, y) {
+            return None;
+        }
+        Some(
+            self.cells
+                .iter()
+                .find(|(_, r)| r.contains(x, y))
+                .map_or(Hit::Panel, |(pid, _)| Hit::App(*pid)),
+        )
+    }
+}
+
+/// The layout of the switcher on screen, if it is showing and the helper has
+/// reported where it drew it.
+static LAYOUT: Mutex<Option<Layout>> = Mutex::new(None);
+/// Cheap "is there a layout" check for the mouse-move hot path.
+static LAYOUT_LIVE: AtomicBool = AtomicBool::new(false);
+/// SHOWs queued for the helper / LAYOUTs read back. The helper answers every
+/// SHOW in order, so a LAYOUT is current only when the counts match. Counted
+/// when queued, not when written, so the answer to an older SHOW can't match
+/// while a newer one is still waiting to be written.
+static SHOWS_SENT: AtomicU64 = AtomicU64::new(0);
+
+fn set_layout(layout: Option<Layout>) {
+    let mut g = LAYOUT.lock().unwrap_or_else(|e| e.into_inner());
+    LAYOUT_LIVE.store(layout.is_some(), Ordering::Release);
+    *g = layout;
+}
+
+/// What the global point `(x, y)` is over, or None when the switcher isn't
+/// showing (or the helper hasn't reported its layout) or the point is outside it.
+pub fn hit_test(x: f64, y: f64) -> Option<Hit> {
+    if !LAYOUT_LIVE.load(Ordering::Acquire) {
+        return None;
+    }
+    LAYOUT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|l| l.hit(x, y))
+}
+
+/// Most apps a LAYOUT may list; anything larger means the stream is corrupt.
+const MAX_LAYOUT_CELLS: usize = 1024;
+
+fn read_f32(r: &mut impl Read) -> std::io::Result<f64> {
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b)?;
+    Ok(f64::from(f32::from_bits(u32::from_be_bytes(b))))
+}
+
+fn read_rect(r: &mut impl Read) -> std::io::Result<Rect> {
+    Ok(Rect {
+        x: read_f32(r)?,
+        y: read_f32(r)?,
+        w: read_f32(r)?,
+        h: read_f32(r)?,
+    })
+}
+
+/// Read one message from the helper. `Ok(None)` = an unknown opcode or an
+/// implausible length: the stream can't be resynced.
+fn read_layout(r: &mut impl Read) -> std::io::Result<Option<Layout>> {
+    let mut op = [0u8; 1];
+    r.read_exact(&mut op)?;
+    if op[0] != 0x81 {
+        return Ok(None);
+    }
+    let panel = read_rect(r)?;
+    let mut c = [0u8; 2];
+    r.read_exact(&mut c)?;
+    let count = usize::from(u16::from_be_bytes(c));
+    if count > MAX_LAYOUT_CELLS {
+        return Ok(None);
+    }
+    let mut cells = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut p = [0u8; 4];
+        r.read_exact(&mut p)?;
+        cells.push((i32::from_be_bytes(p), read_rect(r)?));
+    }
+    Ok(Some(Layout { panel, cells }))
+}
+
+fn spawn_layout_reader(mut stream: UnixStream) {
+    let spawned = std::thread::Builder::new()
+        .name("macrdp-hud-rx".into())
+        .spawn(move || {
+            let mut answered: u64 = 0;
+            loop {
+                match read_layout(&mut stream) {
+                    Ok(Some(layout)) => {
+                        answered += 1;
+                        // Only the answer to the newest SHOW describes what is
+                        // on screen; an older one (a SHOW overtaken by the next)
+                        // or one for a switcher already hidden is dropped.
+                        if answered == SHOWS_SENT.load(Ordering::Acquire)
+                            && SHOWING.load(Ordering::Acquire)
+                        {
+                            set_layout(Some(layout));
+                        }
+                    }
+                    Ok(None) => {
+                        tracing::warn!(
+                            "app-switcher HUD sent an unreadable layout; clicks on it won't switch"
+                        );
+                        set_layout(None);
+                        return;
+                    }
+                    Err(_) => {
+                        set_layout(None);
+                        return;
+                    }
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "app-switcher HUD: couldn't start the layout reader");
+    }
+}
+
+/// True from a SHOW until the next HIDE, so a LAYOUT arriving after the
+/// switcher closed isn't installed.
+static SHOWING: AtomicBool = AtomicBool::new(false);
 
 enum HudMsg {
     Show {
@@ -78,6 +249,7 @@ fn sender() -> &'static SyncSender<HudMsg> {
                         // A partial frame may have gone out, so the stream can't
                         // be trusted again; the helper exits on end-of-file.
                         *guard = None;
+                        set_layout(None);
                     }
                 }
             })
@@ -117,13 +289,22 @@ fn encode(msg: &HudMsg) -> Vec<u8> {
 }
 
 fn send(msg: HudMsg) {
+    let is_show = matches!(msg, HudMsg::Show { .. });
+    if is_show {
+        SHOWS_SENT.fetch_add(1, Ordering::AcqRel);
+    }
     // try_send: never block the caller; drop if the worker is backed up.
-    let _ = sender().try_send(msg);
+    if sender().try_send(msg).is_err() && is_show {
+        SHOWS_SENT.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Show the switcher with `apps` (pid + display name) selecting `cursor`, centered
 /// on the captured display (see [`set_display_id`]).
 pub fn show(apps: Vec<(i32, String)>, cursor: usize) {
+    // The old layout no longer describes the screen; the helper reports the new one.
+    SHOWING.store(true, Ordering::Release);
+    set_layout(None);
     send(HudMsg::Show {
         display_id: crate::virtual_display::current_id(DISPLAY_ID.load(Ordering::Relaxed)),
         cursor: u16::try_from(cursor).unwrap_or(0),
@@ -140,5 +321,75 @@ pub fn advance(cursor: usize) {
 
 /// Hide the overlay (session committed / no candidates).
 pub fn hide() {
+    SHOWING.store(false, Ordering::Release);
+    set_layout(None);
     send(HudMsg::Hide);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn hit_finds_the_icon_the_panel_or_nothing() {
+        let l = Layout {
+            panel: rect(100.0, 200.0, 300.0, 120.0),
+            cells: vec![
+                (11, rect(120.0, 220.0, 80.0, 80.0)),
+                (22, rect(208.0, 220.0, 80.0, 80.0)),
+            ],
+        };
+        assert_eq!(l.hit(150.0, 250.0), Some(Hit::App(11)));
+        assert_eq!(l.hit(208.0, 299.0), Some(Hit::App(22)));
+        // The gap between icons, and the name strip below them.
+        assert_eq!(l.hit(204.0, 250.0), Some(Hit::Panel));
+        assert_eq!(l.hit(150.0, 310.0), Some(Hit::Panel));
+        // Outside the panel (its right and bottom edges are exclusive).
+        assert_eq!(l.hit(99.0, 250.0), None);
+        assert_eq!(l.hit(400.0, 250.0), None);
+        assert_eq!(l.hit(150.0, 320.0), None);
+    }
+
+    fn put_rect(b: &mut Vec<u8>, r: [f32; 4]) {
+        for v in r {
+            b.extend_from_slice(&v.to_bits().to_be_bytes());
+        }
+    }
+
+    #[test]
+    fn read_layout_decodes_the_helpers_message() {
+        let mut b = vec![0x81];
+        put_rect(&mut b, [10.0, 20.0, 300.0, 120.5]);
+        b.extend_from_slice(&2u16.to_be_bytes());
+        b.extend_from_slice(&(-7i32).to_be_bytes());
+        put_rect(&mut b, [30.0, 40.0, 80.0, 80.0]);
+        b.extend_from_slice(&1234i32.to_be_bytes());
+        put_rect(&mut b, [118.0, 40.0, 80.0, 80.0]);
+        let l = read_layout(&mut b.as_slice()).unwrap().unwrap();
+        assert_eq!(l.panel, rect(10.0, 20.0, 300.0, 120.5));
+        assert_eq!(
+            l.cells,
+            vec![
+                (-7, rect(30.0, 40.0, 80.0, 80.0)),
+                (1234, rect(118.0, 40.0, 80.0, 80.0))
+            ]
+        );
+    }
+
+    #[test]
+    fn read_layout_rejects_a_corrupt_stream() {
+        assert!(read_layout(&mut [0x02u8, 0, 0].as_slice())
+            .unwrap()
+            .is_none());
+        let mut b = vec![0x81];
+        put_rect(&mut b, [0.0; 4]);
+        b.extend_from_slice(&u16::MAX.to_be_bytes());
+        assert!(read_layout(&mut b.as_slice()).unwrap().is_none());
+        // Truncated mid-message.
+        assert!(read_layout(&mut [0x81u8, 0, 0].as_slice()).is_err());
+    }
 }

@@ -1437,6 +1437,9 @@ mod macos {
         // on the very event that drives the context menu. Latching also keeps
         // `frontmost_is_excluded()` off the per-motion drag path entirely.
         left_click_remapped: bool,
+        // The held left button went down on the app-switcher HUD: the down was
+        // swallowed (it selected or switched apps instead), so its up is too.
+        switcher_click: bool,
         // Monotonic ms of the previous input event, for the idle-gap modifier
         // resync in `resync_modifiers_if_stale`. u64::MAX = no event yet.
         last_event_ms: u64,
@@ -1536,6 +1539,7 @@ mod macos {
                 keypad_keys: KeypadKeys::default(),
                 focus_in: FocusIn::default(),
                 left_click_remapped: false,
+                switcher_click: false,
                 last_event_ms: u64::MAX,
                 reset_request: super::modifier_reset_handle(),
                 layout,
@@ -1793,6 +1797,7 @@ mod macos {
                 // Regardless of whether a modifier was held (see the doc): a
                 // latch left by a Down whose Up never came.
                 self.left_click_remapped = false;
+                self.switcher_click = false;
             }
 
             // Only bother macOS when a modifier was actually released: our
@@ -2566,9 +2571,39 @@ mod macos {
             // never evaluates the frontmost-app check itself.
             ev.set_flags(self.mouse_flags(self.left_down && self.left_click_remapped));
             ev.post(CGEventTapLocation::HID);
+
+            // Hovering an icon on the app-switcher HUD selects it, as in the
+            // native switcher. `hit_test` is one atomic load while no switcher
+            // is showing.
+            if !self.left_down {
+                if let Some(crate::switcher_hud::Hit::App(pid)) =
+                    crate::switcher_hud::hit_test(sx, sy)
+                {
+                    select_cycle_pid(pid, false);
+                }
+            }
         }
 
         fn button(&mut self, button: CGMouseButton, down: bool) {
+            // A left click on the app-switcher HUD switches to the app it's on
+            // (anywhere else on the panel does nothing), as in the native
+            // switcher. The click is swallowed, down and up, so it never
+            // reaches the window under the panel.
+            if matches!(button, CGMouseButton::Left) {
+                if down {
+                    if let Some(hit) = crate::switcher_hud::hit_test(self.last_x, self.last_y) {
+                        if cycle_session_active() {
+                            self.switcher_click = true;
+                            if let crate::switcher_hud::Hit::App(pid) = hit {
+                                select_cycle_pid(pid, true);
+                            }
+                            return;
+                        }
+                    }
+                } else if std::mem::take(&mut self.switcher_click) {
+                    return;
+                }
+            }
             let etype = match (button, down) {
                 (CGMouseButton::Left, true) => CGEventType::LeftMouseDown,
                 (CGMouseButton::Left, false) => CGEventType::LeftMouseUp,
@@ -2999,6 +3034,39 @@ mod macos {
                     crate::switcher_hud::hide();
                 }
             }
+        }
+        true
+    }
+
+    /// The pointer is on `pid`'s icon in the app-switcher HUD: select it
+    /// (hover), or select it and switch to it now (`commit`, a click), as
+    /// releasing the switcher's modifier would. Hover only moves the
+    /// highlight; the app comes forward on commit. Returns false when no
+    /// session is active or `pid` isn't in it. A later modifier release finds
+    /// no session and does nothing more.
+    fn select_cycle_pid(pid: libc::pid_t, commit: bool) -> bool {
+        let idx = {
+            let Ok(mut guard) = CYCLE_SESSION.lock() else {
+                return false;
+            };
+            let Some(session) = guard.as_mut() else {
+                return false;
+            };
+            let Some(idx) = session.snapshot.iter().position(|(_, _, p)| *p == pid) else {
+                return false;
+            };
+            if session.cursor_pid == pid && !commit {
+                return true;
+            }
+            session.cursor_pid = pid;
+            session.last_press_at = Instant::now();
+            idx
+        };
+        if commit {
+            tracing::debug!(pid, "app switcher: clicked an app");
+            commit_cycle_session();
+        } else if super::APP_SWITCHER_HUD.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::switcher_hud::advance(idx);
         }
         true
     }
