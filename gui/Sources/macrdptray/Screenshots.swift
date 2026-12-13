@@ -95,3 +95,50 @@ enum ScreenshotRenderer {
         return 0
     }
 }
+
+extension ScreenshotRenderer {
+    /// Draw the actual SwiftUI layout on a disposable runner with synthetic
+    /// permission reports and the packaged server icon. No TCC or account APIs.
+    static func setup(dir: String, controller: AppController) -> Int32 {
+        let output = URL(fileURLWithPath: dir, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+            for (name, active, dark) in [
+                ("welcome", false, false),
+                ("permissions", true, false),
+                ("permissions-dark", true, true),
+                ("pending-restart", true, false)
+            ] {
+                let model = SetupModel(controller: controller)
+                model.appURL = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("macrdp.app")
+                if active {
+                    model.pid = 42
+                    let pending = name == "pending-restart"
+                    model.snapshot = PermissionSnapshot(pid: 42, screen: true, accessibility: pending,
+                                                        checkedAt: 1, requestID: "", restartNeeded: pending,
+                                                        screenRestartNeeded: pending, accessibilityRestartNeeded: false)
+                }
+                let root = SetupGuide(model: model)
+                    .environment(\.colorScheme, dark ? .dark : .light)
+                    .environment(\.controlActiveState, .key)
+                let host = NSHostingView(rootView: root)
+                host.frame = NSRect(origin: .zero, size: host.fittingSize)
+                let window = KeyLookingWindow(contentRect: host.frame, styleMask: [.borderless],
+                                              backing: .buffered, defer: false)
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                window.contentView = host
+                host.layoutSubtreeIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+                host.layoutSubtreeIfNeeded()
+                guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return 1 }
+                host.cacheDisplay(in: host.bounds, to: rep)
+                guard let png = rep.representation(using: .png, properties: [:]) else { return 1 }
+                try png.write(to: output.appendingPathComponent("setup-\(name).png"))
+            }
+        } catch {
+            print(error)
+            return 1
+        }
+        return 0
+    }
+}
