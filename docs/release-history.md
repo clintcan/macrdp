@@ -4,6 +4,10 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## Unreleased
+
+In mirror mode macrdp can now listen before Screen Recording is granted. Clients may authenticate and then receive "insufficient privileges" until macrdp.app has access. The controller can guide setup while the server runs. When a restart is needed to apply both grants, automatic restart waits for the remote desktop and display cleanup to finish.
+
 ## v0.17.1 — sound on every connection, and video that recovers after congestion
 
 A fix release for the two known issues listed in the last releases.
