@@ -53,9 +53,8 @@ fn others(layout: &Layout) -> Vec<crate::monitor_layout::SessionMonitor> {
 }
 
 /// The extra virtual displays of a multi-monitor session, one per
-/// non-primary monitor. They live as long as macrdp, like the main display,
-/// and are resized, added or released when a client brings a different
-/// layout.
+/// non-primary monitor. They are owned by the live desktop along with its primary,
+/// and are resized, added or released when the layout changes.
 #[derive(Default)]
 pub struct ExtraDisplays {
     displays: Vec<VirtualDisplay>,

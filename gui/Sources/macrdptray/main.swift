@@ -202,6 +202,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let running = st.pid != nil
         if running {
+            if let pid = st.pid, let path = parkedDisplaySocket(pid: pid) {
+                let release = item("Disconnect Virtual Display", #selector(disconnectDisplay(_:)))
+                release.representedObject = path
+                release.toolTip = "Remaining windows may appear on the Mac."
+                menu.addItem(release)
+            }
             menu.addItem(item("Stop", #selector(stop)))
             menu.addItem(item("Restart", #selector(restart)))
         } else {
@@ -217,6 +223,46 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let i = NSMenuItem(title: title, action: sel, keyEquivalent: "")
         i.target = self
         return i
+    }
+
+    // Keep the exact offer from menu-open time. A later connection has
+    // its own endpoint, even if it reuses the same display and server.
+    func parkedDisplaySocket(pid: Int) -> String? {
+        let dir = configURL.deletingLastPathComponent()
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path),
+              let name = names.first(where: { $0.hasPrefix("park-\(pid)-") && $0.hasSuffix(".sock") })
+        else { return nil }
+        return dir.appendingPathComponent(name).path
+    }
+
+    @objc func disconnectDisplay(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        if !requestDisplayRelease(path) {
+            alert(style: .warning, "Could not disconnect the virtual display",
+                  "It may already have been removed or reused. Reopen the menu to check.")
+        }
+    }
+
+    private func requestDisplayRelease(_ path: String) -> Bool {
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        let bytes = path.utf8CString
+        guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else { return false }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes.map { UInt8(bitPattern: $0) }) }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { return false }
+        var one: Int32 = 1
+        guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size)) == 0 else { return false }
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        var request = UInt8(ascii: "R")
+        return connected == 0 && Darwin.write(fd, &request, 1) == 1
     }
 
     // MARK: - Actions

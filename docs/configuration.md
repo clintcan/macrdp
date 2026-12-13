@@ -22,18 +22,19 @@ packaging side, see [../packaging/README.md](../packaging/README.md).
 --allow-sleep             Let the Mac sleep / auto-lock normally (default
                           is to spawn `caffeinate` so an idle Mac doesn't
                           drop the connection mid-session)
---width / --height        Override autodetected display size
+--width / --height        Override the mirror size or supply the required
+                          fallback dimensions for --virtual-display.
 --hidpi                   Capture the primary display at backing (Retina) pixel
                           resolution instead of logical points (e.g. 3024×1964
                           vs 1512×982) for crisp native pixels. ~4× the pixels;
                           best with H.264. Ignored with --width/--height
                           or --virtual-display. See [video.md](video.md). macOS-only.
---no-client-resolution    Serve the Mac's native size instead of adopting the
-                          resolution the client requests at connect. By default,
-                          when mirroring without --width/--height/--hidpi/
-                          --virtual-display, macrdp serves exactly what the client
-                          asks for (so mstsc presents 1:1, no client-side rescale).
-                          Pass this to serve native and let the client scale.
+--no-client-resolution    Ignore both initial and live client size requests.
+                          By default macrdp follows the client when mirroring
+                          without --width/--height/--hidpi and when serving a
+                          virtual display. Use this flag to keep the mirror at
+                          its native or configured size or the virtual display
+                          at --width × --height and let the client scale.
 --stretch                 On the auto-size path, stretch the Mac screen to fill
                           the client frame. By default, when the client's
                           resolution has a different aspect ratio than the Mac,
@@ -48,10 +49,10 @@ packaging side, see [../packaging/README.md](../packaging/README.md).
                           at the clamped size. Default 4096x2304: a larger
                           H.264 frame is above level 5.2, or wider/taller than
                           mstsc shows (4096).
-                          Each dimension must be in [200, 8192]. No
-                          effect with --no-client-resolution or an explicit
-                          --width/--height/--hidpi/--virtual-display (those pin
-                          the size). Config key: MAX_CLIENT_SIZE.
+                          Each dimension must be in [200, 8192]. Applies to
+                          virtual displays too. Ignored with --no-client-resolution
+                          or when --width/--height/--hidpi pin the mirror size.
+                          Config key: MAX_CLIENT_SIZE.
 --unminimize-on-switch    On Cmd+Tab, un-minimize the target app's window (bring
                           it back from the Dock) instead of just activating the
                           app. Off by default (matches native macOS, which leaves
@@ -274,11 +275,11 @@ packaging side, see [../packaging/README.md](../packaging/README.md).
                           appear in macrdp.log. Self-rotating. MACRDP_AUDIT_JSON=1
                           enables it at the default <log-dir>/macrdp-audit.log.
                           Config: AUDIT_FILE. See docs/siem-forwarding.md.
---virtual-display         Serve a headless virtual display at --width × --height
-                          instead of mirroring the primary panel — local screen
-                          stays untouched. Requires --width and --height.
---make-primary            Promote the virtual display to system primary (the one
-                          with the menu bar). Only valid with --virtual-display.
+--virtual-display         Attach a display after authentication and release
+                          it on disconnect. Requires --width and --height.
+--make-primary            Give the virtual display the menu bar while connected.
+                          For automatic window gathering too, use
+                          --main-display-while-connected instead.
 --detach-primary          While a client is connected, disable every physical
                           display (backlights off, no menu bar). Restored on
                           disconnect / exit. Only with --virtual-display.
@@ -442,14 +443,29 @@ notes in `docs/known-quirks.md` for the full story and the tuning history.
 
 ## Headless mode
 
-`--virtual-display --width W --height H` allocates a headless display via undocumented `CGVirtualDisplay*` private API and serves it over RDP instead of mirroring the Mac's panel. Behaves like plugging in an external monitor — the remote session gets its own desktop at the requested resolution, and you keep using the Mac locally as normal. Add `--make-primary` to give the virtual display the menu bar so new app windows open there.
+`--virtual-display --width W --height H` attaches a display to the logged-in Mac desktop after authentication. Plain sessions release the display on every disconnect, so macOS can move its windows to the Mac. Hiding modes follow the lock policy below. This uses the undocumented `CGVirtualDisplay*` API.
 
-To go *fully* headless while a client is connected, pick one:
+By default the client chooses the size at connect and can resize the same display mid-session. The required dimensions (`VD_WIDTH` and `VD_HEIGHT` in `config.env`) are the fallback. To keep the display size fixed when a client rotates or resizes its window, add `--no-client-resolution` (`EXTRA_FLAGS="--no-client-resolution"`). For dynamic sizing with a ceiling, use `--max-client-size WxH` (`MAX_CLIENT_SIZE`).
 
-- **`--detach-primary`** — turns the backlight off on every built-in / external panel via `CGSConfigureDisplayEnabled`. Cleanest visually. On some macOS versions / displays the disable transaction succeeds but the panel keeps showing the desktop; if you hit that, switch to:
-- **`--capture-primary`** — takes exclusive `CGDisplayCapture` of every physical display and forces the gamma LUT to map every input to black. Backlight stays on but panels render solid black. Works everywhere capture is allowed; uses only public CG symbols.
+As with an external monitor, macOS may move windows and desktop icons when the screen appears, changes size or disappears. macrdp keeps a snapshot of physical screen positions in memory. It tries to restore them on disconnect if the display ids and dimensions still match. In plain extended mode it also checks for changes after attaching or resizing the virtual display. Use `Ctrl+Alt+G` to gather windows on demand or `--restore-windows-on-disconnect` to gather them onto the remote screen at connect and back onto the Mac at disconnect. Neither restores individual window positions. Only Detach forces gathering. Remote main mode and both Blank modes respect the window setting. In Detach the controller shows the switch checked and disabled and remembers the previous preference. Detach forces gathering only on connect. Returning windows to an unlocked Mac requires an explicit opt-in.
 
-Both restore the original layout when the last client disconnects, and both auto-revert on `SIGKILL` / panic (no logout required). Pick `--detach-primary` first; fall back to `--capture-primary` if your hardware doesn't honor the disable.
+macrdp reuses stable display identities and no longer saves session sizes. At startup in virtual mode it tries to remove `last-session-size` and `last-session-size.tmp` from `~/Library/Application Support/macrdp/`. It skips symlinks and files outside the old size format. macOS may retain ColorSync profiles and remembered display settings. macrdp never deletes system display records or older profiles. See [macOS gotchas](macos-gotchas.md).
+
+To go *fully* headless while a client is connected, choose one of these options.
+
+- **`--detach-primary`** — turns the backlight off on every built-in / external panel via `CGSConfigureDisplayEnabled`. Some displays keep showing the desktop even if the operation succeeds. In that case try one of the other modes.
+- **`--capture-primary`** — takes exclusive `CGDisplayCapture` of every physical display and forces the gamma LUT to map every input to black. Backlight stays on but panels render solid black. Uses only public CG symbols.
+- **`--shield-primary`** — covers the local screens with opaque black windows while allowing the Mac to lock.
+
+All three modes require the bundled `macrdpshield` helper and permission to filter local input. Connecting does not trigger a lock. A reconnect or takeover during the protected interval reuses the desktop with its current lock state. Panels that wake late are checked again during a session. These modes share the logged-in console. A helper crash, secure input or a display change can defeat local protection.
+
+Switching to Detach or either Blank mode in the controller initially enables locking. You can turn it off independently of automatic unlock.
+
+- **`LOCK_ON_DISCONNECT=0` (server default)** keeps the display and guards for a 2.5 s reconnect grace. Local input and physical screens then return. By default the virtual display keeps its windows. With `RESTORE_WINDOWS_ON_DISCONNECT=1`, Detach and both Blank modes remove it after returning windows if Accessibility reports no remaining app windows on the virtual screens. The menu offers **Disconnect Virtual Display** while a display is retained. This can expose windows locally. The console is still usable and **not locked**.
+- **`LOCK_ON_DISCONNECT=1`** keeps the guards for an additional `LOCK_ON_DISCONNECT_DELAY_MS` (default 22500, total about 25 s). An in-progress handshake can extend this by up to 30 s. Two consecutive locked readings allow display removal. After two failed attempts macrdp logs an error, retains the virtual display and restores the local console, which may still be unlocked. Set Require password to Immediately for the screen saver fallback.
+- **`AUTO_UNLOCK=1`** allows automatic password entry on each authenticated connection, including reconnects and takeovers. Only one client can control the console. A new authenticated client replaces the old one. Automatic unlock runs only if the Mac is locked and protection and capture are ready. With both off the console keeps its current lock state during normal transitions. Neither option applies to plain virtual displays.
+
+A protection failure or orderly service shutdown with a protected desktop requests a lock even when normal disconnect locking is off. Hardware and macOS determine how quickly detached screens return.
 
 > **⚠ Security caveat for `--capture-primary`: the Mac cannot be locked while it's engaged.**
 > Choosing Apple menu → Lock Screen (or ⌃⌘Q) appears to work but silently does nothing — the
@@ -491,10 +507,13 @@ Both restore the original layout when the last client disconnects, and both auto
 # Verbose logs (DEBUG level).
 ./macrdp -v
 
-# Headless virtual display at 1440p — local Mac screen stays available.
+# Use the client's resolution with a 1440p fallback.
 ./macrdp --virtual-display --width 2560 --height 1440
 
-# Same, but the virtual display owns the menu bar (drive it as your main desktop).
+# Keep the virtual display at 1440p across client rotations and resizes.
+./macrdp --virtual-display --width 2560 --height 1440 --no-client-resolution
+
+# Follow the client size and give the virtual display the menu bar.
 ./macrdp --virtual-display --width 2560 --height 1440 --make-primary
 
 # Fully headless on connect: physical panels go dark, revived on disconnect.

@@ -10,15 +10,21 @@
 //! module should touch that file.
 
 #[cfg(target_os = "macos")]
+pub(crate) mod owner;
+#[cfg(target_os = "macos")]
 mod private_api;
+#[cfg(target_os = "macos")]
+pub(crate) use private_api::request_lock;
+mod session;
+pub use session::{AttachedDisplays, DisplayTarget};
 
 #[cfg(target_os = "macos")]
 pub use macos::{
     arrange_displays, arrange_displays_for_session, is_hidpi_virtual_display, online_display,
-    online_display_ids, right_edge_excluding, run_arrange_helper, run_select_mode_helper,
-    screen_is_locked, shield_keeps_physical_main, take_detach_reenable_failed, CapturedPrimary,
-    DetachedPrimary, PrimaryOverride, ShieldedPrimary, VirtualDisplay, ARRANGE_ARG,
-    FOR_SESSION_ARG, SELECT_MODE_ARG,
+    online_display_ids, right_edge_excluding, run_arrange_helper, run_detach_helper,
+    run_select_mode_helper, screen_is_locked, shield_keeps_physical_main,
+    take_detach_reenable_failed, CapturedPrimary, DetachedPrimary, PrimaryOverride,
+    ShieldedPrimary, VirtualDisplay, ARRANGE_ARG, DETACH_ARG, FOR_SESSION_ARG, SELECT_MODE_ARG,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -101,10 +107,9 @@ pub fn scale_wants_hidpi(desktop_scale_factor: u32) -> bool {
 /// initial size.
 /// The pixel size a HiDPI panel's millimetre geometry is derived from, when
 /// it shouldn't follow the creation size: macrdp sets it to the configured
-/// `VD_WIDTH`x`VD_HEIGHT` because the display is created at the last client's
-/// size (src/last_size.rs), and a portrait or unusual-aspect client would
-/// otherwise fix a panel shape that keeps later Retina clients out of the 2x
-/// pixel-density band for the whole process.
+/// `VD_WIDTH`x`VD_HEIGHT` because the display is created at the client's
+/// negotiated size, and a portrait or unusual-aspect client could otherwise
+/// fix a panel shape outside the 2x pixel-density band.
 static PANEL_SIZE_PX: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
 
 /// See [`PANEL_SIZE_PX`]. Only the first call counts.
@@ -156,16 +161,13 @@ impl DisplayIdentity {
     }
 }
 
-/// The serial of this process's main virtual display, once it exists (0 before).
-static DISPLAY_SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
 /// The serial a user's macrdp gives its main virtual display: the same on every
 /// start, so macOS recognises the display it already knows. It used to be the pid,
 /// and macOS keeps what it learns about each display for good (a ColorSync profile
 /// in `/Library/ColorSync/Profiles/Displays`, its stored mode and arrangement), so
 /// every start added a display macOS had never seen: a Mac mini had 164 macrdp
 /// profiles. The user id keeps two accounts' servers (fast user switching) apart.
-/// Bit 20 keeps it above every macOS pid (at most 99 999), the per-process fallback,
+/// Bit 20 keeps it above every old pid-based serial (at most 99 999)
 /// and below 2^24, so [`crate::multi_monitor::extra_serial`] can put an index in the
 /// top byte.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -173,23 +175,10 @@ pub fn stable_serial(uid: u32) -> u32 {
     0x0010_0000 | (uid & 0x000F_FFFF)
 }
 
-/// The main virtual display's serial: the one it was created with, else (before it
-/// exists) the stable one this process will try first.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// Never derive a new identity from the process or connection. macOS
+/// stores a ColorSync profile and display preferences for each identity.
 pub fn display_serial() -> u32 {
-    match DISPLAY_SERIAL.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => stable_serial(unsafe { libc::getuid() }),
-        serial => serial,
-    }
-}
-
-/// The serials to create the main virtual display with, in order: the stable one,
-/// then the pid, for when another macrdp of this user already holds the stable
-/// identity (macOS rejects a second display with the same vendor, product and
-/// serial).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn serial_candidates(uid: u32, pid: u32) -> [u32; 2] {
-    [stable_serial(uid), pid]
+    stable_serial(unsafe { libc::getuid() })
 }
 
 /// One online display, as the virtual display lookup sees it.
@@ -199,41 +188,28 @@ pub struct OnlineDisplay {
     pub id: u32,
     pub identity: DisplayIdentity,
     pub builtin: bool,
-    pub size_px: (u32, u32),
 }
 
-/// The virtual display's id among `online`: the cached id while it is still ours, else the
-/// live handle's (0 when unknown), else the only display with our vendor and serial, else the
-/// only external display of `size_px`. `None` while it is gone. Used both when a capture starts
-/// and when one reopens after SCK stopped it, so the two always agree.
+/// A dock can return a real monitor with the old resolution or display
+/// number. Require the live virtual handle or our unique vendor/serial
+/// pair. A stale id or matching dimensions alone cannot establish ownership.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn pick_display_id(
-    cached: u32,
-    live: u32,
-    online: &[OnlineDisplay],
-    ours: DisplayIdentity,
-    size_px: (u32, u32),
-) -> Option<u32> {
-    // A virtual display's reported identity can differ from the one we created, so a display
-    // is only disowned when it is clearly another macrdp process's.
-    let another_macrdp =
-        |d: &OnlineDisplay| d.identity.vendor == ours.vendor && d.identity.serial != ours.serial;
-    let online_ours = |id: u32| id != 0 && online.iter().any(|d| d.id == id && !another_macrdp(d));
-    if online_ours(cached) {
-        return Some(cached);
-    }
-    if online_ours(live) {
-        return Some(live);
-    }
-    let unique = |f: &dyn Fn(&OnlineDisplay) -> bool| {
-        let mut it = online.iter().filter(|d| f(d));
-        match (it.next(), it.next()) {
-            (Some(d), None) => Some(d.id),
-            _ => None,
+pub fn pick_display_id(live: u32, online: &[OnlineDisplay], ours: DisplayIdentity) -> Option<u32> {
+    let mut candidates = online
+        .iter()
+        .filter(|d| !d.builtin && d.id != 0 && d.identity == ours);
+    if let Some(display) = candidates.next() {
+        if candidates.next().is_none() {
+            return Some(display.id);
         }
-    };
-    unique(&|d| d.identity.vendor == ours.vendor && d.identity.serial == ours.serial)
-        .or_else(|| unique(&|d| !d.builtin && d.size_px == size_px && !another_macrdp(d)))
+        return None;
+    }
+    // Some WindowServer versions substitute an unknown vendor. Only the
+    // handle can disambiguate it. Never accept a different macrdp serial.
+    online
+        .iter()
+        .find(|d| live != 0 && d.id == live && !d.builtin && d.identity.vendor != ours.vendor)
+        .map(|d| d.id)
 }
 
 /// Where to put the physical panels while the virtual display sits at (0,0)
@@ -468,16 +444,8 @@ mod macos {
         Ok(true)
     }
 
-    /// Set true by `DetachedPrimary::drop` when its re-enable transaction is
-    /// exhausted (the panel is left disabled). On macOS 26.x the CGS app-scoped
-    /// display *disable* is not reversible in-process — only the process exiting
-    /// (which closes our CGS connection) reverts it — so a disconnect that hits
-    /// this leaves the built-in panel dark until macrdp restarts (#168). The
-    /// overlay watcher reads-and-clears this after `drop`, and under launchd
-    /// deliberately exits so KeepAlive restarts a fresh process (panel back in
-    /// ~2-3 s) instead of leaving it dark indefinitely. Process-global because
-    /// detach is single-instance and `Drop` can't return a value to the
-    /// (guard-type-generic) watcher.
+    /// A clean exit of the app-scoped display owner should bring the
+    /// panels back. Keep the launchd recovery for a failed verification.
     static DETACH_REENABLE_FAILED: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
 
@@ -495,7 +463,7 @@ mod macos {
     }
 
     /// Drops `display_id` from the HiDPI registry (it was replaced).
-    fn forget_scale(display_id: u32) {
+    pub(super) fn forget_scale(display_id: u32) {
         let _ = HIDPI_DISPLAY_ID.compare_exchange(
             display_id,
             0,
@@ -588,9 +556,6 @@ mod macos {
             fn CGDisplaySerialNumber(display: CGDirectDisplayID) -> u32;
         }
         let d = CGDisplay::new(id);
-        let size_px = d.display_mode().map_or((0, 0), |m| {
-            (m.pixel_width() as u32, m.pixel_height() as u32)
-        });
         super::OnlineDisplay {
             id,
             identity: unsafe {
@@ -600,7 +565,6 @@ mod macos {
                 }
             },
             builtin: d.is_builtin(),
-            size_px,
         }
     }
 
@@ -780,10 +744,10 @@ mod macos {
     pub struct VirtualDisplay {
         // RAII: dropped last so the CG handle is released after we've
         // logged anything we want to log about it.
-        handle: Option<private_api::Handle>,
+        handle: Option<super::owner::Owner>,
         display_id: u32,
         refresh_hz: u32,
-        /// The descriptor serial: the stable per-user one (or the pid) for the
+        /// The descriptor serial: the stable per-user one for the
         /// main display, unique per display in a multi-monitor session. Identifies the display after
         /// WindowServer re-registers it (`refresh_id`).
         serial: u32,
@@ -929,24 +893,29 @@ mod macos {
             hidpi: bool,
             ui_scale: u32,
         ) -> Result<Self> {
-            let [stable, pid] =
-                super::serial_candidates(unsafe { libc::getuid() }, std::process::id());
-            let vd = match Self::new_with_identity(
-                width, height, refresh_hz, hidpi, ui_scale, stable, None,
-            ) {
-                Ok(vd) => vd,
-                Err(error) => {
-                    tracing::info!(
-                        %error,
-                        serial = stable,
-                        "virtual display: the stable identity was refused (another macrdp of this \
-                         user may hold it); using a per-process one"
-                    );
-                    Self::new_with_identity(width, height, refresh_hz, hidpi, ui_scale, pid, None)?
-                }
+            // On a quick reconnect the previous handle has been released
+            // but WindowServer may still be retiring its identity. Retry the
+            // SAME serial. Never fall back to a fresh profile or another screen.
+            let create = || {
+                Self::new_with_identity(
+                    width,
+                    height,
+                    refresh_hz,
+                    hidpi,
+                    ui_scale,
+                    super::display_serial(),
+                    None,
+                )
             };
-            super::DISPLAY_SERIAL.store(vd.serial, std::sync::atomic::Ordering::Relaxed);
-            Ok(vd)
+            let mut result = create();
+            for ms in [100, 250, 500, 1000, 1500] {
+                if result.is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(ms));
+                result = create();
+            }
+            result.context("attaching session display with its stable identity (another macrdp may be using it)")
         }
 
         /// [`new`](Self::new) with the descriptor serial and, optionally,
@@ -964,12 +933,10 @@ mod macos {
         ) -> Result<Self> {
             let ui_scale = if hidpi { ui_scale.max(1) } else { 1 };
             let (mode_w, mode_h) = (mode_points(width, ui_scale), mode_points(height, ui_scale));
-            let handle = private_api::create(
+            let handle = super::owner::Owner::start(
                 mode_w,
                 mode_h,
                 refresh_hz,
-                "macrdp",
-                hidpi,
                 hidpi,
                 {
                     let (pw, ph) = super::panel_basis(width, height);
@@ -986,7 +953,20 @@ mod macos {
             // is what we add to mouse coords so CGEventPost lands events
             // on the vdisplay, not on the user's main screen.
             let id = handle.display_id();
-            let bounds = CGDisplay::new(id).bounds();
+            // Locked or waking desktops can publish an id before its bounds.
+            // Keep the same handle alive instead of immediately trying to
+            // allocate its still-registered identity again.
+            let mut bounds = CGDisplay::new(id).bounds();
+            for poll in 0..30 {
+                if bounds.size.width > 0.0 && bounds.size.height > 0.0 {
+                    break;
+                }
+                if poll == 0 {
+                    super::wake_display();
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                bounds = CGDisplay::new(id).bounds();
+            }
             if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
                 return Err(anyhow!(
                     "virtual display registered (id={id}) but CGDisplayBounds \
@@ -1007,8 +987,28 @@ mod macos {
                 ui_scale,
                 mode_px: (width, height),
             };
-            let (mode_w, quiet) = vd.fit_small_one_to_one(mode_w, mode_h);
-            vd.record_scale(mode_w, quiet);
+            // A known identity can come back at macOS's remembered mode.
+            // Don't report the requested mode as live when the bounds say
+            // otherwise. Keep a valid 1:1 duplicate on a low-density panel.
+            let landed = classify_landing(
+                hidpi,
+                (mode_w, mode_h),
+                (vd.size_pts.0 as u32, vd.size_pts.1 as u32),
+                vd.pixel_width(),
+                true,
+                true,
+            );
+            if matches!(landed, Some(Landed::Exact | Landed::OneToOne)) {
+                let (mode_w, quiet) = vd.fit_small_one_to_one(mode_w, mode_h);
+                vd.record_scale(mode_w, quiet);
+            } else {
+                tracing::info!(
+                    display_id = id,
+                    ?landed,
+                    "correcting the display mode restored by macOS"
+                );
+                vd.resize(width, height, ui_scale)?;
+            }
             Ok(vd)
         }
 
@@ -1121,30 +1121,39 @@ mod macos {
             self.display_id
         }
 
+        pub(super) fn release_owner(&mut self) {
+            forget_scale(self.display_id);
+            drop(self.handle.take());
+        }
+
+        pub fn handle_id(&self) -> u32 {
+            self.handle.as_ref().map_or(0, |h| h.live_display_id())
+        }
+
         /// Re-resolves the id WindowServer may have changed (seen across lock and display sleep).
         pub fn refresh_id(&mut self) -> Option<u32> {
-            let live = self.handle.as_ref().map_or(0, |h| h.live_display_id());
-            // A failed query says nothing about the display: keep the id we have.
+            let live = self.handle_id();
+            if live == 0 {
+                return None;
+            }
+            // Do not authorize capture from a cached display number alone.
             let online: Vec<_> = match online_displays() {
                 Ok(ids) => ids.into_iter().map(online_display).collect(),
                 Err(e) => {
                     tracing::warn!(
                         error = e,
-                        "CGGetOnlineDisplayList failed; keeping the cached display id"
+                        "CGGetOnlineDisplayList failed; checking the live handle"
                     );
-                    return Some(self.display_id);
+                    return (live != 0 && live == self.display_id).then_some(live);
                 }
             };
-            let size_px = self.backing_px();
             let id = super::pick_display_id(
-                self.display_id,
                 live,
                 &online,
                 super::DisplayIdentity {
                     vendor: super::VENDOR_ID,
                     serial: self.serial,
                 },
-                size_px,
             )?;
             if id != self.display_id {
                 super::record_id_change(self.display_id, id);
@@ -1546,267 +1555,473 @@ mod macos {
         }
     }
 
-    /// Makes the Mac headless except via the virtual display: every
-    /// active physical display (built-in panel, any attached external
-    /// monitors) is disabled at the WindowServer level — backlight
-    /// off, no menu bar, no windows can be placed there, cursor can't
-    /// cross onto them.
-    ///
-    /// Drop re-enables every detached display and restores its
-    /// original origin. All CGConfigure transactions here use
-    /// `ConfigureForAppOnly`: macOS automatically reverts every
-    /// change when this process exits, so even a hard crash (signal,
-    /// SIGKILL, panic past unwinding) leaves the panel re-enabled —
-    /// no logout dance required. ForAppOnly also avoids the
-    /// session-state accumulation that previously made the re-enable
-    /// transaction synchronously reject with CGError 1001 on the
-    /// second connect/disconnect cycle (and on first cycle of any
-    /// run that inherited dirty session state from a prior failed
-    /// run).
+    pub const DETACH_ARG: &str = "--internal-detach-batch";
+
+    // ConfigureForAppOnly lives as long as the CGS connection. Each batch
+    // has its own process so its view of the active list cannot go stale
+    // in the server. Explicitly re-enable panels on EOF before closing the
+    // CGS connection. A separate owner holds the virtual display.
+    struct Batch {
+        child: std::process::Child,
+        socket: std::os::unix::net::UnixStream,
+    }
+
+    impl Batch {
+        fn start(vd: u32, ids: &[u32]) -> Result<Self> {
+            use std::io::Read;
+            use std::os::fd::OwnedFd;
+            use std::process::{Command, Stdio};
+            let (socket, peer) = std::os::unix::net::UnixStream::pair()?;
+            socket.set_read_timeout(Some(Duration::from_secs(6)))?;
+            let mut cmd = Command::new(std::env::current_exe()?);
+            #[cfg(not(test))]
+            cmd.arg(DETACH_ARG)
+                .arg(vd.to_string())
+                .args(ids.iter().map(u32::to_string));
+            #[cfg(test)]
+            cmd.args([
+                "--ignored",
+                "--exact",
+                "--nocapture",
+                "virtual_display::macos::detach_child_entry",
+            ])
+            .env(
+                "MACRDP_TEST_BATCH",
+                std::iter::once(&vd)
+                    .chain(ids)
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+            let child = cmd
+                .stdin(Stdio::from(OwnedFd::from(peer)))
+                .stdout(Stdio::null())
+                .spawn()?;
+            drop(cmd);
+            let mut batch = Self { child, socket };
+            let mut ack = [0u8];
+            batch
+                .socket
+                .read_exact(&mut ack)
+                .context("waiting for physical display owner")?;
+            if ack != [1] {
+                return Err(anyhow!("physical display owner rejected the batch"));
+            }
+            Ok(batch)
+        }
+    }
+
+    impl Drop for Batch {
+        fn drop(&mut self) {
+            // EOF also covers parent crashes. Bound the wait if WindowServer
+            // got stuck partway through a configuration.
+            let _ = self.socket.shutdown(std::net::Shutdown::Both);
+            for _ in 0..100 {
+                if let Ok(Some(status)) = self.child.try_wait() {
+                    if !status.success() {
+                        tracing::warn!(?status, "display owner exited abnormally");
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    pub fn run_detach_helper(mut args: impl Iterator<Item = String>) -> Result<()> {
+        use std::io::{Read, Write};
+        use std::os::fd::FromRawFd;
+        // The parent supplies a private socket on fd 0. No listener.
+        let mut channel = unsafe { std::os::unix::net::UnixStream::from_raw_fd(0) };
+        channel
+            .peer_addr()
+            .context("expected a private control socket")?;
+        let vd_id = args
+            .next()
+            .context("missing virtual display")?
+            .parse::<u32>()?;
+        let ids = args
+            .map(|arg| arg.parse::<u32>())
+            .collect::<Result<Vec<_>, _>>()?;
+        // Inject a persistent failure from a DIFFERENT CGS connection.
+        // A process that commits a configuration can cache that topology.
+        #[cfg(test)]
+        if vd_id == u32::MAX {
+            let [id] = ids.as_slice() else {
+                return Err(anyhow!("invalid test args"));
+            };
+            if online_display(*id).identity.vendor != super::VENDOR_ID {
+                return Err(anyhow!("expected a test display"));
+            }
+            let main = CGDisplay::main();
+            let config = main.begin_configuration().unwrap();
+            private_api::DisplayEnabler::load()?.set(config, *id, false)?;
+            main.complete_configuration(&config, CGConfigureOption::ConfigureForSession)
+                .unwrap();
+            channel.write_all(&[1])?;
+            return Ok(());
+        }
+        // A zero virtual id denotes a standalone repair after ALL app-only
+        // owners have exited. Only enable the exact panel we disabled.
+        if vd_id == 0 {
+            let [id, vendor, model, serial] = ids.as_slice() else {
+                return Err(anyhow!("invalid panel repair"));
+            };
+            let panel = Panel::read(*id);
+            if *id == 0
+                || panel.vendor != *vendor
+                || panel.model != *model
+                || panel.serial != *serial
+                || !panel.known()
+            {
+                return Err(anyhow!("panel identity changed"));
+            }
+            if !CGDisplay::new(*id).is_active() {
+                let enabler = private_api::DisplayEnabler::load()?;
+                let main = CGDisplay::main();
+                let config = main
+                    .begin_configuration()
+                    .map_err(|e| anyhow!("begin repair: {e}"))?;
+                if let Err(error) = enabler.set(config, *id, true) {
+                    let _ = main.cancel_configuration(&config);
+                    return Err(error);
+                }
+                main.complete_configuration(&config, CGConfigureOption::ConfigureForSession)
+                    .map_err(|e| anyhow!("complete repair: {e}"))?;
+            }
+            channel.write_all(&[1])?;
+            return Ok(());
+        }
+        if ids.is_empty() || ids.contains(&vd_id) || ids.contains(&0) {
+            return Err(anyhow!("invalid physical display batch"));
+        }
+        let vd = CGDisplay::new(vd_id);
+        if !vd.is_active() || vd.is_builtin() {
+            return Err(anyhow!("inactive or builtin virtual target"));
+        }
+        let mirrors: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| CGDisplay::new(*id).mirrors_display() == vd_id)
+            .collect();
+        if !mirrors.is_empty() {
+            break_mirror(vd_id, &mirrors)?;
+            std::thread::sleep(TX_SETTLE);
+        }
+        // Read again in this fresh process. A panel seen by the server
+        // may already have been retired by an earlier transaction.
+        let active: Vec<_> = ids
+            .into_iter()
+            .filter(|id| CGDisplay::new(*id).is_active())
+            .collect();
+        if !active.is_empty() {
+            let enabler = private_api::DisplayEnabler::load()?;
+            // Preserve the two-transaction sequence. Only shift a new
+            // active batch, never a panel already in the disabled set.
+            let config = vd
+                .begin_configuration()
+                .map_err(|e| anyhow!("begin move: {e}"))?;
+            vd.configure_display_origin(&config, 0, 0)
+                .map_err(|e| anyhow!("move virtual: {e}"))?;
+            let mut x = vd.bounds().size.width.round() as i32;
+            for &id in &active {
+                let d = CGDisplay::new(id);
+                d.configure_display_origin(&config, x, 0)
+                    .map_err(|e| anyhow!("move panel {id}: {e}"))?;
+                x += d.bounds().size.width.round() as i32;
+            }
+            vd.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
+                .map_err(|e| anyhow!("complete move: {e}"))?;
+            std::thread::sleep(TX_SETTLE);
+            let set_enabled = |enabled: bool| -> Result<()> {
+                let config = vd
+                    .begin_configuration()
+                    .map_err(|e| anyhow!("begin enable={enabled}: {e}"))?;
+                for &id in &active {
+                    if !enabled && !CGDisplay::new(id).is_active() {
+                        continue;
+                    }
+                    if let Err(error) = enabler.set(config, id, enabled) {
+                        if enabled {
+                            eprintln!("re-enable panel {id}: {error}");
+                            continue;
+                        }
+                        let _ = vd.cancel_configuration(&config);
+                        return Err(error);
+                    }
+                }
+                vd.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
+                    .map_err(|e| anyhow!("complete enable={enabled}: {e}"))
+            };
+            set_enabled(false)?;
+            // A failed acknowledgement is also a disconnect. Don't strand
+            // panels if the parent timed out waiting for this transaction.
+            if channel.write_all(&[1]).is_ok() {
+                let _ = channel.read(&mut [0u8; 1]);
+            }
+            std::thread::sleep(TX_SETTLE);
+            if let Err(error) = set_enabled(true) {
+                eprintln!("display restore: {error}, retrying");
+                super::wake_display();
+                std::thread::sleep(Duration::from_millis(500));
+                set_enabled(true)?;
+            }
+            std::thread::sleep(TX_SETTLE);
+        } else {
+            channel.write_all(&[1])?;
+            let _ = channel.read(&mut [0u8; 1]);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    #[ignore = "internal child of detach_owner_cycle"]
+    fn detach_child_entry() {
+        if let Ok(spec) = std::env::var("MACRDP_TEST_BATCH") {
+            run_detach_helper(spec.split(',').map(str::to_owned)).unwrap();
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    #[ignore = "changes only disposable displays on a hosted Mac"]
+    fn detach_owner_cycle() {
+        // Use a second test-only virtual display as the physical stand-in.
+        // No lock, event taps, RDP listener, or disable of the runner's own panel.
+        let remote = VirtualDisplay::new(600, 1252, 60, false, 1).unwrap();
+        let panel = VirtualDisplay::new_with_identity(
+            1280,
+            720,
+            60,
+            false,
+            1,
+            super::display_serial() | (1 << 24),
+            None,
+        )
+        .unwrap();
+        let id = panel.display_id();
+        let wait = |active: bool| {
+            for _ in 0..40 {
+                if CGDisplay::active_displays().unwrap().contains(&id) == active {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            panic!(
+                "panel {id} did not reach active={active}, live={}, active={:?}, online={:?}",
+                panel.handle_id(),
+                CGDisplay::active_displays(),
+                online_displays()
+            );
+        };
+        println!(
+            "waiting for stand-in {id} alongside virtual {}",
+            remote.display_id()
+        );
+        wait(true);
+        for cycle in 0..2 {
+            println!("starting detach cycle {cycle}");
+            let owner = Batch::start(remote.display_id(), &[id]).unwrap();
+            wait(false);
+            assert!(CGDisplay::new(remote.display_id()).is_active());
+            println!("stand-in retired; releasing owner");
+            drop(owner);
+            wait(true);
+            println!("panel {id} retired and returned after owner exit");
+        }
+        // Reproduce a panel missing from BOTH the active and online lists.
+        // No other panel is touched, even when the runner has real outputs.
+        let saved = Panel::read(id);
+        drop(Batch::start(u32::MAX, &[id]).unwrap());
+        wait(false);
+        println!(
+            "forced missing panel {saved:?}, now {:?}, active {:?}",
+            Panel::read(id),
+            CGDisplay::active_displays()
+        );
+        let guard = DetachedPrimary {
+            virtual_id: remote.display_id(),
+            batches: vec![],
+            pending: vec![],
+            expected: vec![saved],
+        };
+        drop(guard);
+        println!(
+            "panel after repair {:?}, active {:?}",
+            Panel::read(id),
+            CGDisplay::active_displays()
+        );
+        wait(true);
+        drop(panel);
+        drop(remote);
+        let reconnect = VirtualDisplay::new(600, 1252, 60, false, 1).unwrap();
+        assert!(CGDisplay::new(reconnect.display_id()).is_active());
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    struct Panel {
+        id: u32,
+        vendor: u32,
+        model: u32,
+        serial: u32,
+    }
+    impl Panel {
+        fn read(id: u32) -> Self {
+            extern "C" {
+                fn CGDisplayModelNumber(id: u32) -> u32;
+            }
+            let identity = online_display(id).identity;
+            Self {
+                id,
+                vendor: identity.vendor,
+                serial: identity.serial,
+                model: unsafe { CGDisplayModelNumber(id) },
+            }
+        }
+        fn known(self) -> bool {
+            self.vendor != 0 && self.vendor != u32::MAX && self.model != u32::MAX
+        }
+        fn repair(self) -> Result<()> {
+            // Use a fresh CGS connection. Never combine a stale display
+            // with another panel in a single all-or-nothing transaction.
+            drop(Batch::start(
+                0,
+                &[self.id, self.vendor, self.model, self.serial],
+            )?);
+            Ok(())
+        }
+    }
+
     pub struct DetachedPrimary {
+        expected: Vec<Panel>,
         virtual_id: u32,
-        virtual_old_origin: (i32, i32),
-        /// Each physical display we disabled, with its origin at
-        /// install time (so Drop can put it back where it was).
-        detached: Vec<(u32, (i32, i32))>,
-        enabler: private_api::DisplayEnabler,
+        batches: Vec<Batch>,
+        pending: Vec<u32>,
     }
 
     impl DetachedPrimary {
-        pub fn install(virtual_display_id: u32) -> Result<Self> {
-            let enabler = private_api::DisplayEnabler::load()
-                .context("loading CGSConfigureDisplayEnabled private symbol")?;
+        pub fn install(virtual_id: u32) -> Result<Self> {
+            let mut guard = Self {
+                expected: Vec::new(),
+                virtual_id,
+                batches: Vec::new(),
+                pending: Vec::new(),
+            };
+            guard.reconcile()?;
+            Ok(guard)
+        }
 
-            // Capture vd's pre-install bounds.
-            let vd = CGDisplay::new(virtual_display_id);
-            let vd_bounds = vd.bounds();
-            let virtual_old_origin = (
-                vd_bounds.origin.x.round() as i32,
-                vd_bounds.origin.y.round() as i32,
-            );
-            let vd_width = vd_bounds.size.width.round() as i32;
-
-            // Discover the displays that need detaching. The normal case is
-            // "everything active that isn't the virtual display." Recovery
-            // case: a previous DetachedPrimary::drop on this session may have
-            // failed to re-enable a physical display, leaving it online but
-            // inactive — those won't show up in active_displays. Fall back to
-            // online_displays so the reconnect path can pick up that stale
-            // disabled set and retry, rather than wedging until logout.
-            let actives = CGDisplay::active_displays()
-                .map_err(|e| anyhow!("CGGetActiveDisplayList: CGError {e}"))?;
-            let mut detached: Vec<(u32, (i32, i32))> = actives
-                .iter()
-                .copied()
-                .filter(|id| *id != virtual_display_id)
-                .map(|id| {
-                    let b = CGDisplay::new(id).bounds();
-                    (id, (b.origin.x.round() as i32, b.origin.y.round() as i32))
-                })
-                .collect();
-            if detached.is_empty() {
-                let online = online_displays()
-                    .map_err(|e| anyhow!("CGGetOnlineDisplayList: CGError {e}"))?;
-                let stuck: Vec<u32> = online
-                    .into_iter()
-                    .filter(|id| *id != virtual_display_id && !actives.contains(id))
-                    .collect();
-                if !stuck.is_empty() {
-                    tracing::warn!(
-                        stuck_count = stuck.len(),
-                        "found online-but-inactive physical displays — a previous \
-                         restore left them disabled; treating as already-detached"
-                    );
-                    // No reliable way to recover their original origin (the
-                    // disabled state hides their pre-detach bounds). (0, 0)
-                    // is the conventional "back to primary" target so Drop
-                    // at least won't park them somewhere weirder.
-                    detached = stuck.into_iter().map(|id| (id, (0, 0))).collect();
+        pub fn reconcile(&mut self) -> Result<bool> {
+            for batch in &mut self.batches {
+                if batch.child.try_wait()?.is_some() {
+                    return Err(anyhow!("physical display owner exited early"));
                 }
             }
-            if detached.is_empty() {
-                return Err(anyhow!(
-                    "no physical display to detach — the virtual display is the \
-                     only active one already"
-                ));
-            }
-
-            // Any CGDisplay handle works for begin/complete; the config is global.
-            let any = CGDisplay::new(virtual_display_id);
-
-            // Tx 1: only origin moves. Mixing the disable into this tx tripped
-            // SkyLight badly — the move never reached the disabled display,
-            // which then refused to re-enable on Drop (CGError 1001 at
-            // complete-time). Keep each transaction single-purpose so the
-            // display's state machine stays consistent.
-            let config = any
-                .begin_configuration()
-                .map_err(|e| anyhow!("CGBeginDisplayConfiguration (move-tx): CGError {e}"))?;
-            vd.configure_display_origin(&config, 0, 0)
-                .map_err(|e| anyhow!("CGConfigureDisplayOrigin(vd, 0, 0): CGError {e}"))?;
-            let mut x_off = vd_width;
-            for (id, _) in &detached {
-                let d = CGDisplay::new(*id);
-                if d.is_active() {
-                    d.configure_display_origin(&config, x_off, 0).map_err(|e| {
-                        anyhow!("CGConfigureDisplayOrigin(physical {id}, {x_off}, 0): CGError {e}")
-                    })?;
-                    x_off += d.bounds().size.width.round() as i32;
+            let id = super::current_id(self.virtual_id);
+            let active =
+                CGDisplay::active_displays().map_err(|e| anyhow!("active displays: {e}"))?;
+            let mut panels = super::detach_targets(id, &active)
+                .ok_or_else(|| anyhow!("virtual display {id} is inactive"))?;
+            if CGDisplay::new(id).is_in_mirror_set() {
+                let mut found = false;
+                for other in online_displays().map_err(|e| anyhow!("online displays: {e}"))? {
+                    if CGDisplay::new(other).mirrors_display() == id {
+                        found = true;
+                        if !panels.contains(&other) {
+                            panels.push(other);
+                        }
+                    }
+                }
+                if !found {
+                    return Err(anyhow!("virtual target is mirrored from another screen"));
                 }
             }
-            any.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
-                .map_err(|e| anyhow!("CGCompleteDisplayConfiguration (move-tx): CGError {e}"))?;
-
-            std::thread::sleep(TX_SETTLE);
-
-            // Tx 2: only disables. By now the move has propagated, so disable
-            // applies cleanly and the display's last-known position is the
-            // shifted one — important because that's what SkyLight will
-            // validate against on the eventual re-enable.
-            let config = any
-                .begin_configuration()
-                .map_err(|e| anyhow!("CGBeginDisplayConfiguration (disable-tx): CGError {e}"))?;
-            for (id, _) in &detached {
-                if CGDisplay::new(*id).is_active() {
-                    enabler.set(config, *id, false)?;
+            let next = super::new_panels(&mut self.pending, &panels);
+            if !next.is_empty() {
+                if self.batches.len() >= 8 {
+                    return Err(anyhow!("physical topology did not stabilize"));
                 }
+                crate::shield::show(&[id])?;
+                tracing::info!(virtual_id = id, ?next, "detaching newly active panels");
+                // Capture before attempting the transaction: a timeout can
+                // occur after the panel was disabled but before its ACK.
+                for panel in next.iter().copied().map(Panel::read) {
+                    if !self.expected.contains(&panel) {
+                        self.expected.push(panel);
+                    }
+                }
+                self.batches.push(Batch::start(id, &next)?);
+                self.pending.extend(next);
             }
-            any.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
-                .map_err(|e| anyhow!("CGCompleteDisplayConfiguration (disable-tx): CGError {e}"))?;
-
-            tracing::info!(
-                detached_count = detached.len(),
-                "physical displays detached"
-            );
-
-            Ok(Self {
-                virtual_id: virtual_display_id,
-                virtual_old_origin,
-                detached,
-                enabler,
-            })
+            // A panel still retiring is not a clean sample. The caller
+            // waits or ends setup, but never issues the move twice.
+            Ok(!panels.is_empty())
         }
     }
 
     impl Drop for DetachedPrimary {
         fn drop(&mut self) {
-            tracing::info!(
-                detached_count = self.detached.len(),
-                "DetachedPrimary::drop running — re-enabling physical displays"
-            );
-            // A reconfiguration while the displays sleep fails with CGError
-            // 1014. Start waking them without waiting: this runs on the
-            // session watcher, and the re-enable below retries with a backoff.
-            if super::any_display_asleep() {
-                super::wake_display();
-            }
-            let any = CGDisplay::new(super::current_id(self.virtual_id));
-
-            // Two transactions: re-enable in tx 1, reposition in tx 2.
-            // Mixing both in a single transaction trips CGError 1001
-            // (kCGErrorIllegalArgument) at complete-time — configure_display_origin
-            // on a display that's transitioning disabled→enabled inside the
-            // same transaction is rejected, which rolls back the enable too,
-            // leaving the displays dark until process exit (ForAppOnly).
-            //
-            // Enable-tx is retried on failure as a defensive measure; with
-            // ForAppOnly scope the per-cycle state stacking that historically
-            // forced retries should no longer occur, but CG occasionally
-            // returns transient 1001s during display state transitions so the
-            // retry stays in as cheap insurance. If retries do exhaust, the
-            // ForAppOnly scope guarantees the displays come back the moment
-            // this process exits — no logout required.
-            const MAX_ENABLE_ATTEMPTS: u32 = 3;
-            const ENABLE_RETRY_BACKOFF: Duration = Duration::from_secs(2);
-            let mut enable_ok = false;
-            for attempt in 1..=MAX_ENABLE_ATTEMPTS {
-                let config = match any.begin_configuration() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        tracing::warn!(
-                            attempt,
-                            "could not begin enable-tx during detach restore (CGError {e})"
-                        );
-                        if attempt < MAX_ENABLE_ATTEMPTS {
-                            std::thread::sleep(ENABLE_RETRY_BACKOFF);
-                        }
-                        continue;
-                    }
-                };
-                for (id, _) in &self.detached {
-                    if let Err(e) = self.enabler.set(config, *id, true) {
-                        tracing::warn!(attempt, "could not queue enable for display {id} ({e})");
-                    }
-                }
-                match any.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly) {
-                    Ok(()) => {
-                        if attempt > 1 {
-                            tracing::info!(attempt, "enable-tx succeeded on retry");
-                        }
-                        enable_ok = true;
-                        break;
-                    }
-                    Err(e) => {
-                        tracing::warn!(attempt, "enable-tx complete failed (CGError {e})");
-                        if attempt < MAX_ENABLE_ATTEMPTS {
-                            super::wake_display();
-                            std::thread::sleep(ENABLE_RETRY_BACKOFF);
-                        }
-                    }
-                }
-            }
-            if !enable_ok {
-                // The panel is left disabled. On macOS 26.x this is not
-                // recoverable in-process (the CGS app-scoped disable only
-                // reverts when our CGS connection closes, i.e. on process
-                // exit) — so flag it for the overlay watcher, which under
-                // launchd will exit to trigger a clean restart (#168).
-                DETACH_REENABLE_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
-                tracing::warn!(
-                    "exhausted enable-tx retries; the built-in display is left \
-                     disabled — it re-enables only when this process exits \
-                     (ForAppOnly scope). Under launchd macrdp will restart to \
-                     restore it (#168)."
-                );
+            if self.expected.is_empty() {
                 return;
             }
-
-            std::thread::sleep(TX_SETTLE);
-
-            // Now the displays are live again; queue origin restores in a
-            // second transaction. Best-effort — a wrong origin is far less
-            // bad than a dark display.
-            let config = match any.begin_configuration() {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::warn!(
-                        "displays re-enabled but could not begin reposition-tx \
-                         (CGError {e}); layout will be wrong until logout"
-                    );
-                    return;
+            while let Some(owner) = self.batches.pop() {
+                drop(owner);
+            }
+            let vd = super::current_id(self.virtual_id);
+            let mut stable = 0;
+            let mut console = false;
+            for poll in 0..35 {
+                if let Ok(ids) = CGDisplay::active_displays() {
+                    console = ids.iter().any(|&id| id != vd);
+                    let missing: Vec<_> = self
+                        .expected
+                        .iter()
+                        .copied()
+                        .filter(|p| !ids.contains(&p.id))
+                        .collect();
+                    if console && missing.is_empty() {
+                        stable += 1;
+                        if stable >= 3 {
+                            tracing::info!(?ids, "all detached panels restored");
+                            return;
+                        }
+                    } else {
+                        stable = 0;
+                        if poll == 4 {
+                            super::wake_display();
+                        }
+                        if poll == 6 || poll == 20 {
+                            for panel in missing {
+                                if panel.known() && Panel::read(panel.id) == panel {
+                                    tracing::warn!(
+                                        id = panel.id,
+                                        "repairing missing detached panel"
+                                    );
+                                    if let Err(error) = panel.repair() {
+                                        #[cfg(test)]
+                                        eprintln!("panel repair failed: {error:#}");
+                                        tracing::warn!(%error,id=panel.id,"panel repair failed");
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-            };
-            for (id, origin) in &self.detached {
-                let _ = CGDisplay::new(*id).configure_display_origin(&config, origin.0, origin.1);
+                std::thread::sleep(Duration::from_millis(100));
             }
-            let _ = CGDisplay::new(super::current_id(self.virtual_id)).configure_display_origin(
-                &config,
-                self.virtual_old_origin.0,
-                self.virtual_old_origin.1,
-            );
-            if let Err(e) =
-                any.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
+            tracing::warn!(expected=?self.expected,active=?CGDisplay::active_displays(),"physical console did not fully return after detach owner exit");
+            // A physically unplugged monitor should not restart the server.
+            if console
+                && !self.expected.iter().any(|p| {
+                    p.known() && Panel::read(p.id) == *p && !CGDisplay::new(p.id).is_active()
+                })
             {
-                tracing::warn!(
-                    "displays re-enabled but reposition-tx failed (CGError {e}); \
-                     layout will revert to original on process exit"
-                );
-            } else {
-                tracing::info!(
-                    detached_count = self.detached.len(),
-                    "re-enabled detached displays and restored layout"
-                );
+                return;
             }
+            DETACH_REENABLE_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -2214,6 +2429,24 @@ mod macos {
         }
     }
 
+    fn break_mirror(id: u32, panels: &[u32]) -> Result<()> {
+        let vd = CGDisplay::new(id);
+        let config = vd
+            .begin_configuration()
+            .map_err(|e| anyhow!("begin unmirror: CGError {e}"))?;
+        let null_master = CGDisplay::new(0);
+        for panel in panels {
+            if let Err(e) =
+                CGDisplay::new(*panel).configure_display_mirror_of_display(&config, &null_master)
+            {
+                let _ = vd.cancel_configuration(&config);
+                return Err(anyhow!("break mirror for {panel}: CGError {e}"));
+            }
+        }
+        vd.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
+            .map_err(|e| anyhow!("complete unmirror: CGError {e}"))
+    }
+
     /// Re-mirror `panels` onto the vd — the undo of the `install` mirror-break
     /// on single-panel auto-mirror hardware. One function because it MUST run
     /// from three places with identical semantics: `Drop` (clean disconnect),
@@ -2356,29 +2589,7 @@ mod macos {
             // they cannot see locally.
             let mut displaced = false;
             if !broke_mirror.is_empty() {
-                let any = CGDisplay::new(virtual_display_id);
-                // kCGNullDirectDisplay (id 0) as the mirror master = "mirror
-                // nothing" = break the mirror.
-                let null_master = CGDisplay::new(0);
-                let unmirror = || -> Result<()> {
-                    let config = any.begin_configuration().map_err(|e| {
-                        anyhow!("CGBeginDisplayConfiguration (unmirror-tx): CGError {e}")
-                    })?;
-                    for id in &broke_mirror {
-                        CGDisplay::new(*id)
-                            .configure_display_mirror_of_display(&config, &null_master)
-                            .map_err(|e| {
-                                anyhow!(
-                                    "CGConfigureDisplayMirrorOfDisplay(break {id}): CGError {e}"
-                                )
-                            })?;
-                    }
-                    any.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
-                        .map_err(|e| {
-                            anyhow!("CGCompleteDisplayConfiguration (unmirror-tx): CGError {e}")
-                        })
-                };
-                unmirror().context(
+                break_mirror(virtual_display_id, &broke_mirror).context(
                     "could not break the vd↔physical mirror — refusing to engage \
                      --shield-primary rather than shield a display that shares the \
                      client's framebuffer",
@@ -2674,35 +2885,8 @@ mod macos {
                  which disturbs the remote cursor; their clicks are swallowed."
             );
 
-            if displaced {
-                // The displace pushed the user's windows OFF the vd (they
-                // travelled with the physical). Now pull them back onto the vd —
-                // this is the step that actually makes the client see them.
-                // Deliberately HERE, after every fallible step: install has
-                // succeeded, so the windows can't be swept onto a vd the user
-                // ends up unable to see (a failed install re-mirrors instead).
-                // Detached + delayed so it runs after the displace has
-                // registered in the WindowServer and doesn't block this
-                // watcher-task's install. Two sweeps for the same reason
-                // capture.rs uses two: the WindowServer relayout from the
-                // displace has variable timing and can trail the first sweep.
-                // A no-op second sweep is cheap.
-                let vd_for_gather = virtual_display_id;
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(900));
-                    let first = crate::input::gather_windows_onto_display(vd_for_gather);
-                    std::thread::sleep(Duration::from_millis(1000));
-                    let second = crate::input::gather_windows_onto_display(vd_for_gather);
-                    if first > 0 || second > 0 {
-                        tracing::info!(
-                            first,
-                            second,
-                            display_id = vd_for_gather,
-                            "gathered windows onto the vd after displacing the shielded panel"
-                        );
-                    }
-                });
-            }
+            // The session watcher gathers windows after capture is ready
+            // only if requested. A detached sweep here could outlive the session.
 
             // What install moved aside: every active shielded panel when the vd
             // was made main, else only the panels the displace moved.
@@ -2727,32 +2911,12 @@ mod macos {
             })
         }
 
-        /// Re-fit the shields, **fire-and-forget on a detached thread**.
-        ///
-        /// Unlike [`CapturedPrimary::reassert_blanking`] — a pair of
-        /// synchronous CG calls costing microseconds — this is a loopback round
-        /// trip to another process. The call sites in `capture.rs` run on the
-        /// latency-sensitive resize path (one of them while holding the
-        /// `VirtualDisplay` mutex, and three more from the post-gather sweep),
-        /// so doing it inline would put a multi-second worst case — a dead or
-        /// wedged helper — onto a hot path and hold that mutex across it.
-        ///
-        /// Detaching is safe precisely because this call is **not required for
-        /// correctness**: a shield window survives a display reconfiguration
-        /// (that is the entire premise of the mode), and the helper re-derives
-        /// its shields on every screen-layout change anyway. This is belt to
-        /// that suspenders, sent because the private `CGVirtualDisplay
-        /// applySettings` is known not to emit a public reconfiguration event.
-        ///
-        /// Always returns 0 (nothing to report synchronously); failures are
-        /// logged from the thread.
+        /// Serialize this with Drop through the guard slot. A detached
+        /// SHOW task can arrive after HIDE and blank an idle Mac indefinitely.
         pub fn reassert_blanking(&self) -> usize {
-            let vd = super::current_id(self.virtual_id);
-            std::thread::spawn(move || {
-                if let Err(e) = crate::shield::show(&[vd]) {
-                    tracing::warn!("could not re-fit shields after a display change: {e:#}");
-                }
-            });
+            if let Err(e) = crate::shield::show(&[super::current_id(self.virtual_id)]) {
+                tracing::warn!("could not re-fit shields after a display change: {e:#}");
+            }
             0
         }
 
@@ -2769,17 +2933,8 @@ mod macos {
         fn drop(&mut self) {
             tracing::info!(
                 shielded_count = self.shielded.len(),
-                "ShieldedPrimary::drop running — lowering shields + restoring layout"
+                "restoring shielded layout under the session helper"
             );
-
-            // Lower the shields first so the panels are usable again even if
-            // the arrangement restore below fails.
-            if let Err(e) = crate::shield::hide() {
-                tracing::warn!(
-                    "could not lower the shield windows: {e:#} — they will vanish \
-                     when the helper exits with this process"
-                );
-            }
 
             // Restore any vd→physical mirror `install` broke, so the built-in
             // panel shows the desktop again between sessions. The un-mirror was
@@ -3306,139 +3461,109 @@ mod tests {
         vendor: 0x610,
         serial: 0,
     };
-    const SESSION: (u32, u32) = (3024, 1898);
-
     fn online(id: u32, identity: DisplayIdentity) -> OnlineDisplay {
         OnlineDisplay {
             id,
             identity,
             builtin: identity == PANEL,
-            size_px: if identity == PANEL {
-                (3024, 1964)
-            } else {
-                SESSION
-            },
         }
     }
 
-    fn pick(cached: u32, live: u32, online: &[OnlineDisplay]) -> Option<u32> {
-        pick_display_id(cached, live, online, OURS, SESSION)
+    fn pick(live: u32, online: &[OnlineDisplay]) -> Option<u32> {
+        pick_display_id(live, online, OURS)
     }
 
-    /// Live: the stable identity is reused across starts, and a second display
-    /// while the first holds it falls back to the pid. Creates real displays.
+    /// A conflicting process must never cause a new per-process profile.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "creates real virtual displays"]
-    fn stable_identity_is_reused_and_falls_back_live() {
-        let pid = std::process::id();
-        let stable = stable_serial(unsafe { libc::getuid() });
+    fn stable_identity_is_exclusive_and_reused_live() {
+        let stable = display_serial();
         let first = VirtualDisplay::new(1280, 720, 60, false, 1).expect("first display");
-        assert_eq!(
-            first.serial(),
-            stable,
-            "the first display takes the stable identity"
-        );
-        let second = VirtualDisplay::new(1280, 720, 60, false, 1).expect("second display");
-        assert_eq!(
-            second.serial(),
-            pid,
-            "a second display while the first lives falls back to the pid"
-        );
-        drop(second);
+        assert_eq!(first.serial(), stable);
+        assert!(VirtualDisplay::new(1280, 720, 60, false, 1).is_err());
         drop(first);
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        let again = VirtualDisplay::new(1280, 720, 60, false, 1).expect("display after a restart");
-        assert_eq!(again.serial(), stable, "the stable identity is free again");
+        let again =
+            VirtualDisplay::new(1440, 900, 60, false, 1).expect("display after a reconnect");
+        assert_eq!(again.serial(), stable);
     }
 
     #[test]
     fn the_stable_serial_is_per_user_and_never_a_pid() {
         assert_eq!(stable_serial(501), stable_serial(501));
         assert_ne!(stable_serial(501), stable_serial(502));
-        // Above every macOS pid (at most 99 999), so the pid fallback never
-        // collides with another user's stable identity.
+        // Above the pid-based serials used by older builds.
         assert!(stable_serial(0) > 99_999);
         // Below 2^24: extra displays put their index in the top byte.
         assert!(stable_serial(u32::MAX) < 1 << 24);
     }
 
     #[test]
-    fn the_stable_serial_is_tried_before_the_pid() {
-        assert_eq!(serial_candidates(501, 4242), [stable_serial(501), 4242]);
+    fn the_session_identity_is_always_the_stable_serial() {
+        assert_eq!(display_serial(), stable_serial(unsafe { libc::getuid() }));
     }
 
     #[test]
-    fn keeps_the_cached_id_while_it_is_ours() {
+    fn keeps_the_live_id_while_it_is_ours() {
         let online = [online(1, PANEL), online(17, OURS)];
-        assert_eq!(pick(17, 17, &online), Some(17));
+        assert_eq!(pick(17, &online), Some(17));
     }
 
     #[test]
     fn follows_the_live_id_after_re_registration() {
         let online = [online(1, PANEL), online(21, OURS)];
-        assert_eq!(pick(17, 21, &online), Some(21));
+        assert_eq!(pick(21, &online), Some(21));
     }
 
     #[test]
     fn finds_the_display_by_identity_when_the_live_id_is_stale() {
         let online = [online(1, PANEL), online(23, OURS)];
-        assert_eq!(pick(22, 22, &online), Some(23));
+        assert_eq!(pick(22, &online), Some(23));
     }
 
     #[test]
     fn a_reused_id_belonging_to_another_display_is_not_ours() {
         let other = DisplayIdentity { serial: 7, ..OURS };
         let online = [online(17, other), online(21, OURS)];
-        assert_eq!(pick(17, 17, &online), Some(21));
+        assert_eq!(pick(17, &online), Some(21));
     }
 
     #[test]
-    fn keeps_an_online_cached_id_whose_identity_reads_differently() {
+    fn keeps_an_online_live_id_whose_identity_reads_differently() {
         let odd = DisplayIdentity {
             vendor: 0x756e6b6e,
             serial: 99,
         };
         let online = [online(29, odd)];
-        assert_eq!(pick(29, 29, &online), Some(29));
+        assert_eq!(pick(29, &online), Some(29));
     }
 
     #[test]
     fn reports_a_display_that_is_gone() {
         let online = [online(1, PANEL)];
-        assert_eq!(pick(17, 17, &online), None);
-        assert_eq!(pick(17, 0, &[]), None);
+        assert_eq!(pick(17, &online), None);
+        assert_eq!(pick(0, &[]), None);
     }
 
-    /// The reopen after SCK stopped the capture has no live id, only the cached one.
     #[test]
-    fn a_reregistered_virtual_display_is_found_by_vendor_then_by_size() {
-        const ODD: DisplayIdentity = DisplayIdentity {
-            vendor: 1,
-            serial: 1,
-        };
-        let same = [online(22, OURS)];
-        assert_eq!(pick(22, 0, &same), Some(22));
-        let by_vendor = [online(1, PANEL), online(23, OURS)];
-        assert_eq!(pick(22, 0, &by_vendor), Some(23));
-        let by_size = [
-            OnlineDisplay {
-                size_px: SESSION,
-                ..online(1, PANEL)
+    fn recovery_without_a_handle_never_guesses_an_external_panel() {
+        let dock = online(
+            22,
+            DisplayIdentity {
+                vendor: 1,
+                serial: 1,
             },
-            online(23, ODD),
-        ];
-        assert_eq!(pick(22, 0, &by_size), Some(23));
-        let ambiguous = [online(23, ODD), online(24, ODD)];
-        assert_eq!(pick(22, 0, &ambiguous), None);
-        let gone = [online(1, PANEL)];
-        assert_eq!(pick(22, 0, &gone), None);
+        );
+        assert_eq!(pick(0, &[dock]), None);
+        assert_eq!(pick(0, &[dock, online(23, OURS)]), Some(23));
+        assert_eq!(pick(0, &[online(22, OURS), online(23, OURS)]), None);
+        assert_eq!(pick(1, &[online(1, PANEL)]), None);
     }
 
     #[test]
     fn another_macrdp_display_of_the_session_size_is_not_taken() {
         let other = DisplayIdentity { serial: 7, ..OURS };
-        assert_eq!(pick(22, 0, &[online(23, other)]), None);
+        assert_eq!(pick(0, &[online(23, other)]), None);
     }
 
     #[test]
@@ -3450,8 +3575,7 @@ mod tests {
         assert!([17, 21].contains(&follow_remap(&[(17, 21), (21, 17)], 17)));
     }
 
-    /// The handle's own id wins even when the display reads as someone else's
-    /// size and identity: nothing else would find it.
+    /// The live handle can identify a display with a substituted vendor.
     #[test]
     fn follows_the_live_id_when_nothing_else_identifies_it() {
         let odd = OnlineDisplay {
@@ -3461,10 +3585,9 @@ mod tests {
                 serial: 99,
             },
             builtin: false,
-            size_px: (800, 600),
         };
-        assert_eq!(pick(17, 21, &[odd]), Some(21));
-        assert_eq!(pick(17, 0, &[odd]), None);
+        assert_eq!(pick(21, &[odd]), Some(21));
+        assert_eq!(pick(0, &[odd]), None);
     }
 
     #[test]
@@ -3483,4 +3606,38 @@ mod tests {
         assert_eq!(current_id(90_021), 90_023);
         assert_eq!(current_id(90_023), 90_023);
     }
+}
+
+fn detach_targets(id: u32, active: &[u32]) -> Option<Vec<u32>> {
+    (id != 0 && active.contains(&id)).then(|| {
+        active
+            .iter()
+            .copied()
+            .filter(|other| *other != id)
+            .collect()
+    })
+}
+
+/// Keep a disable pending until the panel actually leaves the active
+/// list. An id that disappears and later returns is a new hotplug.
+fn new_panels(pending: &mut Vec<u32>, active: &[u32]) -> Vec<u32> {
+    pending.retain(|id| active.contains(id));
+    active
+        .iter()
+        .copied()
+        .filter(|id| !pending.contains(id))
+        .collect()
+}
+
+#[test]
+fn detach_does_not_move_retiring_panels_twice() {
+    assert_eq!(detach_targets(9, &[9]), Some(vec![]));
+    assert_eq!(detach_targets(9, &[2, 9]), Some(vec![2]));
+    assert_eq!(detach_targets(9, &[2, 3]), None);
+    let mut pending = vec![2, 3];
+    assert!(new_panels(&mut pending, &[2, 3]).is_empty());
+    assert_eq!(new_panels(&mut pending, &[3, 4]), vec![4]);
+    pending.push(4);
+    assert!(new_panels(&mut pending, &[]).is_empty());
+    assert_eq!(new_panels(&mut pending, &[2]), vec![2]);
 }
