@@ -2860,6 +2860,7 @@ fn main() -> Result<()> {
             Some(permissions::PROBE_ARG) => std::process::exit(permissions::run_probe()),
             // --multi-monitor's display arrangement (see
             // `virtual_display::arrange_displays`).
+            Some(virtual_display::DETACH_ARG) => return virtual_display::run_detach_helper(argv),
             Some(virtual_display::ARRANGE_ARG) => {
                 let spec = argv.next().unwrap_or_default();
                 let for_session = argv.next().as_deref() == Some(virtual_display::FOR_SESSION_ARG);
