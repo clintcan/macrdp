@@ -94,6 +94,156 @@ pub fn changes(placements: &[(u32, i32, i32)], current: &[Placed]) -> Vec<(u32, 
         .collect()
 }
 
+/// Remember only physical positions in memory. Reconnects can happen after
+/// the user has moved or unplugged a monitor, so snapshot on each attach.
+#[derive(Default)]
+pub struct OriginalLayout {
+    pub main: u32,
+    #[cfg(target_os = "macos")]
+    screens: Vec<Placed>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn restore_origins(before: &[Placed], now: &[Placed]) -> Vec<(u32, i32, i32)> {
+    // Never apply a stale arrangement to a changed set of panels or modes.
+    if before.len() != now.len()
+        || !before
+            .iter()
+            .all(|b| b.w > 0 && b.h > 0 && now.iter().any(|n| (n.id, n.w, n.h) == (b.id, b.w, b.h)))
+    {
+        return Vec::new();
+    }
+    let original: Vec<_> = before.iter().map(|b| (b.id, b.x, b.y)).collect();
+    changes(&original, now)
+}
+
+/// A restored virtual configuration can displace the Mac's screens on
+/// attach or resize. Correct it only when those screens are still the same
+/// and their origins moved. Keep the client monitors together to the right.
+#[cfg(any(target_os = "macos", test))]
+fn extended_origins(
+    before: &[Placed],
+    now: &[Placed],
+    session_ids: &[u32],
+) -> Vec<(u32, i32, i32)> {
+    let (session, physical): (Vec<_>, Vec<_>) = now
+        .iter()
+        .copied()
+        .partition(|d| session_ids.contains(&d.id));
+    if session.is_empty() || session.len() != session_ids.len() {
+        return Vec::new();
+    }
+    let mut moves = restore_origins(before, &physical);
+    if !moves.is_empty() {
+        if let Some(edge) = before.iter().max_by_key(|d| d.x + d.w) {
+            let target = shifted_to(&session, edge.x + edge.w, edge.y);
+            moves.extend(changes(&target, &session));
+        }
+    }
+    moves
+}
+
+impl OriginalLayout {
+    #[cfg(target_os = "macos")]
+    fn active() -> Vec<Placed> {
+        core_graphics::display::CGDisplay::active_displays()
+            .unwrap_or_default()
+            .into_iter()
+            .map(imp::rect)
+            .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn preserve_extended(&self, session_ids: &[u32]) {
+        let moves = extended_origins(&self.screens, &Self::active(), session_ids);
+        if moves.is_empty() {
+            return;
+        }
+        if let Err(error) = crate::virtual_display::arrange_displays_for_session(&moves) {
+            tracing::warn!(%error, "keeping the Mac's display positions during a virtual session failed");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn snapshot() -> Self {
+        Self {
+            main: core_graphics::display::CGDisplay::main().id,
+            screens: Self::active(),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn snapshot() -> Self {
+        Self::default()
+    }
+}
+
+/// A per-stream warp also moves the mouse on every resize. Only repair a
+/// stranded cursor after the virtual display has actually been unplugged.
+#[cfg(target_os = "macos")]
+fn recover_cursor() {
+    use core_graphics::display::CGDisplay;
+    use core_graphics::event::CGEvent;
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+    use core_graphics::geometry::CGPoint;
+
+    let Ok(source) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
+        return;
+    };
+    let Ok(event) = CGEvent::new(source) else {
+        return;
+    };
+    let p = event.location();
+    let active = OriginalLayout::active();
+    if active.is_empty()
+        || active.iter().any(|d| {
+            p.x >= f64::from(d.x)
+                && p.x < f64::from(d.x + d.w)
+                && p.y >= f64::from(d.y)
+                && p.y < f64::from(d.y + d.h)
+        })
+    {
+        return;
+    }
+    let b = CGDisplay::main().bounds();
+    let center = CGPoint::new(
+        b.origin.x + b.size.width / 2.0,
+        b.origin.y + b.size.height / 2.0,
+    );
+    if let Err(e) = CGDisplay::warp_mouse_cursor_position(center) {
+        tracing::warn!(
+            ?e,
+            "failed to move an off-screen cursor to the main display"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for OriginalLayout {
+    fn drop(&mut self) {
+        if self.screens.is_empty() {
+            return;
+        }
+        // Releasing the last CGVirtualDisplay can take a few WindowServer
+        // turns. Wait for its removal before checking the physical topology.
+        let mut now = Self::active();
+        for _ in 0..10 {
+            if now.len() == self.screens.len() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            now = Self::active();
+        }
+        let moves = restore_origins(&self.screens, &now);
+        if !moves.is_empty() {
+            if let Err(error) = crate::virtual_display::arrange_displays_for_session(&moves) {
+                tracing::warn!(%error, "restoring the original physical display positions failed");
+            }
+        }
+        recover_cursor();
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use std::sync::Mutex;
@@ -107,15 +257,15 @@ mod imp {
     /// relative to the primary): for the restore, and for re-applying the
     /// arrangement when a client connects (see `reapply`).
     static SESSION: Mutex<Vec<(u32, i32, i32)>> = Mutex::new(Vec::new());
-    /// The Mac's own main display, recorded at startup before any virtual
-    /// display existed.
+    /// The Mac's main display just before this session attached its displays.
     static PHYSICAL_MAIN: Mutex<Option<u32>> = Mutex::new(None);
 
     pub fn set_physical_main(id: u32) {
+        SESSION.lock().unwrap_or_else(|e| e.into_inner()).clear();
         *PHYSICAL_MAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
     }
 
-    fn rect(id: u32) -> Placed {
+    pub(super) fn rect(id: u32) -> Placed {
         let b = CGDisplay::new(id).bounds();
         Placed {
             id,
@@ -258,6 +408,45 @@ mod tests {
 
     fn d(id: u32, x: i32, y: i32, w: i32, h: i32) -> Placed {
         Placed { id, x, y, w, h }
+    }
+
+    #[test]
+    fn restore_only_matching_panels_after_removing_a_virtual_display() {
+        let before = [d(1, 0, 0, 1920, 1080), d(2, -1366, -80, 1366, 768)];
+        let moved = [d(2, 1920, 0, 1366, 768), before[0]];
+        assert_eq!(restore_origins(&before, &moved), vec![(2, -1366, -80)]);
+        assert!(restore_origins(&before, &before).is_empty());
+        assert!(restore_origins(&before, &moved[0..1]).is_empty());
+        assert!(restore_origins(&before, &[before[0], d(3, 0, 0, 1366, 768)]).is_empty());
+        assert!(restore_origins(&before, &[before[0], d(2, 0, 0, 1280, 720)]).is_empty());
+    }
+
+    #[test]
+    fn a_saved_virtual_layout_must_not_displace_the_macs_screens() {
+        let before = [d(1, 0, 0, 1920, 1080), d(2, 1920, -200, 1366, 768)];
+        let mut now = vec![
+            d(1, 2000, 0, 1920, 1080),
+            d(2, 3920, -200, 1366, 768),
+            d(9, 0, 0, 1000, 800),
+            d(10, 1000, 0, 1000, 800),
+        ];
+        assert_eq!(
+            extended_origins(&before, &now, &[9, 10]),
+            vec![
+                (1, 0, 0),
+                (2, 1920, -200),
+                (9, 3286, -200),
+                (10, 4286, -200)
+            ]
+        );
+        // Leave a user-arranged extension alone if the Mac hasn't moved.
+        now[0] = before[0];
+        now[1] = before[1];
+        now[2].x = -2000;
+        now[3].x = -1000;
+        assert!(extended_origins(&before, &now, &[9, 10]).is_empty());
+        // No attempted rearrangement when a screen is missing or mirrored.
+        assert!(extended_origins(&before, &now[1..], &[9, 10]).is_empty());
     }
 
     #[test]

@@ -86,6 +86,14 @@ pub struct MultiCaptureUpdates {
     relayout_task: Option<tokio::task::JoinHandle<Result<RelayoutDone>>>,
 }
 
+impl Drop for MultiCaptureUpdates {
+    fn drop(&mut self) {
+        if let Some(task) = self.relayout_task.take() {
+            task.abort();
+        }
+    }
+}
+
 type RelayoutDone = (Layout, Vec<u32>, Vec<MonitorStream>);
 
 /// The shared state an in-place re-layout changes: the displays, the session
@@ -94,16 +102,23 @@ type RelayoutDone = (Layout, Vec<u32>, Vec<MonitorStream>);
 pub struct Relayout {
     pub session_layout: crate::multi_monitor::SessionLayout,
     pub active_monitors: crate::multi_monitor::ActiveMonitors,
-    pub virtual_display: std::sync::Arc<std::sync::Mutex<crate::virtual_display::VirtualDisplay>>,
-    pub extra_displays: std::sync::Arc<std::sync::Mutex<crate::multi_monitor::ExtraDisplays>>,
+    pub tracker: crate::capture::SessionTracker,
+    pub primary: std::sync::Weak<std::sync::Mutex<crate::virtual_display::VirtualDisplay>>,
 }
 
 impl Relayout {
     /// Sizes and arranges the displays for `layout` and returns their ids in
     /// the layout's order. Blocking (re-modes wait for the WindowServer).
     fn sync_displays(&self, layout: &Layout) -> Result<Vec<u32>> {
-        let mut vd = self
-            .virtual_display
+        // spawn_blocking can outlive cancellation. Serialize with teardown,
+        // and reject an old job that reaches the lock after a reconnect.
+        let session = self.tracker.displays.blocking_lock();
+        let displays = session
+            .as_ref()
+            .filter(|s| self.primary.ptr_eq(&std::sync::Arc::downgrade(&s.primary)))
+            .context("the virtual display session ended")?;
+        let mut vd = displays
+            .primary
             .lock()
             .map_err(|_| anyhow!("virtual display mutex poisoned"))?;
         let p = layout.monitors()[layout.primary()];
@@ -116,8 +131,10 @@ impl Relayout {
             vd.resize(size.0, size.1, ui_scale)
                 .context("re-moding the main display")?;
         }
-        let mut extras = self
-            .extra_displays
+        let mut extras = displays
+            .extras
+            .as_ref()
+            .context("the multi-monitor session ended")?
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         extras.sync(layout, &mut vd)?;

@@ -13,6 +13,10 @@
 pub(crate) mod owner;
 #[cfg(target_os = "macos")]
 mod private_api;
+#[cfg(target_os = "macos")]
+pub(crate) use private_api::request_lock;
+mod session;
+pub use session::{AttachedDisplays, DisplayTarget};
 
 #[cfg(target_os = "macos")]
 pub use macos::{
@@ -184,41 +188,28 @@ pub struct OnlineDisplay {
     pub id: u32,
     pub identity: DisplayIdentity,
     pub builtin: bool,
-    pub size_px: (u32, u32),
 }
 
-/// The virtual display's id among `online`: the cached id while it is still ours, else the
-/// live handle's (0 when unknown), else the only display with our vendor and serial, else the
-/// only external display of `size_px`. `None` while it is gone. Used both when a capture starts
-/// and when one reopens after SCK stopped it, so the two always agree.
+/// A dock can return a real monitor with the old resolution or display
+/// number. Require the live virtual handle or our unique vendor/serial
+/// pair. A stale id or matching dimensions alone cannot establish ownership.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn pick_display_id(
-    cached: u32,
-    live: u32,
-    online: &[OnlineDisplay],
-    ours: DisplayIdentity,
-    size_px: (u32, u32),
-) -> Option<u32> {
-    // A virtual display's reported identity can differ from the one we created, so a display
-    // is only disowned when it is clearly another macrdp process's.
-    let another_macrdp =
-        |d: &OnlineDisplay| d.identity.vendor == ours.vendor && d.identity.serial != ours.serial;
-    let online_ours = |id: u32| id != 0 && online.iter().any(|d| d.id == id && !another_macrdp(d));
-    if online_ours(cached) {
-        return Some(cached);
-    }
-    if online_ours(live) {
-        return Some(live);
-    }
-    let unique = |f: &dyn Fn(&OnlineDisplay) -> bool| {
-        let mut it = online.iter().filter(|d| f(d));
-        match (it.next(), it.next()) {
-            (Some(d), None) => Some(d.id),
-            _ => None,
+pub fn pick_display_id(live: u32, online: &[OnlineDisplay], ours: DisplayIdentity) -> Option<u32> {
+    let mut candidates = online
+        .iter()
+        .filter(|d| !d.builtin && d.id != 0 && d.identity == ours);
+    if let Some(display) = candidates.next() {
+        if candidates.next().is_none() {
+            return Some(display.id);
         }
-    };
-    unique(&|d| d.identity.vendor == ours.vendor && d.identity.serial == ours.serial)
-        .or_else(|| unique(&|d| !d.builtin && d.size_px == size_px && !another_macrdp(d)))
+        return None;
+    }
+    // Some WindowServer versions substitute an unknown vendor. Only the
+    // handle can disambiguate it. Never accept a different macrdp serial.
+    online
+        .iter()
+        .find(|d| live != 0 && d.id == live && !d.builtin && d.identity.vendor != ours.vendor)
+        .map(|d| d.id)
 }
 
 /// Where to put the physical panels while the virtual display sits at (0,0)
@@ -453,16 +444,8 @@ mod macos {
         Ok(true)
     }
 
-    /// Set true by `DetachedPrimary::drop` when its re-enable transaction is
-    /// exhausted (the panel is left disabled). On macOS 26.x the CGS app-scoped
-    /// display *disable* is not reversible in-process — only the process exiting
-    /// (which closes our CGS connection) reverts it — so a disconnect that hits
-    /// this leaves the built-in panel dark until macrdp restarts (#168). The
-    /// overlay watcher reads-and-clears this after `drop`, and under launchd
-    /// deliberately exits so KeepAlive restarts a fresh process (panel back in
-    /// ~2-3 s) instead of leaving it dark indefinitely. Process-global because
-    /// detach is single-instance and `Drop` can't return a value to the
-    /// (guard-type-generic) watcher.
+    /// A clean exit of the app-scoped display owner should bring the
+    /// panels back. Keep the launchd recovery for a failed verification.
     static DETACH_REENABLE_FAILED: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
 
@@ -573,9 +556,6 @@ mod macos {
             fn CGDisplaySerialNumber(display: CGDirectDisplayID) -> u32;
         }
         let d = CGDisplay::new(id);
-        let size_px = d.display_mode().map_or((0, 0), |m| {
-            (m.pixel_width() as u32, m.pixel_height() as u32)
-        });
         super::OnlineDisplay {
             id,
             identity: unsafe {
@@ -585,7 +565,6 @@ mod macos {
                 }
             },
             builtin: d.is_builtin(),
-            size_px,
         }
     }
 
@@ -1142,30 +1121,39 @@ mod macos {
             self.display_id
         }
 
+        pub(super) fn release_owner(&mut self) {
+            forget_scale(self.display_id);
+            drop(self.handle.take());
+        }
+
+        pub fn handle_id(&self) -> u32 {
+            self.handle.as_ref().map_or(0, |h| h.live_display_id())
+        }
+
         /// Re-resolves the id WindowServer may have changed (seen across lock and display sleep).
         pub fn refresh_id(&mut self) -> Option<u32> {
-            let live = self.handle.as_ref().map_or(0, |h| h.live_display_id());
-            // A failed query says nothing about the display: keep the id we have.
+            let live = self.handle_id();
+            if live == 0 {
+                return None;
+            }
+            // Do not authorize capture from a cached display number alone.
             let online: Vec<_> = match online_displays() {
                 Ok(ids) => ids.into_iter().map(online_display).collect(),
                 Err(e) => {
                     tracing::warn!(
                         error = e,
-                        "CGGetOnlineDisplayList failed; keeping the cached display id"
+                        "CGGetOnlineDisplayList failed; checking the live handle"
                     );
-                    return Some(self.display_id);
+                    return (live != 0 && live == self.display_id).then_some(live);
                 }
             };
-            let size_px = self.backing_px();
             let id = super::pick_display_id(
-                self.display_id,
                 live,
                 &online,
                 super::DisplayIdentity {
                     vendor: super::VENDOR_ID,
                     serial: self.serial,
                 },
-                size_px,
             )?;
             if id != self.display_id {
                 super::record_id_change(self.display_id, id);
@@ -1824,7 +1812,7 @@ mod macos {
             }
             panic!(
                 "panel {id} did not reach active={active}, live={}, active={:?}, online={:?}",
-                panel.display_id(),
+                panel.handle_id(),
                 CGDisplay::active_displays(),
                 online_displays()
             );
@@ -1956,7 +1944,7 @@ mod macos {
                 if self.batches.len() >= 8 {
                     return Err(anyhow!("physical topology did not stabilize"));
                 }
-
+                crate::shield::show(&[id])?;
                 tracing::info!(virtual_id = id, ?next, "detaching newly active panels");
                 // Capture before attempting the transaction: a timeout can
                 // occur after the panel was disabled but before its ACK.
@@ -2950,32 +2938,12 @@ mod macos {
             })
         }
 
-        /// Re-fit the shields, **fire-and-forget on a detached thread**.
-        ///
-        /// Unlike [`CapturedPrimary::reassert_blanking`] — a pair of
-        /// synchronous CG calls costing microseconds — this is a loopback round
-        /// trip to another process. The call sites in `capture.rs` run on the
-        /// latency-sensitive resize path (one of them while holding the
-        /// `VirtualDisplay` mutex, and three more from the post-gather sweep),
-        /// so doing it inline would put a multi-second worst case — a dead or
-        /// wedged helper — onto a hot path and hold that mutex across it.
-        ///
-        /// Detaching is safe precisely because this call is **not required for
-        /// correctness**: a shield window survives a display reconfiguration
-        /// (that is the entire premise of the mode), and the helper re-derives
-        /// its shields on every screen-layout change anyway. This is belt to
-        /// that suspenders, sent because the private `CGVirtualDisplay
-        /// applySettings` is known not to emit a public reconfiguration event.
-        ///
-        /// Always returns 0 (nothing to report synchronously); failures are
-        /// logged from the thread.
+        /// Serialize this with Drop through the guard slot. A detached
+        /// SHOW task can arrive after HIDE and blank an idle Mac indefinitely.
         pub fn reassert_blanking(&self) -> usize {
-            let vd = super::current_id(self.virtual_id);
-            std::thread::spawn(move || {
-                if let Err(e) = crate::shield::show(&[vd]) {
-                    tracing::warn!("could not re-fit shields after a display change: {e:#}");
-                }
-            });
+            if let Err(e) = crate::shield::show(&[super::current_id(self.virtual_id)]) {
+                tracing::warn!("could not re-fit shields after a display change: {e:#}");
+            }
             0
         }
 
@@ -2992,17 +2960,8 @@ mod macos {
         fn drop(&mut self) {
             tracing::info!(
                 shielded_count = self.shielded.len(),
-                "ShieldedPrimary::drop running — lowering shields + restoring layout"
+                "restoring shielded layout under the session helper"
             );
-
-            // Lower the shields first so the panels are usable again even if
-            // the arrangement restore below fails.
-            if let Err(e) = crate::shield::hide() {
-                tracing::warn!(
-                    "could not lower the shield windows: {e:#} — they will vanish \
-                     when the helper exits with this process"
-                );
-            }
 
             // Restore any vd→physical mirror `install` broke, so the built-in
             // panel shows the desktop again between sessions. The un-mirror was
@@ -3529,23 +3488,16 @@ mod tests {
         vendor: 0x610,
         serial: 0,
     };
-    const SESSION: (u32, u32) = (3024, 1898);
-
     fn online(id: u32, identity: DisplayIdentity) -> OnlineDisplay {
         OnlineDisplay {
             id,
             identity,
             builtin: identity == PANEL,
-            size_px: if identity == PANEL {
-                (3024, 1964)
-            } else {
-                SESSION
-            },
         }
     }
 
-    fn pick(cached: u32, live: u32, online: &[OnlineDisplay]) -> Option<u32> {
-        pick_display_id(cached, live, online, OURS, SESSION)
+    fn pick(live: u32, online: &[OnlineDisplay]) -> Option<u32> {
+        pick_display_id(live, online, OURS)
     }
 
     /// A conflicting process must never cause a new per-process profile.
@@ -3579,76 +3531,66 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_cached_id_while_it_is_ours() {
+    fn keeps_the_live_id_while_it_is_ours() {
         let online = [online(1, PANEL), online(17, OURS)];
-        assert_eq!(pick(17, 17, &online), Some(17));
+        assert_eq!(pick(17, &online), Some(17));
     }
 
     #[test]
     fn follows_the_live_id_after_re_registration() {
         let online = [online(1, PANEL), online(21, OURS)];
-        assert_eq!(pick(17, 21, &online), Some(21));
+        assert_eq!(pick(21, &online), Some(21));
     }
 
     #[test]
     fn finds_the_display_by_identity_when_the_live_id_is_stale() {
         let online = [online(1, PANEL), online(23, OURS)];
-        assert_eq!(pick(22, 22, &online), Some(23));
+        assert_eq!(pick(22, &online), Some(23));
     }
 
     #[test]
     fn a_reused_id_belonging_to_another_display_is_not_ours() {
         let other = DisplayIdentity { serial: 7, ..OURS };
         let online = [online(17, other), online(21, OURS)];
-        assert_eq!(pick(17, 17, &online), Some(21));
+        assert_eq!(pick(17, &online), Some(21));
     }
 
     #[test]
-    fn keeps_an_online_cached_id_whose_identity_reads_differently() {
+    fn keeps_an_online_live_id_whose_identity_reads_differently() {
         let odd = DisplayIdentity {
             vendor: 0x756e6b6e,
             serial: 99,
         };
         let online = [online(29, odd)];
-        assert_eq!(pick(29, 29, &online), Some(29));
+        assert_eq!(pick(29, &online), Some(29));
     }
 
     #[test]
     fn reports_a_display_that_is_gone() {
         let online = [online(1, PANEL)];
-        assert_eq!(pick(17, 17, &online), None);
-        assert_eq!(pick(17, 0, &[]), None);
+        assert_eq!(pick(17, &online), None);
+        assert_eq!(pick(0, &[]), None);
     }
 
-    /// The reopen after SCK stopped the capture has no live id, only the cached one.
     #[test]
-    fn a_reregistered_virtual_display_is_found_by_vendor_then_by_size() {
-        const ODD: DisplayIdentity = DisplayIdentity {
-            vendor: 1,
-            serial: 1,
-        };
-        let same = [online(22, OURS)];
-        assert_eq!(pick(22, 0, &same), Some(22));
-        let by_vendor = [online(1, PANEL), online(23, OURS)];
-        assert_eq!(pick(22, 0, &by_vendor), Some(23));
-        let by_size = [
-            OnlineDisplay {
-                size_px: SESSION,
-                ..online(1, PANEL)
+    fn recovery_without_a_handle_never_guesses_an_external_panel() {
+        let dock = online(
+            22,
+            DisplayIdentity {
+                vendor: 1,
+                serial: 1,
             },
-            online(23, ODD),
-        ];
-        assert_eq!(pick(22, 0, &by_size), Some(23));
-        let ambiguous = [online(23, ODD), online(24, ODD)];
-        assert_eq!(pick(22, 0, &ambiguous), None);
-        let gone = [online(1, PANEL)];
-        assert_eq!(pick(22, 0, &gone), None);
+        );
+        assert_eq!(pick(0, &[dock]), None);
+        assert_eq!(pick(0, &[dock, online(23, OURS)]), Some(23));
+        assert_eq!(pick(0, &[online(22, OURS), online(23, OURS)]), None);
+        assert_eq!(pick(1, &[online(1, PANEL)]), None);
     }
 
     #[test]
     fn another_macrdp_display_of_the_session_size_is_not_taken() {
         let other = DisplayIdentity { serial: 7, ..OURS };
-        assert_eq!(pick(22, 0, &[online(23, other)]), None);
+        assert_eq!(pick(0, &[online(23, other)]), None);
     }
 
     #[test]
@@ -3660,8 +3602,7 @@ mod tests {
         assert!([17, 21].contains(&follow_remap(&[(17, 21), (21, 17)], 17)));
     }
 
-    /// The handle's own id wins even when the display reads as someone else's
-    /// size and identity: nothing else would find it.
+    /// The live handle can identify a display with a substituted vendor.
     #[test]
     fn follows_the_live_id_when_nothing_else_identifies_it() {
         let odd = OnlineDisplay {
@@ -3671,10 +3612,9 @@ mod tests {
                 serial: 99,
             },
             builtin: false,
-            size_px: (800, 600),
         };
-        assert_eq!(pick(17, 21, &[odd]), Some(21));
-        assert_eq!(pick(17, 0, &[odd]), None);
+        assert_eq!(pick(21, &[odd]), Some(21));
+        assert_eq!(pick(0, &[odd]), None);
     }
 
     #[test]

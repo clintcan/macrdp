@@ -480,3 +480,22 @@ pub(super) fn create(
         })
     }
 }
+
+/// Ask loginwindow for the same immediate lock as the Lock Screen menu.
+/// The caller checks the session dictionary independently of the return code.
+pub(crate) fn request_lock() -> bool {
+    unsafe {
+        let handle = libc::dlopen(
+            c"/System/Library/PrivateFrameworks/login.framework/Versions/Current/login".as_ptr(),
+            libc::RTLD_LAZY,
+        );
+        if handle.is_null() {
+            return false;
+        }
+        let symbol = libc::dlsym(handle, c"SACLockScreenImmediate".as_ptr());
+        let requested = !symbol.is_null()
+            && std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(symbol)() == 0;
+        libc::dlclose(handle);
+        requested
+    }
+}
