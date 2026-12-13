@@ -150,8 +150,8 @@ bitrate, frame rate and network delay.
   a window, add `--no-client-resolution` to `EXTRA_FLAGS` in `config.env`.
 - **Move windows to the remote session while connected** gathers open windows onto the remote
   screen when you connect and back onto the Mac's main screen when you leave. For a one-time
-  move to the remote screen, press **Ctrl+Alt+G**. Detach and remote main mode automatically
-  enable this switch. Your previous choice returns when you leave those modes. Every virtual
+  move to the remote screen, press **Ctrl+Alt+G**. Only Detach forces this switch on. Remote main and both Blank modes let you choose.
+  Your previous choice returns when you leave Detach. Every virtual
   display is removed at session end, even when window gathering and locking are off.
 - **Make the remote display the main one while connected**: the Dock and menu bar move to the
   remote display while you're connected, and come back when you leave.
@@ -224,7 +224,7 @@ clients a normal one (see [Configuration](configuration.md)).
 ## Common setups
 
 **A Mac you also use in person.** Display: *Headless virtual display* on, *Keep local screen on*,
-*Make the remote display the main one* on (this also moves your windows). You get your
+*Make the remote display the main one* and *Move windows to the remote session* on. You get your
 windows, Dock and menu bar remotely; when you leave, everything comes back to the Mac's screen.
 
 **An unattended Mac (a Mac mini in a cupboard, say).** Use **Set Up Remote Desktop preset** in

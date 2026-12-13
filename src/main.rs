@@ -433,7 +433,7 @@ struct Args {
     #[arg(long)]
     shield_primary: bool,
 
-    /// Implied by --detach-primary and --main-display-while-connected.
+    /// Implied only by --detach-primary. Changing the main display is independent.
     /// Virtual displays are always removed at session end.
     /// Make windows follow you between the local built-in screen and the
     /// remote virtual display (opt-in; needs --virtual-display, in plain mode
@@ -1742,10 +1742,7 @@ fn make_tls_acceptor(
 impl Args {
     /// Window gathering is independent of the lifetime of the display.
     fn follow_windows(&self) -> bool {
-        self.virtual_display
-            && (self.detach_primary
-                || self.main_display_while_connected
-                || self.restore_windows_on_disconnect)
+        self.virtual_display && (self.detach_primary || self.restore_windows_on_disconnect)
     }
 }
 
@@ -2230,7 +2227,6 @@ async fn install_overlay<T>(
 fn spawn_primary_overlay_watcher(
     tracker: capture::SessionTracker,
     make_main: bool,
-    follow_windows: bool,
     auto_unlock: Option<Arc<Zeroizing<String>>>,
 ) {
     tokio::spawn(async move {
@@ -2293,7 +2289,7 @@ fn spawn_primary_overlay_watcher(
                     drop(main.take());
                     release();
                 }
-                if connected && follow_windows {
+                if connected && tracker.follow_windows {
                     restore_gather_windows(physical);
                 }
                 tracker.resumable.store(false, Ordering::SeqCst);
@@ -2347,7 +2343,7 @@ fn spawn_primary_overlay_watcher(
                 if make_main {
                     main = main_display::Guard::install(session.id()).ok();
                 }
-                if follow_windows {
+                if tracker.follow_windows {
                     restore_gather_windows(session.id());
                 }
                 // Serialize password entry with teardown. An old background
@@ -3196,6 +3192,7 @@ async fn async_main() -> Result<()> {
     let lock_activity = (headless && args.lock_on_disconnect)
         .then(|| Arc::new(lock_activity::ConnectionActivity::default()));
     let mut session_tracker = capture::SessionTracker::default();
+    session_tracker.follow_windows = args.follow_windows();
     // Shared slots so the signal handler and the session-transition
     // watcher can drop the display RAII guards before process::exit and
     // actually restore the user's setup. Populated later if the
@@ -3413,7 +3410,6 @@ async fn async_main() -> Result<()> {
         spawn_primary_overlay_watcher(
             session_tracker.clone(),
             args.main_display_while_connected,
-            args.follow_windows(),
             auto_unlock.then(|| Arc::clone(&password)),
         );
         if args.make_primary && args.restore_windows_on_disconnect && !headless {
@@ -4443,10 +4439,12 @@ mod config_tests {
     }
 
     #[test]
-    fn window_gather_is_implied_by_detach_or_remote_main() {
+    fn only_detach_requires_window_gather() {
         for (mode, main, gather, expected) in [
             ("none", 0, 0, false),
-            ("none", 1, 0, true),
+            ("none", 1, 0, false),
+            ("none", 1, 1, true),
+            ("capture", 0, 1, true),
             ("detach", 0, 0, true),
             ("shield", 0, 0, false),
             ("capture", 0, 0, false),

@@ -2885,35 +2885,8 @@ mod macos {
                  which disturbs the remote cursor; their clicks are swallowed."
             );
 
-            if displaced {
-                // The displace pushed the user's windows OFF the vd (they
-                // travelled with the physical). Now pull them back onto the vd —
-                // this is the step that actually makes the client see them.
-                // Deliberately HERE, after every fallible step: install has
-                // succeeded, so the windows can't be swept onto a vd the user
-                // ends up unable to see (a failed install re-mirrors instead).
-                // Detached + delayed so it runs after the displace has
-                // registered in the WindowServer and doesn't block this
-                // watcher-task's install. Two sweeps for the same reason
-                // capture.rs uses two: the WindowServer relayout from the
-                // displace has variable timing and can trail the first sweep.
-                // A no-op second sweep is cheap.
-                let vd_for_gather = virtual_display_id;
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(900));
-                    let first = crate::input::gather_windows_onto_display(vd_for_gather);
-                    std::thread::sleep(Duration::from_millis(1000));
-                    let second = crate::input::gather_windows_onto_display(vd_for_gather);
-                    if first > 0 || second > 0 {
-                        tracing::info!(
-                            first,
-                            second,
-                            display_id = vd_for_gather,
-                            "gathered windows onto the vd after displacing the shielded panel"
-                        );
-                    }
-                });
-            }
+            // The session watcher gathers windows after capture is ready
+            // only if requested. A detached sweep here could outlive the session.
 
             // What install moved aside: every active shielded panel when the vd
             // was made main, else only the panels the displace moved.

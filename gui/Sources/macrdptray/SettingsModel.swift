@@ -152,8 +152,7 @@ final class SettingsModel: ObservableObject {
     // Implied settings are computed, so switching back restores the user's
     // choice without writing a forced value into the config file.
     var windowMoveRequired: Bool {
-        bool("VIRTUAL_DISPLAY") && (primaryMode == "detach"
-            || (primaryMode == "none" && bool("MAIN_DISPLAY_WHILE_CONNECTED")))
+        bool("VIRTUAL_DISPLAY") && primaryMode == "detach"
     }
 
     var moveWindows: Bool {
