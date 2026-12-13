@@ -3523,9 +3523,9 @@ async fn async_main() -> Result<()> {
     let cleanup_detach = detached_primary.clone();
     let cleanup_capture = captured_primary.clone();
     let cleanup_shield = shielded_primary.clone();
-    tokio::spawn(async move {
-        shutdown_signal().await;
-        info!("shutdown signal received — exiting");
+    // Signal and idle permission restarts can race. Run the same cleanup
+    // exactly once, before process::exit bypasses the display guards' Drop.
+    let cleanup = move || {
         if let Some(ovr) = cleanup_detach.lock().expect("detach mutex poisoned").take() {
             drop(ovr); // re-enables the built-in display
         }
@@ -3557,6 +3557,14 @@ async fn async_main() -> Result<()> {
         // here, or a signal stop strands them pointing at the dead server.
         rdpdr::shutdown_cleanup();
         std::process::exit(0);
+    };
+    let once = std::sync::Once::new();
+    let shutdown = Arc::new(move || once.call_once(&cleanup));
+    let on_signal = shutdown.clone();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        info!("shutdown signal received — exiting");
+        on_signal();
     });
 
     // Credentials first (#266): read and check the password BEFORE any setup
@@ -3677,7 +3685,11 @@ async fn async_main() -> Result<()> {
         if !args.allow_sleep {
             prevent_sleep();
         }
-        permissions::start(session_tracker.clone(), permission_activity.clone());
+        permissions::start(
+            session_tracker.clone(),
+            permission_activity.clone(),
+            shutdown,
+        );
     }
     #[cfg(not(target_os = "macos"))]
     tracing::warn!("Built for a non-macOS target — capture is a static-rectangle stub.");

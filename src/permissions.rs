@@ -381,7 +381,11 @@ fn prompt(action: Action) {
 }
 
 #[cfg(target_os = "macos")]
-pub fn start(tracker: crate::capture::SessionTracker, activity: ActivityHook) {
+pub fn start(
+    tracker: crate::capture::SessionTracker,
+    activity: ActivityHook,
+    shutdown: std::sync::Arc<dyn Fn() + Send + Sync>,
+) {
     let initial = probe();
     if initial.screen {
         tracing::info!("Screen Recording permission already granted");
@@ -397,7 +401,7 @@ pub fn start(tracker: crate::capture::SessionTracker, activity: ActivityHook) {
     // Keep requests off the RDP runtime. A system dialog can remain open
     // indefinitely and must never delay the listener or watchdog.
     if let Err(error) = std::thread::Builder::new().name("macrdp-permissions".into()).spawn(move || {
-        if let Err(error) = monitor(initial, tracker, activity) {
+        if let Err(error) = monitor(initial, tracker, activity, shutdown.as_ref()) {
             tracing::warn!(%error, "could not start permission reporting; no automatic prompts");
         }
     }) {
@@ -421,6 +425,7 @@ fn monitor(
     initial: Access,
     tracker: crate::capture::SessionTracker,
     activity: ActivityHook,
+    shutdown: &dyn Fn(),
 ) -> anyhow::Result<()> {
     let dir = crate::default_cert_dir()?;
     prepare(&dir)?;
@@ -475,7 +480,10 @@ fn monitor(
                     && status.grants.accessibility
                     && unsafe { libc::getppid() } == 1
                 {
-                    activity.apply(&tracker);
+                    activity.when_idle(&tracker, || {
+                        tracing::info!("Applying verified permissions on an idle desktop; launchd will restart macrdp");
+                        shutdown();
+                    });
                     status.restart_deferred = true;
                 }
             } else {
