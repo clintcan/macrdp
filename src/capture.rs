@@ -4403,6 +4403,30 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[tokio::test]
+    async fn protected_display_is_retired_after_grace_even_without_lock_or_gather() {
+        let tracker = SessionTracker {
+            privacy: Some(Arc::new(crate::privacy::Privacy::default())),
+            ..SessionTracker::default()
+        };
+        let displays = crate::virtual_display::AttachedDisplays::stub();
+        let primary = Arc::downgrade(&displays.primary);
+        *tracker.displays.lock().await = Some(displays);
+        tracker.resumable.store(true, Ordering::SeqCst);
+        tracker.enter();
+        tracker.leave();
+        // Register after leave, which also wakes pending reconnects.
+        let retired = tracker.released.notified();
+        crate::spawn_primary_overlay_watcher(tracker.clone(), false, false, None);
+        tokio::time::timeout(Duration::from_secs(8), retired)
+            .await
+            .expect("display retained after the reconnect window");
+        assert!(tracker.displays.lock().await.is_none());
+        assert!(primary.upgrade().is_none());
+        assert!(!tracker.resumable.load(Ordering::SeqCst));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
     async fn cancelled_handoff_cannot_resume_or_return_an_unlocked_desktop() {
         let tracker = SessionTracker {
             privacy: Some(Arc::new(crate::privacy::Privacy::default())),
