@@ -15,21 +15,40 @@ then delete; promote a parked item to *In flight* when work actually starts.
   `-usb` DMG), and a full signed build with them was checked (the USB-entitled server and the
   controller launch). Still to see: the first notarized release with it. The new certificate lasts
   13 months, not 5 years: renew in December 2027, and regenerate the profiles again then.
-- [ ] **No sound on some connections: fix merged (#368, 2026-12-11), watch it fire live.** A
+- [ ] **v0.17.2: on `main`, not released.** #373 (a sharp picture for small clients without H.264,
+  e.g. the iPhone Windows App) and #380 (an option to list "macrdp Microphone" only during a session,
+  the mic half of #374). Add rophy's connect-time auto-detect change when its pin bump lands (below),
+  then release.
+- [ ] **Pin bump to fork `ea42b9bd4`** (fork PR #13 merged 2026-12-13, divergence 35: the connect-time
+  auto-detect phase becomes opt-in, the bandwidth figure comes from the session's large writes, and
+  the first result goes out without waiting for a tick; first picture ~1.8 s sooner on a slow link).
+  The macrdp side: `conn_test::network_autodetect_reports_the_connect_time_bandwidth` expects the
+  burst (opt in there or rewrite it); keep the phase off in `main.rs`; reword the burst in the
+  controller caption ("a short burst at login"), `docs/cli.md` and divergence (35) in
+  `docs/ironrdp-divergences.md`; a Windows 11 mstsc or Windows App check. rophy may send it.
+- [ ] **#374, camera half:** list "macrdp Camera" only during a session (the mic half is #380). macrdp
+  would signal the camera extension at connect and disconnect, and the extension adds or removes its
+  device. Needs a reboot per test (a changed extension loads only after a restart).
+- [ ] **wakewon's draft PRs #375–#379** (reviewed 2026-12-13, no malicious code or prompt injection
+  found): #375 (adaptive icons) CI passed, asked whether it's ready to merge; #376 (permissions),
+  #377 (translations: asked for one `.lproj` file per language) and #379 (RemoteFX Progressive,
+  overlaps #373) have comments; #378 (per-connection virtual displays) has changes requested for a
+  privacy regression (the remote session's windows land on the Mac's visible screen on disconnect,
+  and reconnects un-blank it).
+- [ ] **No sound on some connections: fix released in v0.17.1 (#368), watch it fire live.** A
   ScreenCaptureKit audio stream bound while the virtual display is re-moded can deliver only zeros all
   session (captured live 2026-12-10 on v0.17.0: `waves_per_sec=0.0` while Firefox played; any connection
   that re-modes, not only the first after a restart). `src/audio_stale.rs` rebinds a stream that is all
   zeros while CoreAudio says something plays. The mini runs it since 2026-12-10; 4 test rounds had sound
   (138–482 ms to the first audible samples) and the rebind wasn't needed, so it hasn't been seen firing
-  yet. Check: `grep "delivered only silence" ~/Library/Logs/macrdp.log` and `stale_rebuilds=` on the
-  `first audible samples` lines. Then ship it as v0.17.1, and drop or reword the release notes' known
-  issue (see known-quirks.md).
+  yet (no connection to the mini between the v0.17.1 install and 2026-12-13). Check:
+  `grep "delivered only silence" ~/Library/Logs/macrdp.log` and `stale_rebuilds=` on the
+  `first audible samples` lines.
 - [ ] **Publish the two security advisories once their CVE IDs arrive** (requested for both; fixed in
   v0.16.0).
-- [ ] **Mini housekeeping.** `RUST_LOG` on the LaunchAgent is still debug from the 12-08 audio test
-  (back to info: edit the plist, then `bootout` + `bootstrap`; `kickstart -k` keeps the old env); the
-  menu-bar controller there is v0.15.0 (update to v0.17.x for the relay switch); old app backups in
-  `~` can go.
+- [ ] **Mini housekeeping.** The menu-bar controller there is v0.15.0 (update to v0.17.x for the
+  relay switch and, after v0.17.2, the microphone option; the mic driver needs updating too); old app
+  backups in `~` can go. (`RUST_LOG` is back to info since 2026-12-11.)
 - [ ] **Video stays blocky after a burst of congestion** (known issue in the v0.16/v0.17 notes): the
   adaptive bitrate can stay low for a while afterwards. Investigate from the mini's logs like the audio
   bug; on an all-wired setup a fixed bitrate avoids it.
