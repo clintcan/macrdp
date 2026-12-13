@@ -403,7 +403,34 @@ pub struct SessionTracker {
 /// (the client left during the reactivation).
 const REACTIVATION_HOLD_MAX: Duration = Duration::from_secs(15);
 
+// The timeout covers a client that never responds to a Resize. Once
+// updates() is called, the setup future owns the hold, even while queued
+// behind a lock transition. Cancellation releases only this exact hold.
+struct ReactivationSetup {
+    tracker: SessionTracker,
+    token: Arc<()>,
+}
+
+impl Drop for ReactivationSetup {
+    fn drop(&mut self) {
+        if self.tracker.take_hold(Some(&self.token)) {
+            self.tracker.leave();
+        }
+    }
+}
+
 impl SessionTracker {
+    fn claim_reactivation(&self) -> Option<ReactivationSetup> {
+        let mut hold = self.hold.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = hold.as_mut()?;
+        let token = Arc::new(());
+        *slot = token.clone();
+        Some(ReactivationSetup {
+            tracker: self.clone(),
+            token,
+        })
+    }
+
     pub fn is_aborted(&self) -> bool {
         self.aborted.load(Ordering::SeqCst)
     }
@@ -1185,6 +1212,25 @@ impl RdpServerDisplay for CaptureDisplay {
 
         let requested = cap_client_size(DesktopSize { width, height }, self.max_client_size);
         let (cur_w, cur_h) = self.desktop_size.get();
+        // Mobile Confirm Active rounds to even pixels, but Display Control
+        // can immediately echo the odd size. Re-activating for this difference
+        // can oscillate forever, including while loginwindow is starting.
+        let requested = if self.session_tracker.is_some()
+            && !self.multi_monitor
+            && requested.width.abs_diff(cur_w) <= 1
+            && requested.height.abs_diff(cur_h) <= 1
+        {
+            if !scale_changed {
+                let _ = self.pending_resize.clear();
+                return;
+            }
+            DesktopSize {
+                width: cur_w,
+                height: cur_h,
+            }
+        } else {
+            requested
+        };
         let Some(adopted) = adopt_client_size(resizable, (cur_w, cur_h), requested) else {
             // Size unchanged (or outside the protocol-legal band): only a
             // scale change still needs a re-mode, at the current size.
@@ -1230,7 +1276,12 @@ impl RdpServerDisplay for CaptureDisplay {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = layout;
         }
+        let reactivation = self
+            .session_tracker
+            .as_ref()
+            .and_then(SessionTracker::claim_reactivation);
         let Some(deferred) = self.deferred_setup.clone() else {
+            let _reactivation = reactivation;
             return self
                 .setup_updates()
                 .await
@@ -1248,6 +1299,7 @@ impl RdpServerDisplay for CaptureDisplay {
         let mut this = self.clone();
         let disconnect = Arc::clone(&deferred.disconnect);
         let task = tokio::spawn(async move {
+            let _reactivation = reactivation;
             let _turn = Arc::clone(&deferred.turn).lock_owned().await;
             let audio_before = crate::AUDIO_STREAM_BUILDS.load(Ordering::Relaxed);
             let result = this.setup_updates().await;
@@ -4093,6 +4145,24 @@ mod tests {
     }
 
     #[test]
+    fn reactivation_timeout_cannot_retire_a_setup_already_in_progress() {
+        let tracker = SessionTracker::default();
+        tracker.hold_for_reactivation(Duration::from_secs(60));
+        let timer = tracker.hold.lock().unwrap().clone().unwrap();
+        let setup = tracker.claim_reactivation().unwrap();
+        assert!(!tracker.take_hold(Some(&timer)));
+        assert_eq!(tracker.count.load(Ordering::SeqCst), 1);
+        tracker.enter();
+        drop(setup);
+        assert_eq!(tracker.count.load(Ordering::SeqCst), 1);
+        tracker.leave();
+        tracker.hold_for_reactivation(Duration::from_secs(60));
+        let cancelled = tracker.claim_reactivation().unwrap();
+        drop(cancelled);
+        assert_eq!(tracker.count.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn a_previous_timer_cannot_release_the_next_resize() {
         let tracker = SessionTracker::default();
         tracker.hold_for_reactivation(Duration::from_secs(60));
@@ -4451,6 +4521,27 @@ mod tests {
 
         assert_eq!((size.width, size.height), (3456, 2168));
         assert_eq!(display.pending_resize.take_settled(Duration::ZERO), None);
+    }
+
+    #[tokio::test]
+    async fn mobile_rounding_does_not_trigger_a_reactivation() {
+        use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
+        let mut display = test_display(1200, 590);
+        display.session_tracker = Some(SessionTracker::default());
+        for height in [591, 590, 591] {
+            display.request_layout(
+                DisplayControlMonitorLayout::new_single_primary_monitor(1200, height, None, None)
+                    .unwrap(),
+            );
+            assert_eq!(display.pending_resize.take_settled(Duration::ZERO), None);
+        }
+        display.request_layout(
+            DisplayControlMonitorLayout::new_single_primary_monitor(600, 1252, None, None).unwrap(),
+        );
+        assert_eq!(
+            display.pending_resize.take_settled(Duration::ZERO),
+            Some((600, 1252))
+        );
     }
 
     #[tokio::test]
