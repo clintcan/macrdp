@@ -400,12 +400,10 @@ struct Args {
     /// While an RDP client is connected, disable every physical display
     /// (built-in panel + any external monitors) so the Mac is headless
     /// via the virtual display alone: backlights off, no menu bar, no
-    /// windows can be placed there, cursor can't cross onto them. As
-    /// soon as the last client disconnects, the displays come back and
-    /// the local workspace is restored. Also restored on clean exit
-    /// and — even if Drop doesn't run (signal, crash) — at the next
-    /// user logout via the session-scoped CGConfigure. Only valid with
-    /// --virtual-display.
+    /// windows can be placed there, cursor can't cross onto them.
+    /// Locks before waking the displays. Restore panels after reconnect
+    /// grace and any requested lock. Requires --virtual-display and the
+    /// bundled shield helper, as do both blanking modes.
     #[arg(long)]
     detach_primary: bool,
 
@@ -430,11 +428,8 @@ struct Args {
     /// locking, because loginwindow cannot draw onto a captured display; and
     /// (2) no ~250 ms desktop flash when the client resizes, because a window
     /// survives a display reconfiguration whereas a gamma LUT is reset by it.
-    /// The trade-off: without the capture the local pointer is NOT confined,
-    /// so someone at the machine can move it and disturb the remote cursor
-    /// (their clicks are swallowed by the shield). Mutually exclusive with
-    /// --detach-primary and --capture-primary. Only valid with
-    /// --virtual-display.
+    /// All three hiding modes filter ordinary local input. Secure input
+    /// and system shortcuts can bypass this. Requires --virtual-display.
     #[arg(long)]
     shield_primary: bool,
 
@@ -471,9 +466,8 @@ struct Args {
     /// passed (config AUTO_UNLOCK=1); a no-op when the screen isn't locked,
     /// and skipped entirely under --skip-auth (where the password was never
     /// PAM-validated). Off by default because the effect lands on the
-    /// PHYSICAL machine: once it fires, anyone standing at that Mac has a
-    /// live desktop, and it undoes a lock it did not set — someone may have
-    /// locked it deliberately. Reuses the same credential PAM already
+    /// shared console. Skipped on protected handoffs, including fast
+    /// reconnects. Reuses the credential PAM already
     /// validated at startup, so no fresh keychain read. Verified on one
     /// machine, one macOS version, one keyboard layout; rests on typing
     /// real keycode events into a secure field, a private lock-state check,
