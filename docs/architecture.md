@@ -15,7 +15,9 @@ src/auth_guard.rs Connection-level auth hardening (Tier 1.2): per-source-IP
                   (on_authenticated_from, fork divergence 38, which carries the
                   client's address), takeover attempts included; only an
                   accepted logon resets it.
-src/capture.rs    ScreenCaptureKit → BgrA32 BitmapUpdate, dirty-rect driven
+src/capture.rs    ScreenCaptureKit → EGFX or legacy BitmapUpdate.
+  capture/bitmap.rs  Compare output pixels before strip splitting for scaled
+                  captures, missing samples and fragmented damage.
 src/cursor.rs     NSCursor → RGBAPointer, hashed for change detection
 src/input.rs      RDP scancodes/mouse PDUs → CGEvent synthesis (US ANSI by
                   default; non-US via src/keyboard_layout.rs),
