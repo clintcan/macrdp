@@ -202,6 +202,14 @@ struct MacRdpsndBackend {
 // `wFormatNo`, so the load-bearing "wFormatNo indexes the CLIENT's list" rule is
 // enforced upstream. macrdp only picks the top entry (see `choose_format`).
 
+impl Drop for MacRdpsndBackend {
+    fn drop(&mut self) {
+        if self.my_gen != 0 {
+            self.stop();
+        }
+    }
+}
+
 impl RdpsndServerHandler for MacRdpsndBackend {
     fn get_formats(&self) -> &[AudioFormat] {
         &self.formats
@@ -337,20 +345,14 @@ async fn audio_filter(
     // connects, so binding the audio stream to it (the old `displays.first()`)
     // killed the stream's content source — audio cut out, or the restart loop
     // thrashed it in and out. The virtual display survives both, so follow it.
-    // Falls back to the first display if the id isn't enumerated (transient).
-    let target_display_id = target_display_id.and_then(crate::virtual_display::DisplayTarget::id);
+    let target_display_id = target_display_id
+        .map(|t| t.id().context("virtual audio session ended"))
+        .transpose()?;
     let display = match target_display_id {
         Some(id) => displays
             .iter()
             .find(|d| d.display_id() == id)
-            .or_else(|| {
-                warn!(
-                    target_id = id,
-                    "audio: no SCK display with that id; using the first display"
-                );
-                displays.first()
-            })
-            .context("no displays for audio capture")?,
+            .context("virtual audio display not enumerated")?,
         None => displays.first().context("no displays for audio capture")?,
     };
     let bound_display_id = display.display_id();
@@ -384,8 +386,39 @@ async fn capture_loop(
     use screencapturekit::async_api::AsyncSCStream;
     use screencapturekit::prelude::{SCStreamConfiguration, SCStreamOutputType};
 
+    // RDPSND negotiation can complete before virtual display setup. Starting
+    // SCK on the physical screen during detach blocked both streams for 15 s.
+    if let Some(target) = target_display_id.as_ref() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !target.is_ready() {
+            if generation.load(Ordering::SeqCst) != my_gen || std::time::Instant::now() >= deadline
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+    let current = || {
+        generation.load(Ordering::SeqCst) == my_gen
+            && target_display_id
+                .as_ref()
+                .is_none_or(|target| target.is_ready())
+    };
+    let mut retries = 0;
+    let mut filter = loop {
+        if !current() {
+            return Ok(());
+        }
+        match audio_filter(target_display_id.as_ref()).await {
+            Ok(filter) => break filter,
+            Err(_) if retries < 10 && target_display_id.is_some() => {
+                retries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    };
     crate::AUDIO_STREAM_BUILDS.fetch_add(1, Ordering::Relaxed);
-    let mut filter = audio_filter(target_display_id.as_ref()).await?;
 
     let config = SCStreamConfiguration::new()
         .with_captures_audio(true)
@@ -500,7 +533,7 @@ async fn capture_loop(
     let mut first_audible_logged = false;
 
     'reconnect: loop {
-        if generation.load(Ordering::SeqCst) != my_gen {
+        if !current() {
             debug!(my_gen, "audio capture loop superseded; exiting");
             break 'reconnect;
         }
@@ -518,6 +551,9 @@ async fn capture_loop(
                 "audio start_capture failed; retrying: {e:?}"
             );
             tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
+            if current() && target_display_id.is_some() {
+                filter = audio_filter(target_display_id.as_ref()).await?;
+            }
             continue 'reconnect;
         }
         debug!(my_gen, "audio capture started");
@@ -530,7 +566,7 @@ async fn capture_loop(
         input_buf[1].clear();
 
         loop {
-            if generation.load(Ordering::SeqCst) != my_gen {
+            if !current() {
                 debug!(my_gen, "audio capture loop superseded; exiting");
                 let _ = stream.stop_capture();
                 break 'reconnect;
