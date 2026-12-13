@@ -150,7 +150,9 @@ bitrate, frame rate and network delay.
   a window, add `--no-client-resolution` to `EXTRA_FLAGS` in `config.env`.
 - **Move windows to the remote session while connected** gathers open windows onto the remote
   screen when you connect and back onto the Mac's main screen when you leave. For a one-time
-  move to the remote screen, press **Ctrl+Alt+G**.
+  move to the remote screen, press **Ctrl+Alt+G**. Detach and remote main mode automatically
+  enable this switch. Your previous choice returns when you leave those modes. Every virtual
+  display is removed at session end, even when window gathering and locking are off.
 - **Make the remote display the main one while connected**: the Dock and menu bar move to the
   remote display while you're connected, and come back when you leave.
 - **Use all of the client's monitors (experimental)**: with "Use all my monitors" in mstsc, or
@@ -161,10 +163,10 @@ bitrate, frame rate and network delay.
   - *Blank (lockable)*: it's covered with black, and the Mac can still be locked;
   - *Blank (can't lock)*: an older blanking method; while connected, the Mac **can't be locked**.
 
-  Detach locks the Mac before waking the displays. All three hiding modes need the bundled
+  Choosing Detach enables disconnect locking initially. Detach locks the Mac before waking the displays. All three hiding modes need the bundled
   shield helper and access to filter local input. They share your Mac login.
 - **Lock while away (experimental)** works with Detach and both Blank modes. With locking
-  off (the default), **someone at the Mac may see and use your desktop** after a 2.5 second
+  off, **someone at the Mac may see and use your desktop** after a 2.5 second
   reconnect window. Turn locking on to keep the displays hidden until macrdp confirms the lock
   (about 25 seconds by default). Choose *Immediately* for Require password in Lock Screen
   settings for the screen saver fallback. If the lock cannot be confirmed, screens can stay dark.
@@ -222,7 +224,7 @@ clients a normal one (see [Configuration](configuration.md)).
 ## Common setups
 
 **A Mac you also use in person.** Display: *Headless virtual display* on, *Keep local screen on*,
-*Move windows to the remote session* and *Make the remote display the main one* on. You get your
+*Make the remote display the main one* on (this also moves your windows). You get your
 windows, Dock and menu bar remotely; when you leave, everything comes back to the Mac's screen.
 
 **An unattended Mac (a Mac mini in a cupboard, say).** Use **Set Up Remote Desktop preset** in

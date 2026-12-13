@@ -220,8 +220,9 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   Requires --virtual-display. Works in plain mode,
                           #   with --multi-monitor and in all headless modes.
                           #   This does not restore individual window positions.
-                          #   Without this flag macOS handles window placement
-                          #   when macrdp releases the virtual display.
+                          #   Detach and remote main mode imply this flag.
+                          #   All session displays are removed at session end.
+                          #   macOS can move windows even without this flag.
                           #   Reuses the Ctrl+Alt+G gather machinery. Config:
                           #   RESTORE_WINDOWS_ON_DISCONNECT. macOS-only.
 --lock-on-disconnect      # EXPERIMENTAL. Detach and Blank only. Keep screens

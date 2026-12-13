@@ -149,6 +149,24 @@ final class SettingsModel: ObservableObject {
         }
     }
 
+    // Implied settings are computed, so switching back restores the user's
+    // choice without writing a forced value into the config file.
+    var windowMoveRequired: Bool {
+        bool("VIRTUAL_DISPLAY") && (primaryMode == "detach"
+            || (primaryMode == "none" && bool("MAIN_DISPLAY_WHILE_CONNECTED")))
+    }
+
+    var moveWindows: Bool {
+        bool("VIRTUAL_DISPLAY") && (windowMoveRequired || bool("RESTORE_WINDOWS_ON_DISCONNECT"))
+    }
+
+    var moveWindowsBinding: Binding<Bool> {
+        Binding(get: { self.moveWindows }, set: { value in
+            guard self.bool("VIRTUAL_DISPLAY"), !self.windowMoveRequired else { return }
+            self.setBool("RESTORE_WINDOWS_ON_DISCONNECT", value)
+        })
+    }
+
     // MARK: - Multi-monitor
 
     /// Whether `MULTI_MONITOR` can be on: the server needs the virtual display
@@ -185,6 +203,7 @@ final class SettingsModel: ObservableObject {
     /// Choosing a mode makes `PRIMARY_MODE` authoritative and retires the legacy
     /// `CAPTURE_PRIMARY` boolean, so the server never sees a conflicting pair.
     func setPrimaryMode(_ mode: String) {
+        if mode == "detach" && primaryMode != mode { draft["LOCK_ON_DISCONNECT"] = "1" }
         draft["PRIMARY_MODE"] = mode
         if mode != "none" { draft["VIRTUAL_DISPLAY"] = "1" }
         if draft["CAPTURE_PRIMARY"] == "1" { draft["CAPTURE_PRIMARY"] = "0" }

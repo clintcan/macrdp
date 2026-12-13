@@ -347,9 +347,7 @@ private struct DisplayTab: View {
         Form {
             Section("Virtual display") {
                 Toggle("Headless virtual display", isOn: model.boolBinding("VIRTUAL_DISPLAY"))
-                Text("Creates a display when a client connects and removes it on disconnect. "
-                    + "By default it follows the client's resolution, including live changes. "
-                    + "The size below applies when the client gives no size or resizing is disabled.")
+                Text("The display follows the client's size. Resolution is the fallback when resizing is disabled or the client supplies no size. All virtual displays are removed when the session ends, regardless of window and lock settings.")
                     .font(.caption).foregroundColor(.secondary)
                 Picker("Resolution", selection: Binding(
                     get: { model.resolution }, set: { model.setResolution($0) })) {
@@ -359,10 +357,11 @@ private struct DisplayTab: View {
                 }
                 .disabled(!model.bool("VIRTUAL_DISPLAY"))
                 Toggle("Move windows to the remote session while connected",
-                       isOn: model.boolBinding("RESTORE_WINDOWS_ON_DISCONNECT"))
-                    .disabled(!model.bool("VIRTUAL_DISPLAY"))
-                Text("On connect, the Mac's windows move onto the virtual display the client "
-                    + "sees (no Ctrl+Alt+G needed); on disconnect, they move back to the Mac's screen.")
+                       isOn: model.moveWindowsBinding)
+                    .disabled(!model.bool("VIRTUAL_DISPLAY") || model.windowMoveRequired)
+                Text(model.windowMoveRequired
+                    ? "Detach and remote main display mode move windows automatically."
+                    : "Gather windows on connect and return them to the Mac on disconnect. Even when off, macOS may move windows when the display disappears.")
                     .font(.caption).foregroundColor(.secondary)
                 Toggle("Make the remote display the main one while connected",
                        isOn: model.boolBinding("MAIN_DISPLAY_WHILE_CONNECTED"))
@@ -387,8 +386,8 @@ private struct DisplayTab: View {
                     get: { model.primaryMode }, set: { model.setPrimaryMode($0) })) {
                     Text("Keep local screen on").tag("none")
                     Text("Detach — move apps to remote").tag("detach")
-                    Text("Blank — keep apps on Mac (lockable)").tag("shield")
-                    Text("Blank — keep apps on Mac (can't lock)").tag("capture")
+                    Text("Blank (lockable)").tag("shield")
+                    Text("Blank (can't lock)").tag("capture")
                 }
                 .pickerStyle(.radioGroup)
                 Text("Detach/Blank auto-enable the virtual display. “Blank (can't lock)” uses capture — "

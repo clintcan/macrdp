@@ -433,6 +433,8 @@ struct Args {
     #[arg(long)]
     shield_primary: bool,
 
+    /// Implied by --detach-primary and --main-display-while-connected.
+    /// Virtual displays are always removed at session end.
     /// Make windows follow you between the local built-in screen and the
     /// remote virtual display (opt-in; needs --virtual-display, in plain mode
     /// or a headless mode). macOS already rehomes windows on removal.
@@ -1735,6 +1737,16 @@ fn make_tls_acceptor(
         cert_der,
         key_der,
     })
+}
+
+impl Args {
+    /// Window gathering is independent of the lifetime of the display.
+    fn follow_windows(&self) -> bool {
+        self.virtual_display
+            && (self.detach_primary
+                || self.main_display_while_connected
+                || self.restore_windows_on_disconnect)
+    }
 }
 
 /// cfg-safe wrapper around the macOS-only window-gather so the cross-platform
@@ -3401,7 +3413,7 @@ async fn async_main() -> Result<()> {
         spawn_primary_overlay_watcher(
             session_tracker.clone(),
             args.main_display_while_connected,
-            args.restore_windows_on_disconnect || args.main_display_while_connected,
+            args.follow_windows(),
             auto_unlock.then(|| Arc::clone(&password)),
         );
         if args.make_primary && args.restore_windows_on_disconnect && !headless {
@@ -4428,6 +4440,24 @@ mod config_tests {
         let p = write_temp("rs0", "REVERSE_SCROLL=0\n");
         assert!(!args_from_config(&p).unwrap().reverse_scroll);
         fs::remove_file(&p).ok();
+    }
+
+    #[test]
+    fn window_gather_is_implied_by_detach_or_remote_main() {
+        for (mode, main, gather, expected) in [
+            ("none", 0, 0, false),
+            ("none", 1, 0, true),
+            ("detach", 0, 0, true),
+            ("shield", 0, 0, false),
+            ("capture", 0, 0, false),
+            ("shield", 0, 1, true),
+            ("none", 0, 1, true),
+        ] {
+            let p = write_temp("window_policy", &format!("VIRTUAL_DISPLAY=1\nPRIMARY_MODE={mode}\nMAIN_DISPLAY_WHILE_CONNECTED={main}\nRESTORE_WINDOWS_ON_DISCONNECT={gather}\n"));
+            let args = args_from_config(&p).unwrap();
+            fs::remove_file(p).ok();
+            assert_eq!(args.follow_windows(), expected, "{mode} {main} {gather}");
+        }
     }
 
     #[test]
