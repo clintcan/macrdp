@@ -1,0 +1,21 @@
+{
+  "supported-platforms": { "squares": ["macOS"] },
+  "fill-specializations": [
+    { "value": "system-light" },
+    { "appearance": "dark", "value": "system-dark" }
+  ],
+  "groups": [{
+    "name": "macrdp",
+    "layers": [{
+      "name": "Display",
+      "image-name-specializations": [
+        { "value": "Light.png" },
+        { "appearance": "dark", "value": "Dark.png" }
+      ],
+      "glass": false
+    }],
+    "shadow": { "kind": "none", "opacity": 0 },
+    "specular": false,
+    "translucency": { "enabled": false, "value": 0 }
+  }]
+}
