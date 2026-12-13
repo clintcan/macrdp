@@ -134,6 +134,28 @@ impl AttachedDisplays {
         self.layout.preserve_extended(&ids);
     }
 
+    pub fn park(&mut self) {
+        self.target.clear();
+        *self
+            .active_monitors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.preserve_extended();
+            self.layout.forget();
+        }
+    }
+
+    pub fn resume(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.layout = crate::main_display::OriginalLayout::snapshot_without(self.id());
+            self.physical_main = self.layout.main;
+            crate::main_display::set_physical_main(self.physical_main);
+        }
+    }
+
     pub fn ready(&self) {
         self.target.publish(self.id());
     }

@@ -378,6 +378,10 @@ impl SharedDesktopSize {
 #[derive(Clone, Default)]
 pub struct SessionTracker {
     pub follow_windows: bool,
+    pub restore_windows: bool,
+    // Only accessed under the display gate. A parked display owns its
+    // windows, never an input target, capture stream or physical barrier.
+    pub parked: Arc<std::sync::Mutex<Option<crate::virtual_display::AttachedDisplays>>>,
     pub privacy: Option<Arc<crate::privacy::Privacy>>,
     // Only a fully protected desktop may cross a short transport gap.
     pub resumable: Arc<AtomicBool>,
@@ -1928,19 +1932,8 @@ impl CaptureDisplay {
             && session_tracker.as_ref().is_some_and(|tracker| {
                 tracker.privacy.is_some() && tracker.begin_protected_setup()
             });
-        #[cfg(target_os = "macos")]
-        if gate.as_ref().is_some_and(|slot| slot.is_none())
-            && self
-                .session_tracker
-                .as_ref()
-                .and_then(|t| t.privacy.as_ref())
-                .is_some_and(|p| p.lock_enabled())
-        {
-            anyhow::ensure!(
-                crate::privacy::lock(),
-                "could not confirm console lock before waking displays"
-            );
-        }
+        // Lock only on a completed disconnect, never on a new transport.
+        // A protected reconnect keeps the same helper and input barrier.
         // With the displays asleep ScreenCaptureKit lists none, so wake them
         // first (only when asleep). The wait polls with thread::sleep; keep it
         // off the task that also carries input and audio.
@@ -1960,6 +1953,12 @@ impl CaptureDisplay {
         let fresh = slot.is_none();
 
         if fresh {
+            *slot = tracker.parked.lock().unwrap().take();
+            if let Some(parked) = slot.as_mut() {
+                parked.resume();
+            }
+        }
+        if slot.is_none() {
             let primary = self
                 .session_layout
                 .lock()
@@ -1980,6 +1979,8 @@ impl CaptureDisplay {
                 self.multi_monitor,
                 self.main_display_while_connected,
             )?);
+        }
+        if fresh {
             tracker.aborted.store(false, Ordering::SeqCst);
             // The watcher takes the same lock. Even if setup fails or is
             // cancelled before a CountedUpdates exists it must free the set.
@@ -1991,16 +1992,9 @@ impl CaptureDisplay {
                 !tracker.is_aborted(),
                 "cannot resume an unprotected desktop"
             );
-            #[cfg(target_os = "macos")]
-            if let Err(error) = tracker
-                .privacy
-                .as_ref()
-                .unwrap()
-                .handoff(displays.id())
-                .await
-            {
-                tracker.abort_private_session();
-                return Err(error);
+            let privacy = tracker.privacy.as_ref().unwrap();
+            if privacy.reconcile()? {
+                privacy.settle().await?;
             }
         }
         let mut setup = self.clone();
@@ -2050,13 +2044,6 @@ impl CaptureDisplay {
             // publishing the input target or handing frames to IronRDP.
             if privacy.reconcile()? {
                 privacy.settle().await?;
-            }
-            #[cfg(target_os = "macos")]
-            if (fresh || handoff) && privacy.lock_enabled() {
-                anyhow::ensure!(
-                    crate::virtual_display::screen_is_locked() == Some(true),
-                    "console unlocked during setup"
-                );
             }
         }
         displays.ready();
@@ -4433,7 +4420,7 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[tokio::test]
-    async fn protected_display_is_retired_after_grace_even_without_lock_or_gather() {
+    async fn unlocked_disconnect_parks_the_display_without_a_live_target() {
         let tracker = SessionTracker {
             privacy: Some(Arc::new(crate::privacy::Privacy::default())),
             ..SessionTracker::default()
@@ -4449,8 +4436,17 @@ mod tests {
         crate::spawn_primary_overlay_watcher(tracker.clone(), false, None);
         tokio::time::timeout(Duration::from_secs(8), retired)
             .await
-            .expect("display retained after the reconnect window");
+            .expect("physical protection not released after the reconnect window");
         assert!(tracker.displays.lock().await.is_none());
+        assert!(tracker.target.id().is_none());
+        let parked = tracker
+            .parked
+            .lock()
+            .unwrap()
+            .take()
+            .expect("missing parked display");
+        assert!(Arc::ptr_eq(&parked.primary, &primary.upgrade().unwrap()));
+        drop(parked);
         assert!(primary.upgrade().is_none());
         assert!(!tracker.resumable.load(Ordering::SeqCst));
     }

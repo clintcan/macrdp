@@ -1,7 +1,11 @@
 //! Headless sessions share the console. Keep the physical barriers until
-//! the requested lock is confirmed or a normal, unlocked return is due.
-use crate::virtual_display::{self as vd, CapturedPrimary, DetachedPrimary, ShieldedPrimary};
-use anyhow::{ensure, Result};
+//! the lock decision. Without confirmation, keep the virtual display.
+#[cfg(target_os = "macos")]
+use crate::virtual_display as vd;
+use crate::virtual_display::{CapturedPrimary, DetachedPrimary, ShieldedPrimary};
+#[cfg(target_os = "macos")]
+use anyhow::ensure;
+use anyhow::Result;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -67,30 +71,6 @@ impl Privacy {
         } else {
             let guard = crate::install_overlay("shield", ShieldedPrimary::install, id).await?;
             *self.shielded.lock().unwrap() = Some(guard);
-        }
-        Ok(())
-    }
-
-    pub fn lock_enabled(&self) -> bool {
-        self.activity.is_some()
-    }
-
-    /// When locking is enabled, lock before passing control. Keep the
-    /// helper and local input filter up even when capture has to be lowered.
-    #[cfg(target_os = "macos")]
-    pub async fn handoff(&self, id: u32) -> Result<()> {
-        if self.reconcile()? {
-            self.settle().await?;
-        }
-        if !self.lock_enabled() {
-            return Ok(());
-        }
-        drop(self.captured.lock().unwrap().take());
-        ensure!(lock(), "could not lock for session handoff");
-        if self.capture {
-            let guard = crate::install_overlay("capture", CapturedPrimary::install, id).await?;
-            *self.captured.lock().unwrap() = Some(guard);
-            *self.changed.lock().unwrap() = Some(Instant::now());
         }
         Ok(())
     }
@@ -162,25 +142,65 @@ impl Privacy {
         })
     }
 
-    pub fn finish(&self, normal_disconnect: bool, release: impl FnOnce()) {
-        let confirm = || {
-            if needs_lock(self.lock_enabled(), normal_disconnect) {
-                wait_for_lock();
-            }
+    // A captured panel cannot show loginwindow. Re-establish the opaque
+    // helper *before* surrendering CGDisplayCapture, including after EOF.
+    #[cfg(target_os = "macos")]
+    fn cover_capture(&self) -> Result<()> {
+        if self.captured.lock().unwrap().is_none() {
+            return Ok(());
+        }
+        let id = vd::current_id(*self.excluded.lock().unwrap());
+        let covered = || -> Result<()> {
+            let panels = core_graphics::display::CGDisplay::active_displays()
+                .map_err(|e| anyhow::anyhow!("cannot enumerate captured panels: {e}"))?
+                .into_iter()
+                .filter(|panel| *panel != id)
+                .count();
+            let count = usize::from(crate::shield::show(&[id])?);
+            ensure!(count >= panels, "not all physical panels covered");
+            Ok(())
         };
-        // CGDisplayCapture prevents loginwindow from locking. The helper
-        // already covers the physical panels underneath the capture.
+        if covered().is_err() {
+            tracing::warn!("replacing lost shield before releasing capture");
+            let mut helper = self.helper.lock().unwrap();
+            drop(helper.take());
+            *helper = Some(crate::shield::Session::start(id)?);
+            covered()?;
+        }
+        Ok(())
+    }
+
+    fn prepare_return(&self, normal: bool) -> Return {
+        #[cfg(target_os = "macos")]
+        if let Err(error) = self.cover_capture() {
+            tracing::error!(%error, "cannot cover captured panels; exiting with capture held");
+            std::process::exit(crate::DETACH_STUCK_EXIT_CODE);
+        }
         drop(self.captured.lock().unwrap().take());
-        confirm();
-        // Preserve the capture-mode dwell. Detach no longer needs it.
+        // Keep the helper and input filter through the capture settle time.
         if let Some(t) = self.changed.lock().unwrap().take() {
             std::thread::sleep(Duration::from_secs(3).saturating_sub(t.elapsed()));
+        }
+        decide_return(self.activity.is_some(), normal, lock)
+    }
+
+    pub async fn finish(self: &Arc<Self>, normal: bool, release: impl FnOnce(Return)) {
+        // Leave the Tokio worker free. An OS call can wedge even if polling
+        // itself is bounded. Never let a late worker touch a new session.
+        let privacy = self.clone();
+        let task = tokio::task::spawn_blocking(move || privacy.prepare_return(normal));
+        let Ok(Ok(outcome)) = tokio::time::timeout(Duration::from_secs(20), task).await else {
+            tracing::error!("display protection worker stalled or failed; exiting to release console input and display guards");
+            std::process::exit(crate::DETACH_STUCK_EXIT_CODE);
+        };
+        if outcome == Return::Unconfirmed {
+            tracing::error!("LOCK NOT CONFIRMED after two attempts; restoring local input and panels WITHOUT a lock, retaining remote windows on the virtual display. Check Require password immediately.");
         }
         let physical = (
             self.detached.lock().unwrap().take(),
             self.shielded.lock().unwrap().take(),
         );
-        release_after_check(physical, confirm, release);
+        restore_console(physical, outcome, release);
         // Keep the display assertion through physical recovery. Sleeping
         // between enable and layout restoration caused CGError 1014.
         if let Some(mut child) = self.awake.lock().unwrap().take() {
@@ -198,9 +218,45 @@ impl Privacy {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Return {
+    Locked,
+    Keep,
+    Unconfirmed,
+}
+
+// Only the disconnect path can request a lock. A failed setup or lost
+// barrier still gets a bounded emergency attempt even with locking off.
+fn decide_return(configured: bool, normal: bool, mut attempt: impl FnMut() -> bool) -> Return {
+    if normal && !configured {
+        return Return::Keep;
+    }
+    for _ in 0..2 {
+        if attempt() {
+            return if configured {
+                Return::Locked
+            } else {
+                Return::Keep
+            };
+        }
+    }
+    Return::Unconfirmed
+}
+
+#[cfg(not(target_os = "macos"))]
+fn lock() -> bool {
+    true
+}
+
 #[cfg(target_os = "macos")]
-pub fn lock() -> bool {
-    if vd::screen_is_locked() != Some(true) && !vd::request_lock() {
+fn lock() -> bool {
+    let state = vd::screen_is_locked();
+    if state == Some(false) {
+        use std::sync::atomic::Ordering;
+        crate::AUTO_UNLOCK_SUBMISSIONS.store(0, Ordering::SeqCst);
+        crate::AUTO_UNLOCK_GAVE_UP.store(false, Ordering::SeqCst);
+    }
+    if state != Some(true) && !vd::request_lock() {
         let _ = std::process::Command::new("/usr/bin/open")
             .arg("/System/Library/CoreServices/ScreenSaverEngine.app")
             .status();
@@ -210,9 +266,9 @@ pub fn lock() -> bool {
     })
 }
 
-// The opt-out applies only to an orderly return of the console.
-fn needs_lock(configured: bool, normal_disconnect: bool) -> bool {
-    configured || !normal_disconnect
+fn restore_console<T>(physical: T, outcome: Return, release: impl FnOnce(Return)) {
+    drop(physical);
+    release(outcome);
 }
 
 fn reconnect_window(delay: Option<u64>) -> Duration {
@@ -232,25 +288,6 @@ fn confirm_lock(mut read: impl FnMut() -> Option<bool>, mut poll: impl FnMut()) 
     false
 }
 
-// Keep both guards alive through the final lock check. Restoring the
-// layout requires the virtual display, so it must outlive the guards.
-fn release_after_check<T>(physical: T, lock: impl FnOnce(), release: impl FnOnce()) {
-    lock();
-    drop(physical);
-    release();
-}
-
-#[cfg(not(target_os = "macos"))]
-fn wait_for_lock() {}
-
-#[cfg(target_os = "macos")]
-fn wait_for_lock() {
-    while !lock() {
-        tracing::error!("lock not confirmed; keeping physical displays protected and retrying");
-        std::thread::sleep(Duration::from_secs(2));
-    }
-}
-
 #[cfg(target_os = "macos")]
 mod local_input;
 
@@ -259,11 +296,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_normal_disconnect_can_return_unlocked() {
-        assert!(!needs_lock(false, true));
-        assert!(needs_lock(true, true));
-        assert!(needs_lock(false, false));
-        assert!(needs_lock(true, false));
+    fn lock_policy_and_unconfirmed_lock_are_bounded() {
+        assert_eq!(decide_return(false, true, || panic!()), Return::Keep);
+        assert_eq!(decide_return(false, false, || true), Return::Keep);
+        assert_eq!(decide_return(true, true, || true), Return::Locked);
+        for configured in [false, true] {
+            let mut attempts = 0;
+            let outcome = decide_return(configured, configured, || {
+                attempts += 1;
+                false
+            });
+            assert_eq!(outcome, Return::Unconfirmed);
+            assert_eq!(attempts, 2);
+        }
     }
 
     #[test]
@@ -284,10 +329,16 @@ mod tests {
             }
         }
         let events = RefCell::new(Vec::new());
-        release_after_check(
+        restore_console(
             Some(Guard(&events)),
-            || events.borrow_mut().push("locked"),
-            || events.borrow_mut().push("virtual"),
+            decide_return(true, true, || {
+                events.borrow_mut().push("locked");
+                true
+            }),
+            |outcome| {
+                assert_eq!(outcome, Return::Locked);
+                events.borrow_mut().push("virtual");
+            },
         );
         assert_eq!(*events.borrow(), ["locked", "physical", "virtual"]);
     }

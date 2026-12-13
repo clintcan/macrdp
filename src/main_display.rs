@@ -165,6 +165,22 @@ impl OriginalLayout {
     }
 
     #[cfg(target_os = "macos")]
+    pub fn forget(&mut self) {
+        // A local layout change while parked must survive the next connection.
+        self.screens.clear();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn snapshot_without(virtual_id: u32) -> Self {
+        let mut layout = Self::snapshot();
+        layout.screens.retain(|screen| screen.id != virtual_id);
+        if layout.main == virtual_id {
+            layout.main = layout.screens.first().map_or(0, |screen| screen.id);
+        }
+        layout
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn snapshot() -> Self {
         Self {
             main: core_graphics::display::CGDisplay::main().id,

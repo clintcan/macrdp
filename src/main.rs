@@ -346,8 +346,8 @@ struct Args {
     #[arg(long)]
     allow_sleep: bool,
 
-    /// Attach a virtual display when an authenticated session starts and
-    /// release it on disconnect. It acts like an external monitor, so macOS
+    /// Attach a display after authentication. Plain sessions release it on
+    /// disconnect. Hiding modes retain it without a confirmed lock. macOS
     /// may move windows as the display is added, resized or removed.
     ///
     /// Requires --width and --height (the virtual display has no
@@ -401,7 +401,7 @@ struct Args {
     /// (built-in panel + any external monitors) so the Mac is headless
     /// via the virtual display alone: backlights off, no menu bar, no
     /// windows can be placed there, cursor can't cross onto them.
-    /// With locking enabled, lock before wake. Restore panels after reconnect
+    /// Restore panels after reconnect
     /// grace and any requested lock. Requires --virtual-display and the
     /// bundled shield helper, as do both blanking modes.
     #[arg(long)]
@@ -433,8 +433,8 @@ struct Args {
     #[arg(long)]
     shield_primary: bool,
 
-    /// Implied only by --detach-primary. Changing the main display is independent.
-    /// Virtual displays are always removed at session end.
+    /// Detach forces gathering on connect. Returning windows to an unlocked
+    /// Mac still requires this flag. Changing the main display is independent.
     /// Make windows follow you between the local built-in screen and the
     /// remote virtual display (opt-in; needs --virtual-display, in plain mode
     /// or a headless mode). macOS already rehomes windows on removal.
@@ -454,10 +454,10 @@ struct Args {
     #[arg(long)]
     main_display_while_connected: bool,
 
-    /// Lock before wake, handoff and local display restoration in hiding modes.
-    /// Wait 2.5 s plus LOCK_ON_DISCONNECT_DELAY_MS (default 22500).
-    /// Without this flag a normal disconnect can expose remote windows
-    /// on the local desktop after the 2.5 s reconnect grace. macOS only.
+    /// Lock on disconnect in hiding modes after 2.5 s plus
+    /// LOCK_ON_DISCONNECT_DELAY_MS (default 22500). Reconnects and
+    /// takeovers keep the existing lock state. Without confirmation
+    /// the virtual display stays attached when local screens return.
     #[arg(long)]
     lock_on_disconnect: bool,
 
@@ -1781,6 +1781,29 @@ fn lock_on_disconnect_delay_ms() -> u64 {
     )
 }
 
+/// A delayed password requirement makes the screen saver fallback unsafe.
+/// Diagnose the user setting without changing it.
+#[cfg(target_os = "macos")]
+fn screen_lock_delay_is_immediate() -> Option<bool> {
+    let output = std::process::Command::new("/usr/sbin/sysadminctl")
+        .args(["-screenLock", "status"])
+        .output()
+        .ok()?;
+    // sysadminctl logs its answer to stderr via NSLog, e.g. "screenLock
+    // delay is immediate" or "screenLock delay is N seconds" — match
+    // loosely rather than parse a brittle exact format.
+    let text = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase()
+        + &String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    if !output.status.success() || text.trim().is_empty() {
+        return None;
+    }
+    Some(text.contains("immediate"))
+}
+#[cfg(not(target_os = "macos"))]
+fn screen_lock_delay_is_immediate() -> Option<bool> {
+    None
+}
+
 /// Total Return-keypress SUBMISSIONS sent while trying to auto-unlock the
 /// CURRENT lock cycle — reset to 0 the moment the screen is observed
 /// unlocked (a fresh lock cycle starts with a fresh budget) and on a
@@ -2277,26 +2300,35 @@ fn spawn_primary_overlay_watcher(
                     }
                 }
                 let physical = session.physical_main;
-                let mut release = || {
-                    drop(displays.take());
-                };
+                let mut restore = tracker.follow_windows;
                 if let Some(privacy) = &tracker.privacy {
-                    if auto_unlock.is_some() && virtual_display::screen_is_locked() == Some(false) {
-                        AUTO_UNLOCK_SUBMISSIONS.store(0, Ordering::SeqCst);
-                        AUTO_UNLOCK_GAVE_UP.store(false, Ordering::SeqCst);
-                    }
-                    privacy.finish(
-                        tracker.resumable.load(Ordering::SeqCst) && !tracker.is_aborted(),
-                        release,
-                    );
+                    let normal = tracker.resumable.load(Ordering::SeqCst) && !tracker.is_aborted();
+                    privacy
+                        .finish(normal, |outcome| {
+                            if outcome == privacy::Return::Locked {
+                                drop(displays.take());
+                            } else {
+                                // Detach implies gathering on connect only. Returning
+                                // windows to an unlocked console requires explicit opt-in.
+                                restore = normal
+                                    && tracker.restore_windows
+                                    && outcome == privacy::Return::Keep;
+                                if let Some(mut parked) = displays.take() {
+                                    parked.park();
+                                    *tracker.parked.lock().unwrap() = Some(parked);
+                                    info!("virtual display retained with local panels restored");
+                                }
+                            }
+                        })
+                        .await;
                 } else {
                     if make_main && main.is_none() {
                         main_display::restore();
                     }
                     drop(main.take());
-                    release();
+                    drop(displays.take());
                 }
-                if connected && tracker.follow_windows {
+                if connected && restore {
                     restore_gather_windows(physical);
                 }
                 tracker.resumable.store(false, Ordering::SeqCst);
@@ -3201,8 +3233,16 @@ async fn async_main() -> Result<()> {
     let headless = args.detach_primary || args.capture_primary || args.shield_primary;
     let lock_activity = (headless && args.lock_on_disconnect)
         .then(|| Arc::new(lock_activity::ConnectionActivity::default()));
+    if headless {
+        match screen_lock_delay_is_immediate() {
+            Some(true) => {}
+            Some(false) => warn!("Set Require password to Immediately in System Settings > Lock Screen. A screen saver alone may leave the desktop unlocked."),
+            None => warn!("Could not verify Require password. Check System Settings > Lock Screen before relying on disconnect locking."),
+        }
+    }
     let mut session_tracker = capture::SessionTracker::default();
     session_tracker.follow_windows = args.follow_windows();
+    session_tracker.restore_windows = args.restore_windows_on_disconnect;
     // Shared slots so the signal handler and the session-transition
     // watcher can drop the display RAII guards before process::exit and
     // actually restore the user's setup. Populated later if the
@@ -3236,7 +3276,7 @@ async fn async_main() -> Result<()> {
             let mut slot = cleanup_tracker.displays.lock().await;
             cleanup_tracker.target.clear();
             if slot.is_some() {
-                privacy.finish(false, || drop(slot.take()));
+                privacy.finish(false, |_| drop(slot.take())).await;
             }
         }
         if let Some(ovr) = cleanup_primary
