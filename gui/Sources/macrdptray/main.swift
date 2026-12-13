@@ -70,6 +70,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             self?.refreshGlyph()
+            self?.setupModel.monitor()
         }
         // Bring an installed agent's plist up to date (e.g. add ProcessType).
         // No reload: that would end a connected session. launchd reads the new
@@ -78,7 +79,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
            let serverApp = locateServerApp() {
             installLaunchAgent(serverApp: serverApp)
         }
-        // Open the setup guide once, after the menu is available.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(settingsClosed(_:)),
+            name: NSWorkspace.didDeactivateApplicationNotification, object: nil)
+        // Route explicit launches and reopens using the same permission report.
         DispatchQueue.main.async { [weak self] in
             self?.showFirstLaunchWelcomeIfNeeded()
             self?.offerSmartcardHandlerUpdateIfNeeded()
@@ -102,9 +106,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func refreshGlyph() {
         let st = agentState()
-        if showsPermissions {
-            setupModel.refresh(pid: st.pid)
-        }
+        setupModel.refresh(pid: st.pid)
         let running = st.pid != nil
         // Dim the menu-bar icon when the server isn't running so state is
         // glanceable without opening the menu.
@@ -187,7 +189,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
 
         // Show the tabbed Settings window (where all the config options now live).
-        menu.addItem(item("Show macrdp…", #selector(showSettings)))
+        menu.addItem(item("Show macrdp…", #selector(openControllerWindow)))
         let snapshot = setupModel.store.read(pid: st.pid)
         let setup = item(SetupText.guide, #selector(showSetupGuide))
         if let snapshot, !snapshot.screen || !snapshot.accessibility || snapshot.restartNeeded {
@@ -230,14 +232,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard promptAndStorePassword() else { return } // user cancelled
         }
         ensureConfigExists()
-        let firstInstall = !FileManager.default.fileExists(atPath: plistURL.path)
         // An older plist (e.g. one without ProcessType) is brought up to date
         // here, where the user asked for a (re)start anyway. The launch-time
         // rewrite (applicationDidFinishLaunching) leaves launchd on its loaded
         // copy, so reload too when the loaded agent still runs as a daemon.
         loadAndStart(serverApp: serverApp)
         refreshGlyph()
-        if firstInstall && setupWindowController == nil { showSetupGuide() }
+        setupModel.monitor()
     }
 
     @objc func stop() {
@@ -786,6 +787,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ("czech", "Czech"),
         ("hungarian", "Hungarian"),
     ]
+
+    /// Include loopback clients and use the actual listener, even if config.env
+    /// was edited after launch. Defer on an inconclusive process inspection.
+    func hasActiveDesktop(pid: Int) -> Bool {
+        let result = run("/usr/sbin/lsof", ["-nP", "-a", "-p", String(pid), "-iTCP", "-Fn"])
+        return result.code != 0 || Self.hasInboundConnection(result.stdout)
+    }
+
+    static func hasInboundConnection(_ listing: String) -> Bool {
+        let endpoints = listing.split(separator: "\n").filter { $0.hasPrefix("n") }.map { $0.dropFirst() }
+        let ports = Set(endpoints.filter { !$0.contains("->") }.compactMap { $0.split(separator: ":").last })
+        guard !ports.isEmpty else { return true }
+        return endpoints.contains {
+            guard let arrow = $0.range(of: "->"), let port = $0[..<arrow.lowerBound].split(separator: ":").last else { return false }
+            return ports.contains(port)
+        }
+    }
 
     /// Re-exec the agent so config.env changes take effect, if it's running.
     func applyIfRunning() {

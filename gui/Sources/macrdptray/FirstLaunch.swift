@@ -28,7 +28,27 @@ extension AppController {
         let show = FirstLaunch.shouldShow(
             alreadyShown: defaults.bool(forKey: FirstLaunch.shownKey), agentInstalled: installed)
         if show || installed { defaults.set(true, forKey: FirstLaunch.shownKey) }
-        if show { showSetupGuide() }
+        openController(firstUse: show)
+    }
+
+    @objc func openControllerWindow() { openController(firstUse: false) }
+
+    private func openController(firstUse: Bool) {
+        setupModel.refresh()
+        let report = setupModel.running ? setupModel.snapshot : nil
+        switch PermissionFlow.destination(firstUse: firstUse, report: report, suppressed: setupModel.suppressed) {
+        case .guide:
+            setupModel.presentAutomaticGuide()
+        case .connection:
+            setupModel.showConnection()
+            if setupModel.canRequest(.check) { setupModel.request(.check) }
+        }
+    }
+
+    @objc func settingsClosed(_ notification: Notification) {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.bundleIdentifier == "com.apple.systempreferences" else { return }
+        setupModel.request(.check)
     }
 
     @objc func showSetupGuide() {
@@ -39,8 +59,7 @@ extension AppController {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        // A different window (or a minimized guide) must not swallow an explicit reopen.
-        showSetupGuide()
+        openControllerWindow()
         return false
     }
 
@@ -89,6 +108,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         let app = model.controller
+        model.guideClosed()
         app.setupWindowController = nil
         if !app.showsPermissions { model.dismissed() }
         if app.settingsWindowController == nil {
@@ -131,10 +151,76 @@ final class SetupModel: ObservableObject {
     var waiting: Bool { queue.waiting }
     private var awaitingSettings = false
     private var deadline = Date.distantPast
+    private var flow = PermissionFlow()
+    private var nextCheck = Date.distantPast
+    private var automaticGuide = false
+    private var verifiedPID: Int?
+    private var applyingID: String?
+    @Published private(set) var waitingForDisconnect = false
+    var suppressed: Bool { UserDefaults.standard.bool(forKey: PermissionFlow.suppressKey) }
+
+    func presentAutomaticGuide() {
+        if let snapshot { _ = flow.observe(snapshot, suppressed: suppressed) }
+        automaticGuide = true
+        controller.showSetupGuide()
+    }
+
+    // Driven by the existing tray timer even when both windows are closed.
+    // Only the server probes TCC, using its own signed executable.
+    func monitor() {
+        guard running, let report = snapshot, !waiting else { return }
+        if flow.observe(report, suppressed: suppressed), controller.setupWindowController == nil {
+            presentAutomaticGuide()
+            return
+        }
+        let now = Date()
+        let apply = flow.shouldRestart(report, now: now)
+        if apply && verifiedPID == report.pid {
+            // Never kick a different agent, an intentionally stopped service
+            // or an active desktop. A stale report cannot authorize a restart.
+            let busy = controller.hasActiveDesktop(pid: report.pid)
+            if waitingForDisconnect != busy { waitingForDisconnect = busy }
+            if busy { verifiedPID = nil; return }
+            guard controller.agentState().pid == report.pid, store.read(pid: report.pid) == report else { return }
+            verifiedPID = nil
+            // The server owns the final decision, including the protected
+            // interval after the TCP connection is already gone.
+            request(.apply)
+            return
+        }
+        if granted && !needsRestart && !checkFailed && !apply && report.captureRetryPending != true {
+            if automaticGuide && controller.setupWindowController != nil {
+                showConnection()
+            }
+        }
+        let editing = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences"
+        if now >= nextCheck && (apply || !granted || checkFailed || editing) && canRequest(.check) {
+            nextCheck = now.addingTimeInterval(editing || controller.showsPermissions || apply ? 4 : 30)
+            request(.check)
+        }
+    }
 
     init(controller: AppController) {
         self.controller = controller
         self.store = PermissionStore(directory: controller.configURL.deletingLastPathComponent())
+    }
+
+    var permissionHint: String? {
+        if let note { return note }
+        if snapshot?.captureRetryPending == true {
+            return "Screen Recording will be verified on the next connection."
+        }
+        if waitingForDisconnect && granted {
+            return "The server will restart after the remote session ends."
+        }
+        if needsRestart && granted {
+            return "The server will restart automatically to apply access."
+        }
+        if running && snapshot != nil && !granted {
+            return "Enable both permissions in System Settings. The server will restart automatically."
+        }
+        if waiting { return "Waiting for the server to check access…" }
+        return nil
     }
 
     var running: Bool { pid != nil && !authBlocked }
@@ -149,13 +235,20 @@ final class SetupModel: ObservableObject {
             awaitingSettings = false
             notice = nil
             pid = newPID
+            verifiedPID = nil
+            waitingForDisconnect = false
+            nextCheck = .distantPast
         }
         let blocked = newPID != nil && controller.authStatus() != nil
         if blocked != authBlocked { authBlocked = blocked }
         let found = controller.locateServerApp()
         if appURL != found { appURL = found }
         let status = store.read(pid: newPID)
-        if snapshot != status { snapshot = status }
+        if snapshot != status {
+            if status?.restartNeeded != true { waitingForDisconnect = false }
+            verifiedPID = nil
+            snapshot = status
+        }
         if let status, queue.id == status.requestID {
             complete(status.requestID)
         }
@@ -168,10 +261,13 @@ final class SetupModel: ObservableObject {
         notice = nil
     }
 
+    func guideClosed() { automaticGuide = false }
+
     func canRequest(_ action: PermissionAction) -> Bool {
         guard running, let snapshot, snapshot.pid == pid, !waiting else { return false }
         switch action {
         case .check: return true
+        case .apply: return snapshot.idleApply == true && granted && needsRestart && !checkFailed && snapshot.captureRetryPending != true
         case .screen: return !snapshot.screen && !checkFailed
         case .accessibility: return !snapshot.accessibility && !checkFailed
         }
@@ -181,12 +277,14 @@ final class SetupModel: ObservableObject {
         // "Ask Again" must always have a visible effect, including during
         // server-side throttling or after macOS stops showing system sheets.
         // Plain Recheck never opens Settings and never requests a permission.
-        defer { if action != .check { openPrivacy(action) } }
+        defer { if action.privacyURL != nil { openPrivacy(action) } }
         refresh()
         if action == .check && queue.deferCheckIfBusy() { return }
         guard canRequest(action) else { return }
         do {
             let id = try store.request(action, pid: pid)
+            applyingID = action == .apply ? id : nil
+            if action == .apply, let pid { flow.attemptedRestart(pid: pid, now: Date()) }
             queue.begin(id)
             notice = nil
             deadline = Date().addingTimeInterval(10)
@@ -199,6 +297,19 @@ final class SetupModel: ObservableObject {
     private func complete(_ id: String, timedOut: Bool = false) {
         guard queue.id == id else { return }
         let followUp = queue.finish(id)
+        if applyingID == id {
+            applyingID = nil
+            verifiedPID = nil
+            if let pid {
+                flow.deferred(pid: pid)
+                waitingForDisconnect = snapshot?.restartDeferred == true
+            }
+            nextCheck = Date().addingTimeInterval(5)
+        } else if !timedOut && !checkFailed {
+            verifiedPID = pid
+            if nextCheck <= Date() { nextCheck = Date().addingTimeInterval(4) }
+            DispatchQueue.main.async { [weak self] in self?.monitor() }
+        }
         if notice != .settingsUnavailable { notice = timedOut ? .timedOut : nil }
         // Returning to the app before the prompt is acknowledged must still
         // cause one new, silent observation. Never replay the original action.
@@ -263,11 +374,15 @@ final class SetupModel: ObservableObject {
     private func refreshAfterStart() {
         refresh()
         for delay in [1.0, 3.0] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.refresh() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.refresh()
+                self?.monitor()
+            }
         }
     }
 
     func showConnection() {
+        controller.setupWindowController?.close()
         controller.showSettings()
         controller.settingsWindowController?.model.section = .connection
     }

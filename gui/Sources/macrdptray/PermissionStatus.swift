@@ -14,10 +14,13 @@ struct PermissionSnapshot: Codable, Equatable {
     var screenRestartNeeded: Bool? = nil
     var accessibilityRestartNeeded: Bool? = nil
     var freshCheckFailed: Bool? = nil
+    var idleApply: Bool? = nil
+    var restartDeferred: Bool? = nil
+    var captureRetryPending: Bool? = nil
 
     func pendingRestart(_ action: PermissionAction) -> Bool {
         switch action {
-        case .check: return restartNeeded
+        case .check, .apply: return restartNeeded
         case .screen: return screen && (screenRestartNeeded ?? restartNeeded)
         case .accessibility: return accessibility && (accessibilityRestartNeeded ?? restartNeeded)
         }
@@ -25,12 +28,12 @@ struct PermissionSnapshot: Codable, Equatable {
 }
 
 enum PermissionAction: String, Codable {
-    case check, screen, accessibility
+    case check, screen, accessibility, apply
 
     var privacyURL: URL? {
         let pane: String
         switch self {
-        case .check: return nil
+        case .check, .apply: return nil
         case .screen: pane = "Privacy_ScreenCapture"
         case .accessibility: pane = "Privacy_Accessibility"
         }
@@ -112,5 +115,46 @@ struct PermissionStore {
         let url = directory.appendingPathComponent("permission-request.json")
         try data.write(to: url, options: .atomic)
         return id
+    }
+}
+
+/// One reminder per missing-grant episode. Suppression only controls windows,
+/// never permission checks or applying newly granted access.
+struct PermissionFlow {
+    static let suppressKey = "suppressAutomaticSetupGuide"
+    enum Destination { case guide, connection }
+    private var attemptedPID: Int?
+    private var lastAttempt = Date.distantPast
+    private var reminded = false
+
+    static func destination(firstUse: Bool, report: PermissionSnapshot?, suppressed: Bool) -> Destination {
+        let missing = report.map { $0.freshCheckFailed != true && (!$0.screen || !$0.accessibility) } ?? false
+        return !suppressed && (firstUse || missing) ? .guide : .connection
+    }
+
+    mutating func observe(_ report: PermissionSnapshot, suppressed: Bool) -> Bool {
+        guard report.freshCheckFailed != true else { return false }
+        if report.screen && report.accessibility {
+            reminded = false
+            return false
+        }
+        guard !suppressed && !reminded else { return false }
+        reminded = true
+        return true
+    }
+
+    func shouldRestart(_ report: PermissionSnapshot, now: Date) -> Bool {
+        report.freshCheckFailed != true && report.screen && report.accessibility &&
+            report.idleApply == true && report.captureRetryPending != true && report.restartNeeded &&
+            attemptedPID != report.pid && now.timeIntervalSince(lastAttempt) >= 30
+    }
+
+    mutating func deferred(pid: Int) {
+        if attemptedPID == pid { attemptedPID = nil }
+    }
+
+    mutating func attemptedRestart(pid: Int, now: Date) {
+        attemptedPID = pid
+        lastAttempt = now
     }
 }

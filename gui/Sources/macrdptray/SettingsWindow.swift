@@ -640,27 +640,22 @@ private struct PermissionSummary: View {
             row("Screen Recording", .screen)
             row("Accessibility", .accessibility)
             HStack {
-                Button(SetupText.guide) { model.controller.showSetupGuide() }
+                Button("Setup Guide…") { model.controller.showSetupGuide() }
                 Spacer()
-                if model.running && model.needsRestart {
+                if model.running && model.needsRestart && model.granted {
                     Button("Restart Server…") { model.restart() }
                 }
                 Button("Refresh status") { model.request(.check) }
                     .disabled(!model.canRequest(.check))
             }
+            GuidePreference()
             Text(hint).font(.caption).foregroundColor(.secondary)
         }
         .onAppear { model.request(.check) }
     }
 
     private var hint: String {
-        if let note = model.note { return note }
-        if model.waiting { return "Waiting for the server to check access…" }
-        if model.needsRestart {
-            return model.granted
-                ? "Restart to apply changed permissions. This disconnects active clients."
-                : "Turn on both permissions, then restart once. Active clients will disconnect."
-        }
+        if let hint = model.permissionHint { return hint }
         return "The server reports its own permissions. Use the setup guide to add macrdp.app."
     }
 

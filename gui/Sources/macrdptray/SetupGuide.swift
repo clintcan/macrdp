@@ -7,6 +7,7 @@ struct PermissionActions: View {
     @ObservedObject var model: SetupModel
     let action: PermissionAction
 
+
     private func label(_ title: String, _ symbol: String, _ color: Color) -> some View {
         Label {
             Text(title).foregroundStyle(.secondary)
@@ -17,7 +18,9 @@ struct PermissionActions: View {
 
     @ViewBuilder private var status: some View {
         let granted = action == .screen ? model.snapshot?.screen : model.snapshot?.accessibility
-        if granted == true {
+        if action == .screen && model.snapshot?.captureRetryPending == true {
+            label("Unconfirmed", "clock.fill", .orange)
+        } else if granted == true {
             if model.snapshot?.pendingRestart(action) == true {
                 label("Allowed, restart required", "clock.fill", .orange)
             } else {
@@ -48,6 +51,14 @@ struct PermissionActions: View {
     }
 }
 
+struct GuidePreference: View {
+    @AppStorage(PermissionFlow.suppressKey) private var suppressed = false
+    var body: some View {
+        Toggle("Don’t show the setup guide automatically", isOn: $suppressed)
+            .toggleStyle(.checkbox)
+    }
+}
+
 /// One page so the user can see which app to drag while either pane is open.
 struct SetupGuide: View {
     @ObservedObject var model: SetupModel
@@ -56,7 +67,7 @@ struct SetupGuide: View {
         if model.granted && model.needsRestart { return "Restart required" }
         let report = model.snapshot
         let steps = [model.running,
-                     report?.screen == true && report?.pendingRestart(.screen) != true,
+                     report?.screen == true && report?.captureRetryPending != true && report?.pendingRestart(.screen) != true,
                      report?.accessibility == true && report?.pendingRestart(.accessibility) != true]
             .filter { $0 }.count
         return "\(steps) of 3 complete"
@@ -173,23 +184,14 @@ struct SetupGuide: View {
     }
 
     private var hint: String {
-        if let note = model.note { return note }
-        if model.waiting { return "Waiting for the server to check access…" }
-        if model.needsRestart {
-            if !model.granted {
-                return "Turn on both permissions, then restart once. Active clients will disconnect."
-            }
-            return "Restart to apply changed permissions. This disconnects active clients."
-        }
+        if let hint = model.permissionHint { return hint }
         if model.granted {
             return "Permissions are ready. Review the address and network access in Connection settings."
         }
         if model.running && model.snapshot == nil {
             return "Waiting for a permission report. For older servers, check System Settings."
         }
-        return model.running
-            ? "macOS may only show the first prompt. Enable macrdp in System Settings, then click Recheck."
-            : "Start the server to check access. Network access stays off by default."
+        return "Start the server to check access. Network access stays off by default."
     }
 
     var body: some View {
@@ -217,10 +219,11 @@ struct SetupGuide: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 34, alignment: .topLeading)
             }
+            GuidePreference()
             HStack {
                 Button("Connection Settings…") { model.showConnection() }
                 Spacer()
-                if model.running && (model.needsRestart || !model.granted) {
+                if model.running && (model.checkFailed || model.needsRestart && model.granted) {
                     Button("Restart Server…") { model.restart() }
                 }
                 Button(model.running && model.granted && !model.needsRestart ? "Done" : "Later") {
