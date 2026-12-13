@@ -57,15 +57,16 @@ impl std::fmt::Display for ScreenRecordingDenied {
 /// window, display capture". NoShareableContent can carry only localized text.
 #[cfg(target_os = "macos")]
 pub(crate) fn screen_recording_denied(error: anyhow::Error) -> anyhow::Error {
-    if declined_tcc(&error) {
-        crate::permissions::record_capture_rejection();
+    if let Some(definite) = declined_tcc(&error) {
+        crate::permissions::record_capture_rejection(definite);
     }
     with_start_reason(error, crate::permissions::screen_allowed())
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn declined_tcc(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
+fn declined_tcc(error: &anyhow::Error) -> Option<bool> {
+    // A domain-qualified code takes precedence over localized wrapper text.
+    for cause in error.chain() {
         let text = cause.to_string();
         // SCStreamErrorUserDeclined, when the underlying NSError survives.
         // Never interpret another domain's code or a generic SCK failure as a denial.
@@ -74,25 +75,31 @@ fn declined_tcc(error: &anyhow::Error) -> bool {
             "Domain=SCStreamErrorDomain Code=",
         ] {
             if let Some((_, code)) = text.split_once(prefix) {
-                return code.split_whitespace().next() == Some("-3801");
+                return (code.split_whitespace().next() == Some("-3801")).then_some(true);
             }
         }
-        // macOS localizes SCK messages independently of the controller language.
-        // Match the user declining TCC in the same cause, not our outer hint
-        // about a possible permission issue or an unrelated capture failure.
-        text.contains("TCC")
-            && (text.contains("declined TCC")
-                || text.contains("denied TCC")
-                || text.contains("用户拒绝")
-                || text.contains("用户已拒绝")
-                || text.contains("使用者拒絕")
-                || text.contains("使用者已拒絕")
-                || text.contains("用戶拒絕")
-                || text.contains("用戶已拒絕")
-                || text.contains("TCCを拒否")
-                || text.contains("TCCが拒否")
-                || text.contains("ユーザによって拒否"))
-    })
+    }
+    error
+        .chain()
+        .any(|cause| {
+            let text = cause.to_string();
+            // macOS localizes SCK messages independently of the controller language.
+            // Match the user declining TCC in the same cause, not our outer hint
+            // about a possible permission issue or an unrelated capture failure.
+            text.contains("TCC")
+                && (text.contains("declined TCC")
+                    || text.contains("denied TCC")
+                    || text.contains("用户拒绝")
+                    || text.contains("用户已拒绝")
+                    || text.contains("使用者拒絕")
+                    || text.contains("使用者已拒絕")
+                    || text.contains("用戶拒絕")
+                    || text.contains("用戶已拒絕")
+                    || text.contains("TCCを拒否")
+                    || text.contains("TCCが拒否")
+                    || text.contains("ユーザによって拒否"))
+        })
+        .then_some(false)
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1724,6 +1731,7 @@ impl CaptureDisplay {
     #[cfg(target_os = "macos")]
     async fn build_multi_updates(
         &mut self,
+        trial: &mut Option<crate::permissions::Trial>,
     ) -> Result<Option<Box<dyn RdpServerDisplayUpdates + Send>>> {
         let layout = self
             .session_layout
@@ -1759,7 +1767,7 @@ impl CaptureDisplay {
             .active_monitors
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some((layout.clone(), ids.clone()));
-        let updates = crate::capture_multi::MultiCaptureUpdates::start(
+        let mut updates = crate::capture_multi::MultiCaptureUpdates::start(
             &layout,
             &ids,
             self.fps,
@@ -1779,6 +1787,7 @@ impl CaptureDisplay {
         )
         .await
         .map_err(screen_recording_denied)?;
+        updates.trial = trial.take();
         Ok(Some(Box::new(updates)))
     }
 
@@ -1788,9 +1797,8 @@ impl CaptureDisplay {
         // Reconnecting clients must not repeatedly request permission via SCK
         // (or disturb the local layout for a session we cannot capture).
         #[cfg(target_os = "macos")]
-        if !crate::permissions::screen_allowed() {
-            return Err(anyhow::anyhow!(ScreenRecordingDenied));
-        }
+        let trial = crate::permissions::Trial::begin()
+            .map_err(|_| anyhow::anyhow!(ScreenRecordingDenied))?;
         // With the displays asleep ScreenCaptureKit lists none, so wake them
         // first (only when asleep). The wait polls with thread::sleep; keep it
         // off the task that also carries input and audio.
@@ -1803,13 +1811,20 @@ impl CaptureDisplay {
         // mutex guard never lives across an await point (Send bound on the
         // returned future).
         let (width, height) = self.sync_virtual_display();
-        self.build_updates(width, height).await
+        self.build_updates(
+            width,
+            height,
+            #[cfg(target_os = "macos")]
+            trial,
+        )
+        .await
     }
 
     async fn build_updates(
         &mut self,
         width: u16,
         height: u16,
+        #[cfg(target_os = "macos")] mut trial: Option<crate::permissions::Trial>,
     ) -> Result<Box<dyn RdpServerDisplayUpdates + Send>> {
         // --multi-monitor with an adopted layout: one stream per monitor,
         // composited (src/capture_multi.rs).
@@ -1818,15 +1833,15 @@ impl CaptureDisplay {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
         #[cfg(target_os = "macos")]
-        if let Some(inner) = self.build_multi_updates().await? {
+        if let Some(inner) = self.build_multi_updates(&mut trial).await? {
             return Ok(match self.session_tracker.clone() {
                 Some(tracker) => Box::new(CountedUpdates::new(inner, tracker)),
                 None => inner,
             });
         }
         #[cfg(target_os = "macos")]
-        let inner: Box<dyn RdpServerDisplayUpdates + Send> = Box::new(
-            macos::ScreenCaptureUpdates::start(
+        let inner: Box<dyn RdpServerDisplayUpdates + Send> = {
+            let mut updates = macos::ScreenCaptureUpdates::start(
                 width,
                 height,
                 self.fps,
@@ -1847,8 +1862,10 @@ impl CaptureDisplay {
                 self.live_pointer_scale(),
             )
             .await
-            .map_err(screen_recording_denied)?,
-        );
+            .map_err(screen_recording_denied)?;
+            updates.trial = trial;
+            Box::new(updates)
+        };
         #[cfg(not(target_os = "macos"))]
         let inner: Box<dyn RdpServerDisplayUpdates + Send> =
             Box::new(stub::StubUpdates::new(width, height)?);
@@ -2300,6 +2317,7 @@ pub(crate) mod macos {
     }
 
     pub struct ScreenCaptureUpdates {
+        pub(super) trial: Option<crate::permissions::Trial>,
         stream: DisplayStream,
         /// What `stream` captures, kept to reopen it after SCK stops it.
         display_id: u32,
@@ -2869,6 +2887,7 @@ pub(crate) mod macos {
             }
 
             Ok(Self {
+                trial: None,
                 stream,
                 display_id: display.display_id(),
                 follows_virtual_display: target_display_id.is_some(),
@@ -3529,6 +3548,12 @@ pub(crate) mod macos {
                 let pb_height =
                     u16::try_from(pixel_buffer.height()).context("pixel buffer height > u16")?;
 
+                // Only a fresh, non-idle video sample can complete the trial.
+                if pb_width > 0 && pb_height > 0 {
+                    if let Some(trial) = self.trial.take() {
+                        trial.first_picture();
+                    }
+                }
                 // Log the dimensions SCK actually delivers, once per session.
                 // `pb_width`/`pb_height` are the real captured buffer size — at
                 // backing (Retina) pixels with `--hidpi`, at logical points
@@ -3895,7 +3920,11 @@ mod tests {
         ] {
             let err = anyhow::anyhow!("NoShareableContent(\"Content unavailable: {message}\")")
                 .context("AsyncSCShareableContent::get failed");
-            assert!(declined_tcc(&err), "{message}");
+            assert_eq!(
+                declined_tcc(&err),
+                Some(message.contains("Code=-3801")),
+                "{message}"
+            );
         }
     }
 
@@ -3915,10 +3944,10 @@ mod tests {
             let err = anyhow::anyhow!("{message}").context(
                 "AsyncSCShareableContent::get failed (likely Screen Recording permission denied)",
             );
-            assert!(!declined_tcc(&err), "{message}");
+            assert!(declined_tcc(&err).is_none(), "{message}");
         }
         let err = anyhow::anyhow!("TCC service unavailable").context("用户拒绝了网络连接");
-        assert!(!declined_tcc(&err));
+        assert!(declined_tcc(&err).is_none());
     }
 
     #[test]

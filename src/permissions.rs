@@ -12,6 +12,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+mod recovery;
+#[cfg(target_os = "macos")]
+pub(crate) use recovery::Trial;
+#[cfg(target_os = "macos")]
+use recovery::{State, GATE};
 mod fresh;
 #[cfg(target_os = "macos")]
 pub use fresh::{run_probe, PROBE_ARG};
@@ -115,6 +120,8 @@ struct Status {
     #[serde(rename = "requestID")]
     request_id: String,
     restart_needed: bool,
+    #[serde(default)]
+    capture_retry_pending: bool,
     // Older snapshots encode only the aggregate restart flag.
     #[serde(default)]
     screen_restart_needed: bool,
@@ -134,6 +141,7 @@ impl Status {
             checked_at: 0,
             request_id: String::new(),
             restart_needed: false,
+            capture_retry_pending: false,
             screen_restart_needed: false,
             accessibility_restart_needed: false,
             fresh_check_failed: false,
@@ -141,16 +149,14 @@ impl Status {
         }
     }
 
-    /// A real capture denial takes precedence over the in-process preflight.
-    /// A later positive *fresh* check can only offer to restart this process.
+    /// A failed check cannot turn a previously rejected stream into a grant.
     fn capture_rejected(&mut self) {
         self.grants.screen = false;
         self.screen_restart_needed = false;
         self.restart_needed = true;
     }
 
-    /// The helper observes what a new server would see. Its report never
-    /// enables capture/input in this server, or clears CAPTURE_REJECTED.
+    /// A fresh preflight alone cannot prove a live stream works.
     fn refresh(&mut self, initial: Access, active: Access, fresh: Option<Access>, now: u64) {
         self.checked_at = now;
         self.fresh_check_failed = fresh.is_none();
@@ -326,23 +332,20 @@ impl Inbox {
 }
 
 #[cfg(target_os = "macos")]
-static CAPTURE_REJECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(target_os = "macos")]
-pub fn record_capture_rejection() {
-    CAPTURE_REJECTED.store(true, std::sync::atomic::Ordering::Release);
+pub fn record_capture_rejection(definite: bool) {
+    GATE.lock().unwrap().reject(definite);
 }
 
 #[cfg(target_os = "macos")]
 pub fn screen_allowed() -> bool {
-    !CAPTURE_REJECTED.load(std::sync::atomic::Ordering::Acquire)
+    GATE.lock().unwrap().state == State::Normal
         && core_graphics::access::ScreenCaptureAccess.preflight()
 }
 
 #[cfg(target_os = "macos")]
 fn probe() -> Access {
     Access {
-        screen: screen_allowed(),
+        screen: core_graphics::access::ScreenCaptureAccess.preflight(),
         accessibility: crate::input::accessibility_access(false),
     }
 }
@@ -373,7 +376,7 @@ pub fn start() {
     if initial.screen {
         tracing::info!("Screen Recording permission already granted");
     } else {
-        tracing::warn!("Screen Recording permission NOT granted. Open Setup Guide in macrdp Controller to configure macrdp.app.");
+        tracing::warn!("Screen Recording missing. The RDP listener can still start. Authenticated clients will be disconnected with ERRINFO_SERVER_INSUFFICIENT_PRIVILEGES before desktop capture. Grant Screen Recording to macrdp.app in System Settings (Setup Guide).");
     }
     if initial.accessibility {
         tracing::info!("Accessibility permission already granted");
@@ -413,6 +416,7 @@ fn monitor(initial: Access) -> anyhow::Result<()> {
     publish(&dir, &status)?;
     let mut worker = startup.and_then(start_prompt);
     let mut post_request = None;
+    let mut seen = 0;
     loop {
         std::thread::sleep(Duration::from_secs(1));
         let request = inbox.take(&dir);
@@ -422,24 +426,38 @@ fn monitor(initial: Access) -> anyhow::Result<()> {
                 let _ = task.join();
             }
         }
-        if request.is_some() || post_request.is_some() || finished {
-            // Only launch a helper in response to the UI or just after a
-            // prompt. Never probe periodically, or start a capture to test it.
-            let fresh = fresh::query()
-                .map_err(|error| tracing::warn!(%error, "could not refresh permission preflight"))
-                .ok();
-            status.refresh(initial, probe(), fresh, timestamp());
-            if let Some(id) = post_request.take() {
-                status.request_id = id;
-            }
-        } else if CAPTURE_REJECTED.load(std::sync::atomic::Ordering::Acquire)
-            && status.grants.screen
-            && !status.screen_restart_needed
-        {
-            status.checked_at = timestamp();
-            status.capture_rejected();
-        } else {
+        let version = GATE.lock().unwrap().version;
+        if request.is_none() && post_request.is_none() && !finished && version == seen {
             continue;
+        }
+        // One passive check per state transition, never an SCK capture.
+        let fresh = fresh::query()
+            .map_err(|error| tracing::warn!(%error, "could not refresh permission preflight"))
+            .ok();
+        let mut live = probe();
+        {
+            let mut gate = GATE.lock().unwrap();
+            if gate.reconcile(
+                version,
+                fresh.map(|x| x.screen),
+                live.screen && initial.screen,
+            ) {
+                seen = gate.version;
+                status.capture_retry_pending = matches!(gate.state, State::Armed | State::Trying);
+                live.screen &= gate.state == State::Normal || status.capture_retry_pending;
+                status.refresh(initial, live, fresh, timestamp());
+                if gate.state == State::Suspect || (gate.state == State::Blocked && fresh.is_none())
+                {
+                    status.capture_rejected();
+                }
+            } else {
+                // A denial, cancellation or first frame overtook the probe.
+                // The next tick will publish a current observation.
+                status.fresh_check_failed = true;
+            }
+        }
+        if let Some(id) = post_request.take() {
+            status.request_id = id;
         }
         let ask = request.and_then(|req| status.accept(req, worker.is_some(), timestamp()));
         // Record the cooldown before invoking a native API. The next
