@@ -80,6 +80,10 @@ checks. **Setup Guide…** remains available from the menu bar.
 can mean a check failed or the next connection needs to verify capture. Follow the hint
 in the guide. A passive check never starts a capture.
 
+During a one-time Screen Recording recovery attempt, audio capture stays off until
+the server receives a fresh video frame. If you see the desktop but hear no sound,
+reconnect once after the picture appears.
+
 In mirror mode the server can listen without Screen Recording. If authentication succeeds
 but the client reports insufficient privileges, check Screen Recording for **macrdp.app**.
 The message in mstsc may look like an account login restriction.

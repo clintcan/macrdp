@@ -71,6 +71,11 @@ and delayed locking are finished. A stopped agent stays stopped. Manual **Restar
 Server…** disconnects active clients. A text-only denial can instead be retried
 once on the next connection after both live and fresh recording checks pass.
 
+Automatic restart requires PID 1 as the parent and an `XPC_SERVICE_NAME` matching
+the server's bundle identifier, including any custom `BUNDLE_PREFIX`. A process
+orphaned by a terminal can also have PID 1 as its parent. Without a matching
+label, restart the server manually after granting access.
+
 At startup the server requests at most one missing permission, starting with Screen
 Recording. It waits 24 hours before asking automatically for the same missing grant
 again. **Ask Again** opens the matching settings pane even if macOS suppresses the
