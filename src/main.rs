@@ -63,6 +63,9 @@ mod version;
 mod videotoolbox;
 mod virtual_display;
 
+#[cfg(test)]
+mod progressive;
+
 /// Manual A/V resync hotkey (Ctrl+Alt+Shift+R — handled in `input.rs`). Set true
 /// by the input handler on the chord; consumed independently by the video path
 /// (`capture.rs` → a bare core reactivation + forced IDR, reusing the
