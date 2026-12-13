@@ -163,7 +163,7 @@ bitrate, frame rate and network delay.
   - *Blank (lockable)*: it's covered with black, and the Mac can still be locked;
   - *Blank (can't lock)*: an older blanking method; while connected, the Mac **can't be locked**.
 
-  Choosing Detach enables disconnect locking initially. Detach locks the Mac before waking the displays. All three hiding modes need the bundled
+  Choosing Detach or Blank enables disconnect locking initially. Detach locks the Mac before waking the displays. All three hiding modes need the bundled
   shield helper and access to filter local input. They share your Mac login.
 - **Lock while away (experimental)** works with Detach and both Blank modes. With locking
   off, **someone at the Mac may see and use your desktop** after a 2.5 second

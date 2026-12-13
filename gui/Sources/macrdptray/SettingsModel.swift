@@ -203,7 +203,7 @@ final class SettingsModel: ObservableObject {
     /// Choosing a mode makes `PRIMARY_MODE` authoritative and retires the legacy
     /// `CAPTURE_PRIMARY` boolean, so the server never sees a conflicting pair.
     func setPrimaryMode(_ mode: String) {
-        if mode == "detach" && primaryMode != mode { draft["LOCK_ON_DISCONNECT"] = "1" }
+        if mode != "none" && primaryMode != mode { draft["LOCK_ON_DISCONNECT"] = "1" }
         draft["PRIMARY_MODE"] = mode
         if mode != "none" { draft["VIRTUAL_DISPLAY"] = "1" }
         if draft["CAPTURE_PRIMARY"] == "1" { draft["CAPTURE_PRIMARY"] = "0" }

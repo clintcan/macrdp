@@ -459,7 +459,7 @@ To go *fully* headless while a client is connected, choose one of these options.
 
 All three modes require the bundled `macrdpshield` helper and permission to filter local input. Detach requests a lock before waking the displays. Panels that wake late are checked again during a session. These modes share the logged-in console. A helper crash, secure input or a display change can defeat local protection.
 
-Selecting Detach in the controller initially enables locking. You can turn it off independently of automatic unlock.
+Switching to Detach or either Blank mode in the controller initially enables locking. You can turn it off independently of automatic unlock.
 
 - **`LOCK_ON_DISCONNECT=0` (server default)** keeps the display and guards for a 2.5 s reconnect grace. On normal return the desktop can be **visible and usable locally**, including windows moved by macOS even with `RESTORE_WINDOWS_ON_DISCONNECT=0`.
 - **`LOCK_ON_DISCONNECT=1`** keeps the guards for an additional `LOCK_ON_DISCONNECT_DELAY_MS` (default 22500, total about 25 s). An in-progress handshake can extend this by up to 30 s. macrdp waits for lock confirmation before restoring the screens. If confirmation fails, the screens can remain hidden. Set Require password to Immediately for the screen saver fallback.
