@@ -1092,7 +1092,7 @@ mod keystate;
 // `capture.rs::sync_virtual_display`), the same routine the Ctrl+Alt+G hotkey
 // runs on demand.
 #[cfg(target_os = "macos")]
-pub(crate) use macos::gather_windows_onto_display;
+pub(crate) use macos::{gather_windows_onto_display, return_windows};
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -4256,6 +4256,26 @@ mod macos {
     /// Returns how many windows were moved. Triggered on demand by the
     /// Ctrl+Option+G hotkey (see `try_symbolic_hotkey`).
     pub(crate) fn gather_windows_onto_display(display_id: u32) -> usize {
+        gather(display_id, &[]).0
+    }
+
+    /// Only an explicit return can retire an unlocked Blank display.
+    /// Recheck positions after AX moves. A successful write alone is not
+    /// proof (full-screen apps can ignore it or animate asynchronously).
+    pub(crate) fn return_windows(
+        display_id: u32,
+        parked: &crate::virtual_display::AttachedDisplays,
+    ) -> bool {
+        let ids = parked.ids();
+        if ids.contains(&display_id)
+            || !CGDisplay::active_displays().is_ok_and(|active| active.contains(&display_id))
+        {
+            return false;
+        }
+        gather(display_id, &ids).1
+    }
+
+    fn gather(display_id: u32, verify: &[u32]) -> (usize, bool) {
         // CFRelease + CGPoint are already in scope (the mod-level extern block /
         // `use` above); importing them here would shadow.
         use core_foundation::base::{CFTypeRef, TCFType};
@@ -4271,7 +4291,7 @@ mod macos {
         let b = CGDisplay::new(display_id).bounds();
         let (tx, ty, tw, th) = (b.origin.x, b.origin.y, b.size.width, b.size.height);
         if tw <= 0.0 || th <= 0.0 {
-            return 0;
+            return (0, false);
         }
         // Land stranded windows a little inside the top-left so the title bar is
         // grabbable.
@@ -4302,7 +4322,17 @@ mod macos {
         let windows_attr = CFString::from_static_string("AXWindows");
 
         let mut moved = 0usize;
-        for pid in list_all_pids() {
+        let screens: Vec<_> = verify
+            .iter()
+            .map(|&id| CGDisplay::new(id).bounds())
+            .collect();
+        let pids = list_all_pids();
+        let mut clear = !pids.is_empty()
+            && !screens.is_empty()
+            && screens
+                .iter()
+                .all(|r| r.size.width > 0.0 && r.size.height > 0.0);
+        for pid in pids {
             // Only regular (Dock) GUI apps — skip agents/daemons/accessory apps.
             let is_regular = unsafe {
                 NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
@@ -4315,6 +4345,7 @@ mod macos {
             unsafe {
                 let app = AXUIElementCreateApplication(pid);
                 if app.is_null() {
+                    clear = false;
                     continue;
                 }
                 let mut arr: CFTypeRef = ptr::null();
@@ -4330,16 +4361,27 @@ mod macos {
                         // Array elements are borrowed (not retained).
                         let win = CFArrayGetValueAtIndex(arr.cast(), i);
                         if win.is_null() {
+                            clear = false;
                             continue;
                         }
                         let Some((px, py)) = read_pair(win, &pos_attr, K_AX_VALUE_CGPOINT_TYPE)
                         else {
+                            clear = false;
                             continue;
                         };
                         // Default a missing size to a point, so a window still
                         // counts as stranded by its origin alone.
-                        let (sw, sh) = read_pair(win, &size_attr, K_AX_VALUE_CGSIZE_TYPE)
-                            .unwrap_or((1.0, 1.0));
+                        let size = read_pair(win, &size_attr, K_AX_VALUE_CGSIZE_TYPE);
+                        clear &= size.is_some();
+                        let (sw, sh) = size.unwrap_or((1.0, 1.0));
+                        let outside = |(x, y): (f64, f64)| {
+                            screens.iter().all(|r| {
+                                x + sw <= r.origin.x
+                                    || x >= r.origin.x + r.size.width
+                                    || y + sh <= r.origin.y
+                                    || y >= r.origin.y + r.size.height
+                            })
+                        };
                         // How much of the window lies on the target display?
                         // Skip a window only if at least HALF its area is already
                         // there — so a window straddling the vd/physical boundary
@@ -4352,6 +4394,7 @@ mod macos {
                         let on_target = ix.max(0.0) * iy.max(0.0);
                         let win_area = (sw * sh).max(1.0);
                         if on_target >= win_area * 0.5 {
+                            clear &= outside((px, py));
                             // Mostly (or fully) visible on the target — leave it be.
                             continue;
                         }
@@ -4370,13 +4413,19 @@ mod macos {
                             }
                             CFRelease(val.cast());
                         }
+                        if clear {
+                            clear = read_pair(win, &pos_attr, K_AX_VALUE_CGPOINT_TYPE)
+                                .is_some_and(outside);
+                        }
                     }
                     CFRelease(arr.cast());
+                } else {
+                    clear = false;
                 }
                 CFRelease(app.cast());
             }
         }
-        moved
+        (moved, clear)
     }
 
     /// Activate the target app via AX (kAXFrontmost) AND explicitly

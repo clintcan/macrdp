@@ -220,12 +220,13 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   This does not restore individual window positions.
                           #   Detach implies gathering only on connect.
                           #   Returning windows to an unlocked Mac is opt-in.
+                          #   An explicit return releases a verified empty display.
                           #   macOS can move windows even without this flag.
                           #   Reuses the Ctrl+Alt+G gather machinery. Config:
                           #   RESTORE_WINDOWS_ON_DISCONNECT. macOS-only.
 --lock-on-disconnect      # EXPERIMENTAL. Detach and Blank only. Keep screens
                           #   hidden until lock confirmation. Default off.
-                          #   Without it the virtual display remains attached
+                          #   Without it the virtual display normally stays attached
                           #   after the 2.5 s protected reconnect grace.
                           #   Config: LOCK_ON_DISCONNECT=1. Adds the delay in
                           #   MACRDP_LOCK_ON_DISCONNECT_DELAY_MS / config

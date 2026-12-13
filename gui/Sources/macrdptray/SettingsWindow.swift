@@ -408,7 +408,7 @@ private struct DisplayTab: View {
                     if model.windowMoveRequired {
                         Toggle("Return windows to the Mac on disconnect", isOn: model.boolBinding("RESTORE_WINDOWS_ON_DISCONNECT"))
                     }
-                    Text("After 2.5 s the Mac becomes usable without locking. The virtual display stays attached. Returning windows can expose them locally.")
+                    Text("After 2.5 s the Mac becomes usable without locking. Returning windows may expose them locally. An explicit window return removes the display if it is empty. You can disconnect a retained display from the menu.")
                         .font(.caption).foregroundColor(.orange)
                 } else if !model.bool("AUTO_UNLOCK") {
                     Text("Make sure you can unlock the Mac manually before leaving it unattended.")

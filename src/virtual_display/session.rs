@@ -126,12 +126,17 @@ impl AttachedDisplays {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn preserve_extended(&self) {
+    pub fn ids(&self) -> Vec<u32> {
         let mut ids = vec![self.id()];
         if let Some(extras) = &self.extras {
             ids.extend(extras.lock().unwrap_or_else(|e| e.into_inner()).ids());
         }
-        self.layout.preserve_extended(&ids);
+        ids
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn preserve_extended(&self) {
+        self.layout.preserve_extended(&self.ids());
     }
 
     pub fn park(&mut self) {

@@ -10,7 +10,7 @@ A native RDP server for macOS, written in Rust on top of [IronRDP]. Connect from
 - **Clipboard & files:** text, images and rich text both ways; copy files and folders between Mac and Windows.
 - **Audio:** Mac audio to the client; the client's microphone as a real Mac input device *(experimental)*.
 - **Devices from the client:** drives mounted in Finder (read-write), smart cards for macOS apps, the webcam as a real Mac camera, and USB devices *(experimental)*.
-- **Headless:** create a virtual display on connection, resize it with the client and keep it across protected reconnects. Plain sessions release it on disconnect. Hiding modes retain it unless disconnect locking succeeds. Optionally blank the physical screen during the session.
+- **Headless:** create a virtual display on connection, resize it with the client and keep it across protected reconnects. Plain sessions release it on disconnect. Hiding modes retain it by default without a confirmed lock. An explicit window return can also release an empty display. Optionally blank the physical screen during the session.
 
 This is the macOS equivalent of `xrdp`. Not a client, not a VNC bridge.
 
