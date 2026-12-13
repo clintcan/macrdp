@@ -151,8 +151,8 @@ bitrate, frame rate and network delay.
 - **Move windows to the remote session while connected** gathers open windows onto the remote
   screen when you connect and back onto the Mac's main screen when you leave. For a one-time
   move to the remote screen, press **Ctrl+Alt+G**. Only Detach forces this switch on. Remote main and both Blank modes let you choose.
-  Your previous choice returns when you leave Detach. Every virtual
-  display is removed at session end, even when window gathering and locking are off.
+  In Detach, returning windows to an unlocked Mac is a separate choice. Plain virtual
+  displays disappear on disconnect and macOS can move their windows to the Mac.
 - **Make the remote display the main one while connected**: the Dock and menu bar move to the
   remote display while you're connected, and come back when you leave.
 - **Use all of the client's monitors (experimental)**: with "Use all my monitors" in mstsc, or
@@ -163,16 +163,17 @@ bitrate, frame rate and network delay.
   - *Blank (lockable)*: it's covered with black, and the Mac can still be locked;
   - *Blank (can't lock)*: an older blanking method; while connected, the Mac **can't be locked**.
 
-  Choosing Detach or Blank enables disconnect locking initially. When enabled, locking also applies before wake and takeover. All three hiding modes need the bundled
+  Choosing Detach or Blank enables disconnect locking initially. New connections and takeovers do not trigger a lock. All three hiding modes need the bundled
   shield helper and access to filter local input. They share your Mac login.
 - **Lock while away (experimental)** works with Detach and both Blank modes. With locking
-  off, **someone at the Mac may see and use your desktop** after a 2.5 second
-  reconnect window. Turn locking on to keep the displays hidden until macrdp confirms the lock
+  off, the Mac is usable after 2.5 seconds. The virtual display stays attached. Windows
+  remain there unless you choose to return them to the Mac. Turn locking on to keep the displays hidden until macrdp confirms the lock
   (about 25 seconds by default). Choose *Immediately* for Require password in Lock Screen
-  settings for the screen saver fallback. If the lock cannot be confirmed, screens can stay dark.
+  settings for the screen saver fallback. After two failed lock attempts, macrdp restores local screens and input but keeps
+  the virtual display. The Mac may remain unlocked.
   Only one client controls the Mac. A new authenticated client takes over the session.
-  Automatic unlock applies to connections, reconnects and takeovers. With both switches on,
-  macrdp first locks the Mac, then attempts to unlock it after local protection is ready.
+  Automatic unlock applies to connections, reconnects and takeovers. It runs only if the Mac is locked
+  and the local screens are protected. Between sessions the display may sleep and macOS may idle-lock.
   Leaving automatic unlock off never submits a password. Resizing does not trigger either action.
 
 As with an external monitor, macOS may move windows or icons when a screen appears, changes
