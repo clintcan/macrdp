@@ -52,6 +52,7 @@ struct MonitorStream {
 }
 
 pub struct MultiCaptureUpdates {
+    pub(crate) trial: Option<crate::permissions::Trial>,
     monitors: Vec<MonitorStream>,
     /// The desktop as one BGRA frame, `desktop.0 * 4` bytes per row.
     composite: Vec<u8>,
@@ -259,6 +260,7 @@ impl MultiCaptureUpdates {
             "multi-monitor: capturing one stream per monitor"
         );
         Ok(Self {
+            trial: None,
             monitors,
             composite: vec![0; usize::from(desktop.0) * usize::from(desktop.1) * 4],
             desktop,
@@ -699,6 +701,11 @@ impl MultiCaptureUpdates {
             let Some(pb) = sample.image_buffer() else {
                 continue;
             };
+            if pb.width() > 0 && pb.height() > 0 {
+                if let Some(trial) = self.trial.take() {
+                    trial.first_picture();
+                }
+            }
             let resume = std::mem::take(&mut self.was_suppressed);
             if resume {
                 if let Some(gfx) = self.gfx.as_ref() {
