@@ -14,11 +14,11 @@ mod private_api;
 
 #[cfg(target_os = "macos")]
 pub use macos::{
-    arrange_displays, arrange_displays_for_session, is_hidpi_virtual_display, online_display,
-    online_display_ids, right_edge_excluding, run_arrange_helper, run_select_mode_helper,
-    screen_is_locked, shield_keeps_physical_main, take_detach_reenable_failed, CapturedPrimary,
-    DetachedPrimary, PrimaryOverride, ShieldedPrimary, VirtualDisplay, ARRANGE_ARG,
-    FOR_SESSION_ARG, SELECT_MODE_ARG,
+    activate_without_windows, arrange_displays, arrange_displays_for_session,
+    is_hidpi_virtual_display, online_display, online_display_ids, right_edge_excluding,
+    run_arrange_helper, run_select_mode_helper, screen_is_locked, shield_keeps_physical_main,
+    take_detach_reenable_failed, CapturedPrimary, DetachedPrimary, PrimaryOverride,
+    ShieldedPrimary, VirtualDisplay, ARRANGE_ARG, FOR_SESSION_ARG, SELECT_MODE_ARG,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -579,6 +579,12 @@ mod macos {
     /// mechanism and its maintenance/fallback notes.
     pub fn screen_is_locked() -> Option<bool> {
         private_api::screen_is_locked()
+    }
+
+    /// Bring `pid` to the front without making it open a window (a
+    /// windowless Finder). See `private_api::activate_without_windows`.
+    pub fn activate_without_windows(pid: libc::pid_t) -> bool {
+        private_api::activate_without_windows(pid)
     }
 
     /// How the virtual display lookup sees display `id`.
