@@ -54,7 +54,9 @@ packaging side, see [../packaging/README.md](../packaging/README.md).
                           the size). Config key: MAX_CLIENT_SIZE.
 --unminimize-on-switch    On Cmd+Tab, un-minimize the target app's window (bring
                           it back from the Dock) instead of just activating the
-                          app. Off by default (matches native macOS, which leaves
+                          app. Without --app-switcher-hud this happens at each
+                          press; with it, apps switch only on release, which
+                          always un-minimizes the app you land on anyway. Off by default (matches native macOS, which leaves
                           a minimized window minimized). macOS-only.
 --alt-tab-switch          Also accept Option+Tab (Alt+Tab from the client) as an
                           app-switch trigger, in addition to Cmd+Tab. Off by
@@ -82,8 +84,11 @@ packaging side, see [../packaging/README.md](../packaging/README.md).
                           macOS's native Cmd+Tab) on the remote during Cmd+Tab /
                           Option+Tab. Off by default. macrdp spawns a small helper
                           that draws a real on-screen panel, which ScreenCaptureKit
-                          captures — so the client sees it. The switch behaves the
-                          same with or without it. macOS-only.
+                          captures — so the client sees it. With it, holding the
+                          modifier and pressing Tab only moves the highlight, and
+                          the app switches once, when you let go (like native
+                          Cmd+Tab); without it, every press switches to the app
+                          it lands on. macOS-only.
 --map-ctrl-to-cmd         Remap Windows editing shortcuts from Ctrl to Cmd so
                           Windows muscle memory works on macOS: Ctrl+C/V/X/A/Z/S/
                           F/N/T/W/O/P/R/G (and Shift variants, e.g. Ctrl+Shift+Z =

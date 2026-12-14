@@ -2931,7 +2931,8 @@ mod macos {
 
     /// Q pressed while the switcher is up: quit the HIGHLIGHTED app, like the
     /// native Cmd+Tab switcher, rather than whatever happens to be frontmost.
-    /// Each Tab step already activates the highlighted app, but posting Cmd+Q
+    /// Without the HUD each Tab step activates the highlighted app (with it,
+    /// only the release does), but posting Cmd+Q
     /// would race that activation and leave the quit app in the frozen
     /// snapshot (and the HUD). So: drop it from the snapshot, ask it to quit
     /// (`terminate` is a normal quit — unsaved-changes prompts still appear),
@@ -2988,11 +2989,9 @@ mod macos {
                 if hud {
                     crate::switcher_hud::show(apps, next_idx);
                 }
-                ax_make_frontmost(
-                    next_pid,
-                    super::UNMINIMIZE_ON_SWITCH.load(std::sync::atomic::Ordering::Relaxed),
-                    false,
-                );
+                if !defer_activation_to_commit() {
+                    activate_cycle_target(next_pid, false);
+                }
             }
             None => {
                 if hud {
@@ -3680,21 +3679,176 @@ mod macos {
             }
         }
         let cursor_pid = session.cursor_pid;
-        // On commit (Cmd release), re-assert the landed app and, if it has no
-        // window (e.g. Notes/Calendar/Mail with their window closed), reopen it so
-        // it surfaces — both gated to commit so apps merely cycled *through* aren't
-        // un-minimized or popped open. Un-minimize only when --unminimize-on-switch.
-        ax_make_frontmost(
-            cursor_pid,
+        // On commit (Cmd release), activate the landed app (with the HUD on this is
+        // the ONLY activation of the whole hold; without it, a re-assert of the
+        // last step) and, if it has no window (e.g. Notes/Calendar/Mail with their
+        // window closed), reopen it so it surfaces — both gated to commit so apps
+        // merely cycled *through* aren't un-minimized or popped open.
+        activate_cycle_target(cursor_pid, true);
+    }
+
+    /// With the on-screen HUD, a Tab press only moves the HUD's highlight and the
+    /// app is activated once, on release (`commit_cycle_session`) — the way native
+    /// Cmd+Tab works. Activating every app passed through made the Mac switch apps
+    /// and redraw on each press, so every step cost a large video frame and an AX
+    /// round trip into that app. Without the HUD the per-step activation stays:
+    /// it's the only feedback of where the cycle is.
+    fn defer_activation_to_commit() -> bool {
+        super::APP_SWITCHER_HUD.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// AX-activate a switcher target and keep the front-app bookkeeping that
+    /// `effective_front_pid` relies on. `landing` = this is the app the user
+    /// released on (reopen it if windowless, always un-minimize it).
+    fn activate_cycle_target(target_pid: libc::pid_t, landing: bool) {
+        // Capture workspace's current value the first time we're about to make it
+        // go stale. After an AX activation, `frontmostApplication()` keeps
+        // returning whatever it returns *right now*, and that's the value
+        // `effective_front_pid` needs to recognize as lying. Only set if currently
+        // None — within a hold the first activation already captured it.
+        // SAFETY: NSWorkspace's frontmost query is documented thread-safe.
+        let workspace_front_pid = unsafe {
+            NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .map(|a| a.processIdentifier())
+                .unwrap_or(0)
+        };
+        {
+            let mut lie = WORKSPACE_LIE_FRONT
+                .lock()
+                .expect("workspace lie front mutex poisoned");
+            if lie.is_none() {
+                *lie = Some(workspace_front_pid);
+            }
+        }
+        // Per cycle step: un-minimize only with --unminimize-on-switch, and do
+        // NOT reopen windowless apps (commit-only, so apps cycled *through* don't
+        // pop windows).
+        let ax_err = ax_make_frontmost(
+            target_pid,
             super::UNMINIMIZE_ON_SWITCH.load(std::sync::atomic::Ordering::Relaxed),
-            true,
+            landing,
         );
+        if ax_err == AX_ERROR_SUCCESS {
+            *LAST_AX_ACTIVATED_PID
+                .lock()
+                .expect("last AX activated pid mutex poisoned") = Some(target_pid);
+            // Deliberately NOT promoted to MRU here: like native macOS, only the
+            // app you LAND on (Cmd release → commit_cycle_session) becomes
+            // most-recent. Promoting every step made a quick Alt+Tab after cycling
+            // through A→B→C jump to B instead of the previously focused app.
+            debug!(pid = target_pid, landing, "cycle_apps: AX activation ok");
+        } else {
+            warn!(
+                pid = target_pid,
+                landing,
+                ax_err,
+                "cycle_apps: AX activation failed — skipping (no relaunch fallback)"
+            );
+        }
+    }
+
+    /// Next cursor index in a switcher snapshot of `n` entries, given the
+    /// cursor's current index (None when the cursor app isn't in the snapshot:
+    /// land on the first entry going forward, the last going back).
+    fn cycle_next_index(n: usize, cursor_idx: Option<usize>, reverse: bool) -> usize {
+        debug_assert!(n > 0);
+        match cursor_idx {
+            Some(i) if reverse => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+            None if reverse => n - 1,
+            None => 0,
+        }
+    }
+
+    /// Whether `pid` is still a live process. `kill(pid, 0)` is authoritative:
+    /// 0 if alive, ESRCH if gone; EPERM means it exists but isn't ours to signal.
+    fn pid_alive(pid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 only checks for existence; nothing is delivered.
+        pid > 0 && unsafe { libc::kill(pid, 0) == 0 || *libc::__error() != libc::ESRCH }
+    }
+
+    /// A Tab press while the switcher is already up (its modifier held since the
+    /// session started). The snapshot is frozen for the whole hold, so the full
+    /// process scan of a fresh session (`proc_listallpids` plus a
+    /// NSRunningApplication lookup and liveness check per process, several hundred
+    /// on a typical Mac) bought nothing here; only the snapshot's own few pids are
+    /// checked for having quit. Returns false when there is no session to continue,
+    /// and the caller does the full path.
+    fn continue_cycle_session(reverse: bool) -> bool {
+        let current_release_gen = CMD_RELEASE_GENERATION.load(std::sync::atomic::Ordering::SeqCst);
+        let now = Instant::now();
+        let step = {
+            let Ok(mut guard) = CYCLE_SESSION.lock() else {
+                return false;
+            };
+            let Some(s) = guard.as_mut() else {
+                return false;
+            };
+            if s.cmd_release_gen != current_release_gen
+                || now.duration_since(s.last_press_at) >= CYCLE_RESUME_GRACE
+            {
+                return false;
+            }
+            let before = s.snapshot.len();
+            s.snapshot.retain(|(_, _, p)| pid_alive(*p));
+            let shrunk = s.snapshot.len() != before;
+            if s.snapshot.is_empty() {
+                *guard = None;
+                None
+            } else {
+                let n = s.snapshot.len();
+                let cursor_idx = s.snapshot.iter().position(|(_, _, p)| *p == s.cursor_pid);
+                let next_idx = cycle_next_index(n, cursor_idx, reverse);
+                let (bundle, _, pid) = s.snapshot[next_idx].clone();
+                s.cursor_pid = pid;
+                s.last_press_at = now;
+                // An app that quit mid-hold shifts the HUD's indices, so resend
+                // the whole list rather than an ADVANCE.
+                let apps: Option<Vec<(i32, String)>> = shrunk.then(|| {
+                    s.snapshot
+                        .iter()
+                        .map(|(_, name, pid)| (*pid, name.clone()))
+                        .collect()
+                });
+                Some((bundle, pid, next_idx, apps))
+            }
+        };
+        let hud = super::APP_SWITCHER_HUD.load(std::sync::atomic::Ordering::Relaxed);
+        let Some((bundle, pid, next_idx, apps)) = step else {
+            if hud {
+                crate::switcher_hud::hide();
+            }
+            debug!("cycle_apps: every app in the switcher has quit");
+            return true;
+        };
+        if hud {
+            match apps {
+                Some(apps) => crate::switcher_hud::show(apps, next_idx),
+                None => crate::switcher_hud::advance(next_idx),
+            }
+        }
+        // Pin the per-bundle MRU pid to the selected instance, so if the user
+        // cycles away and back the dedup keeps the same instance.
+        if bundle != "<no-bundle-id>" {
+            if let Ok(mut g) = mru_map().lock() {
+                g.insert(bundle.clone(), pid);
+            }
+        }
+        debug!(reverse, next_idx, target = %bundle, pid, "cycle_apps: continuing the hold");
+        if !defer_activation_to_commit() {
+            activate_cycle_target(pid, false);
+        }
+        true
     }
 
     /// Cycle to the next (or previous) regular-policy running app and
     /// activate it. Replaces Cmd+Tab / Cmd+Shift+Tab, which WindowServer
     /// won't fire for CGEvent-posted keystrokes.
     fn cycle_apps(reverse: bool) {
+        if continue_cycle_session(reverse) {
+            return;
+        }
         // SAFETY: NSWorkspace / NSRunningApplication are documented thread-
         // safe for these read-only queries.
         unsafe {
@@ -4004,22 +4158,11 @@ mod macos {
             // was a non-regular app like Spotlight that doesn't appear
             // in `regular`), land on the most-recent MRU entry as the
             // best-effort starting point.
-            let next_idx = match snapshot.iter().position(|(_, _, p)| *p == cursor_pid_in) {
-                Some(i) => {
-                    if reverse {
-                        (i + n - 1) % n
-                    } else {
-                        (i + 1) % n
-                    }
-                }
-                None => {
-                    if reverse {
-                        n - 1
-                    } else {
-                        0
-                    }
-                }
-            };
+            let next_idx = cycle_next_index(
+                n,
+                snapshot.iter().position(|(_, _, p)| *p == cursor_pid_in),
+                reverse,
+            );
             let (target_bundle, target_name, target_pid) = snapshot[next_idx].clone();
 
             // Save updated session so the next intra-hold press
@@ -4106,50 +4249,10 @@ mod macos {
             // is the same gesture the Dock uses internally. No
             // front-app-only block, and — critically — doesn't relaunch
             // dead processes.
-            // Capture workspace's current value the first time we're
-            // about to make it go stale. After this AX activation,
-            // `frontmostApplication()` will keep returning whatever
-            // it was returning *right now*, and that's the value
-            // `effective_front_pid` needs to recognize as lying.
-            // Only set if currently None — within a held-Cmd cycle the
-            // first activation already captured it; subsequent intra-
-            // cycle activations don't change what workspace is lying
-            // about.
-            {
-                let mut lie = WORKSPACE_LIE_FRONT
-                    .lock()
-                    .expect("workspace lie front mutex poisoned");
-                if lie.is_none() {
-                    *lie = Some(workspace_front_pid);
-                }
-            }
-            // Force-show: un-minimize the target on each cycle step too (when
-            // enabled), so a minimized app pops open as you Cmd+Tab to it rather
-            // than only on release. A brief de-miniaturize flicker is expected.
-            // Per cycle step: do NOT reopen windowless apps (that's commit-only,
-            // so apps cycled *through* don't pop windows).
-            let ax_err = ax_make_frontmost(
-                target_pid,
-                super::UNMINIMIZE_ON_SWITCH.load(std::sync::atomic::Ordering::Relaxed),
-                false,
-            );
-            if ax_err == AX_ERROR_SUCCESS {
-                *LAST_AX_ACTIVATED_PID
-                    .lock()
-                    .expect("last AX activated pid mutex poisoned") = Some(target_pid);
-                // Deliberately NOT promoted to MRU here: like native macOS,
-                // only the app you LAND on (Cmd release → commit_cycle_session)
-                // becomes most-recent. Promoting every step made a quick
-                // Alt+Tab after cycling through A→B→C jump to B (the last
-                // app passed through) instead of the previously focused app.
-                debug!(target = %target_bundle, pid = target_pid, "cycle_apps: AX activation ok");
-            } else {
-                warn!(
-                    target = %target_bundle,
-                    pid = target_pid,
-                    ax_err,
-                    "cycle_apps: AX activation failed — skipping (no relaunch fallback)"
-                );
+            // With the HUD on, this press only moved the highlight; the landed
+            // app is activated once, on release (`commit_cycle_session`).
+            if !defer_activation_to_commit() {
+                activate_cycle_target(target_pid, false);
             }
         }
     }
@@ -5168,12 +5271,94 @@ mod macos {
     mod cycle_mru_tests {
         use super::*;
 
+        /// CYCLE_SESSION / MRU_BUNDLES are process-global; tests that touch
+        /// them hold this so they don't interleave.
+        static SESSION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        #[test]
+        fn cycle_next_index_wraps_both_ways() {
+            assert_eq!(cycle_next_index(3, Some(0), false), 1);
+            assert_eq!(cycle_next_index(3, Some(2), false), 0);
+            assert_eq!(cycle_next_index(3, Some(0), true), 2);
+            assert_eq!(cycle_next_index(3, Some(1), true), 0);
+            assert_eq!(cycle_next_index(3, None, false), 0);
+            assert_eq!(cycle_next_index(3, None, true), 2);
+            assert_eq!(cycle_next_index(1, Some(0), false), 0);
+        }
+
+        /// A press mid-hold walks the frozen snapshot without the full process
+        /// scan, drops apps that quit, and declines (falls back to the full
+        /// path) when the modifier was released since the session started.
+        #[test]
+        fn continuing_a_hold_skips_the_scan() {
+            let _g = SESSION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            // pid 1 (launchd) and our parent are alive; 999_002 is above macOS's
+            // pid limit, so never alive. Neither live pid is a GUI app, so the
+            // per-step AX activation (HUD off in tests) just errors.
+            let live_a: libc::pid_t = 1;
+            let live_c: libc::pid_t = unsafe { libc::getppid() };
+            let gen = CMD_RELEASE_GENERATION.load(std::sync::atomic::Ordering::SeqCst);
+            let session = |cursor, cmd_release_gen| CycleSession {
+                snapshot: vec![
+                    ("test.cont.a".into(), "A".into(), live_a),
+                    ("test.cont.b".into(), "B".into(), 999_002),
+                    ("test.cont.c".into(), "C".into(), live_c),
+                ],
+                cursor_pid: cursor,
+                last_press_at: Instant::now(),
+                cmd_release_gen,
+            };
+
+            *CYCLE_SESSION.lock().unwrap() = None;
+            assert!(!continue_cycle_session(false), "no session: full path");
+
+            *CYCLE_SESSION.lock().unwrap() = Some(session(live_a, gen.wrapping_add(1)));
+            assert!(
+                !continue_cycle_session(false),
+                "modifier released: full path"
+            );
+            assert_eq!(
+                CYCLE_SESSION.lock().unwrap().as_ref().unwrap().cursor_pid,
+                live_a
+            );
+
+            *CYCLE_SESSION.lock().unwrap() = Some(session(live_a, gen));
+            assert!(continue_cycle_session(false));
+            {
+                let g = CYCLE_SESSION.lock().unwrap();
+                let s = g.as_ref().unwrap();
+                assert_eq!(s.snapshot.len(), 2, "the quit app is dropped");
+                assert_eq!(s.cursor_pid, live_c, "A → C, skipping the quit B");
+            }
+            assert!(continue_cycle_session(false));
+            assert_eq!(
+                CYCLE_SESSION.lock().unwrap().as_ref().unwrap().cursor_pid,
+                live_a
+            );
+            assert!(continue_cycle_session(true));
+            assert_eq!(
+                CYCLE_SESSION.lock().unwrap().as_ref().unwrap().cursor_pid,
+                live_c
+            );
+
+            // Every app gone: the session ends.
+            *CYCLE_SESSION.lock().unwrap() = Some(CycleSession {
+                snapshot: vec![("test.cont.b".into(), "B".into(), 999_002)],
+                cursor_pid: 999_002,
+                last_press_at: Instant::now(),
+                cmd_release_gen: gen,
+            });
+            assert!(continue_cycle_session(false));
+            assert!(CYCLE_SESSION.lock().unwrap().is_none());
+        }
+
         /// Only the app you LAND on (commit) becomes most-recent — apps passed
         /// through mid-cycle must not, so a quick Alt+Tab afterwards goes back
         /// to the app you were in before, like native macOS. One test because
         /// MRU_BUNDLES / CYCLE_SESSION are process-global.
         #[test]
         fn commit_promotes_only_the_landed_app() {
+            let _g = SESSION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             const A: &str = "test.cycle.a";
             const B: &str = "test.cycle.b";
             const C: &str = "test.cycle.c";
