@@ -181,6 +181,12 @@ bitrate, frame rate and network delay.
   *Detach* asks macOS to switch the screen off, which takes about 10 seconds when you connect and
   again when you leave. Your session shows up as quickly either way, but anything that waits for the
   connection (moving your windows over, unlocking the Mac) comes about 10 seconds later.
+
+  These modes cover the screen only while someone is connected. When the last client leaves, the
+  screen comes back, and it can show windows from the session: on a MacBook with no external
+  monitor the remote display *is* the Mac's desktop, and elsewhere the windows come back if *Move
+  windows to the remote session* is on. If nobody at the Mac should see them, turn on **Lock while
+  away** below.
 - **Lock while away (experimental)**: lock the Mac when the last client leaves, and optionally
   unlock it automatically when you reconnect. Needs one of the Detach or Blank modes, and
   "Require password" set to *Immediately* in macOS's Lock Screen settings.
