@@ -349,10 +349,15 @@ private struct DisplayTab: View {
     var body: some View {
         Form {
             Section("Virtual display") {
-                Toggle("Headless virtual display", isOn: model.boolBinding("VIRTUAL_DISPLAY"))
-                Text("Serves a headless display at the resolution below instead of mirroring the "
-                    + "physical panel — the local Mac screen stays free.")
-                    .font(.caption).foregroundColor(.secondary)
+                // Each caption is the toggle's second line: a grouped form
+                // renders it as a wrapping subtitle. As a separate Text row it
+                // was cut to one line here, because the Resolution menu makes
+                // the form lay this section's rows out on a single line.
+                Toggle(isOn: model.boolBinding("VIRTUAL_DISPLAY")) {
+                    Text("Headless virtual display")
+                    Text("Serves a headless display at the resolution below instead of mirroring the "
+                        + "physical panel — the local Mac screen stays free.")
+                }
                 Picker("Resolution", selection: Binding(
                     get: { model.resolution }, set: { model.setResolution($0) })) {
                     ForEach(AppController.resolutions, id: \.2) { w, h, label in
@@ -360,29 +365,29 @@ private struct DisplayTab: View {
                     }
                 }
                 .disabled(!model.bool("VIRTUAL_DISPLAY"))
-                Toggle("Move windows to the remote session while connected",
-                       isOn: model.boolBinding("RESTORE_WINDOWS_ON_DISCONNECT"))
-                    .disabled(!model.bool("VIRTUAL_DISPLAY"))
-                Text("On connect, the Mac's windows move onto the virtual display the client "
-                    + "sees (no Ctrl+Alt+G needed); on disconnect, they move back to the Mac's screen.")
-                    .font(.caption).foregroundColor(.secondary)
-                Toggle("Make the remote display the main one while connected",
-                       isOn: model.boolBinding("MAIN_DISPLAY_WHILE_CONNECTED"))
-                    .disabled(!model.bool("VIRTUAL_DISPLAY") || model.primaryMode != "none")
-                Text("The Dock, the menu bar and new windows appear in the remote session; the "
-                    + "Mac's own screen stays on as a second display, and is main again, with "
-                    + "the windows back on it, when the last client leaves.")
-                    .font(.caption).foregroundColor(.secondary)
-                Toggle("Use all of the client's monitors (experimental)",
-                       isOn: model.boolBinding("MULTI_MONITOR"))
-                    .disabled(!model.multiMonitorAllowed)
-                Text(model.multiMonitorAllowed
-                    ? "A client using several monitors (mstsc “Use all my monitors”, Windows App’s "
-                        + "multiple displays) gets one remote monitor per local one, each its own "
-                        + "virtual display. Multi-monitor sessions run at 1x; with a HiDPI virtual "
-                        + "display, one-monitor Retina clients still get a 2x desktop."
-                    : "Needs the headless virtual display and “Keep local screen on” below.")
-                    .font(.caption).foregroundColor(.secondary)
+                Toggle(isOn: model.boolBinding("RESTORE_WINDOWS_ON_DISCONNECT")) {
+                    Text("Move windows to the remote session while connected")
+                    Text("On connect, the Mac's windows move onto the virtual display the client "
+                        + "sees (no Ctrl+Alt+G needed); on disconnect, they move back to the Mac's screen.")
+                }
+                .disabled(!model.bool("VIRTUAL_DISPLAY"))
+                Toggle(isOn: model.boolBinding("MAIN_DISPLAY_WHILE_CONNECTED")) {
+                    Text("Make the remote display the main one while connected")
+                    Text("The Dock, the menu bar and new windows appear in the remote session; the "
+                        + "Mac's own screen stays on as a second display, and is main again, with "
+                        + "the windows back on it, when the last client leaves.")
+                }
+                .disabled(!model.bool("VIRTUAL_DISPLAY") || model.primaryMode != "none")
+                Toggle(isOn: model.boolBinding("MULTI_MONITOR")) {
+                    Text("Use all of the client's monitors (experimental)")
+                    Text(model.multiMonitorAllowed
+                        ? "A client using several monitors (mstsc “Use all my monitors”, Windows App’s "
+                            + "multiple displays) gets one remote monitor per local one, each its own "
+                            + "virtual display. Multi-monitor sessions run at 1x; with a HiDPI virtual "
+                            + "display, one-monitor Retina clients still get a 2x desktop."
+                        : "Needs the headless virtual display and “Keep local screen on” below.")
+                }
+                .disabled(!model.multiMonitorAllowed)
             }
             Section("Primary screen (while connected)") {
                 Picker("Physical panel", selection: Binding(
@@ -589,12 +594,15 @@ private struct AdvancedTab: View {
         Group {
             Section("UDP multitransport") {
                 Toggle("Offer UDP multitransport", isOn: model.boolBinding("ENABLE_UDP_MULTITRANSPORT"))
-                Toggle("Move video onto UDP (experimental, clean link only)", isOn: model.boolBinding("UDP_MIGRATE_EGFX"))
-                    .disabled(!model.bool("ENABLE_UDP_MULTITRANSPORT"))
-                Text("Moving video onto the reliable UDP tunnel helps on a clean, low-latency link. "
-                    + "Under packet loss the picture can stall for a few seconds until it moves back "
-                    + "to TCP. Auto-enables H.264. High-latency links never get UDP.")
-                    .font(.caption).foregroundColor(.secondary)
+                // The caption is the toggle's second line so it wraps (a separate
+                // Text row was cut to one line here).
+                Toggle(isOn: model.boolBinding("UDP_MIGRATE_EGFX")) {
+                    Text("Move video onto UDP (experimental, clean link only)")
+                    Text("Moving video onto the reliable UDP tunnel helps on a clean, low-latency link. "
+                        + "Under packet loss the picture can stall for a few seconds until it moves back "
+                        + "to TCP. Auto-enables H.264. High-latency links never get UDP.")
+                }
+                .disabled(!model.bool("ENABLE_UDP_MULTITRANSPORT"))
             }
             Section("Diagnostics") {
                 Toggle("Live statistics endpoint", isOn: model.boolBinding("STATS_ENDPOINT"))
