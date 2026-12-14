@@ -12,14 +12,15 @@
 // IPC: stdin is one end of a Unix socket pair macrdp created when it spawned us;
 // nothing listens on a port, so no other process can reach this helper. macrdp
 // pushes framed commands (opcode u8, big-endian lengths):
-//   SHOW(1):    [display_id:u32][cursor:u16][count:u16] then count×([pid:i32][name_len:u16][name_utf8])
+//   SHOW(1):    [display_id:u32][seq:u32][cursor:u16][count:u16] then count×([pid:i32][name_len:u16][name_utf8])
 //   ADVANCE(2): [cursor:u16]
 //   HIDE(3):    (no payload)
 // Best-effort: macrdp fire-and-forgets; if we're down the switch still works.
 //
 // After each SHOW we write one LAYOUT(0x81) back on the same socket, so macrdp
 // can hit-test the pointer against the icons (hover selects, click switches):
-//   LAYOUT(0x81): [panel x,y,w,h: f32×4][count:u16] then count×([pid:i32][x,y,w,h: f32×4])
+//   LAYOUT(0x81): [seq:u32][panel x,y,w,h: f32×4][count:u16] then count×([pid:i32][x,y,w,h: f32×4])
+// `seq` echoes the SHOW's, so macrdp only uses the answer to the SHOW on screen.
 // Rects are global CoreGraphics points (top-left origin), the space macrdp posts
 // mouse events in. The panel itself keeps ignoring mouse events: macrdp swallows
 // clicks on it, so it never takes focus.
@@ -41,7 +42,7 @@ struct AppEntry {
 }
 
 enum HudCommand {
-    case show(displayID: CGDirectDisplayID, cursor: Int, apps: [AppEntry])
+    case show(displayID: CGDirectDisplayID, seq: UInt32, cursor: Int, apps: [AppEntry])
     case advance(cursor: Int)
     case hide
 }
@@ -182,8 +183,8 @@ final class HudController {
 
     func apply(_ cmd: HudCommand) {
         switch cmd {
-        case let .show(displayID, cursor, apps):
-            show(displayID: displayID, cursor: cursor, apps: apps)
+        case let .show(displayID, seq, cursor, apps):
+            show(displayID: displayID, seq: seq, cursor: cursor, apps: apps)
         case let .advance(cursor):
             view.cursor = cursor
             view.needsDisplay = true
@@ -250,7 +251,7 @@ final class HudController {
         }
     }
 
-    private func show(displayID: CGDirectDisplayID, cursor: Int, apps: [AppEntry]) {
+    private func show(displayID: CGDirectDisplayID, seq: UInt32, cursor: Int, apps: [AppEntry]) {
         let p = ensurePanel()
         // Resolve each app's icon (main thread) via the cache → bundle on disk.
         let items = apps.map { HudItem(name: $0.name, icon: icon(forPid: $0.pid)) }
@@ -272,18 +273,19 @@ final class HudController {
         // orderFrontRegardless, never makeKey — must not steal focus from the
         // app macrdp just AX-activated.
         p.orderFrontRegardless()
-        onLayout?(layoutMessage(panel: p, apps: apps))
+        onLayout?(layoutMessage(seq: seq, panel: p, apps: apps))
     }
 
     /// LAYOUT(0x81) for the panel as placed: every rect converted from Cocoa
     /// global coordinates (bottom-left origin, primary screen at 0,0) to
     /// CoreGraphics global coordinates (top-left origin).
-    private func layoutMessage(panel p: HudPanel, apps: [AppEntry]) -> Data {
+    private func layoutMessage(seq: UInt32, panel p: HudPanel, apps: [AppEntry]) -> Data {
         let primaryH = NSScreen.screens.first?.frame.height ?? 0
         func cg(_ r: NSRect) -> NSRect {
             NSRect(x: r.minX, y: primaryH - r.maxY, width: r.width, height: r.height)
         }
         var d = Data([0x81])
+        withUnsafeBytes(of: seq.bigEndian) { d.append(contentsOf: $0) }
         func f32(_ v: CGFloat) { withUnsafeBytes(of: Float32(v).bitPattern.bigEndian) { d.append(contentsOf: $0) } }
         func rect(_ r: NSRect) { f32(r.minX); f32(r.minY); f32(r.width); f32(r.height) }
         let frame = p.frame
@@ -347,10 +349,11 @@ final class IpcServer {
             guard let op = readFull(fd, 1) else { return }
             switch op[op.startIndex] {
             case 1: // SHOW
-                guard let head = readFull(fd, 8) else { return }
+                guard let head = readFull(fd, 12) else { return }
                 let displayID = be32(head, 0)
-                let cursor = be16(head, 4)
-                let count = be16(head, 6)
+                let seq = be32(head, 4)
+                let cursor = be16(head, 8)
+                let count = be16(head, 10)
                 var apps: [AppEntry] = []
                 apps.reserveCapacity(count)
                 for _ in 0..<count {
@@ -366,7 +369,7 @@ final class IpcServer {
                     }
                     apps.append(AppEntry(pid: pid, name: name))
                 }
-                emit(.show(displayID: displayID, cursor: cursor, apps: apps))
+                emit(.show(displayID: displayID, seq: seq, cursor: cursor, apps: apps))
             case 2: // ADVANCE
                 guard let b = readFull(fd, 2) else { return }
                 emit(.advance(cursor: be16(b, 0)))
@@ -378,15 +381,26 @@ final class IpcServer {
         }
     }
 
-    /// Send `data` to macrdp on the same socket. Called on the main thread, so it
-    /// must never block: MSG_DONTWAIT, and a reply that doesn't fit is dropped
-    /// (macrdp only loses hover/click for that SHOW).
+    /// Send `data` to macrdp on the same socket, all or nothing. Called on the
+    /// main thread, so it mustn't block on a macrdp that isn't reading: if the
+    /// socket has no room the whole reply is dropped (macrdp only loses hover
+    /// and click for that SHOW; the `seq` keeps the next one usable). Once part
+    /// of a reply has gone out the rest must follow or the stream is corrupt,
+    /// so the remainder is sent blocking, bounded by a send timeout; if even
+    /// that fails, exit (macrdp sees end-of-file, as if the helper died).
     func reply(_ data: Data) {
         data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-            var off = 0
+            let base = raw.baseAddress!
+            var off = send(STDIN_FILENO, base, raw.count, MSG_DONTWAIT)
+            if off <= 0 { return } // no room (or gone): nothing sent, nothing to undo
+            var tv = timeval(tv_sec: 0, tv_usec: 200_000)
+            setsockopt(STDIN_FILENO, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
             while off < raw.count {
-                let n = send(STDIN_FILENO, raw.baseAddress! + off, raw.count - off, MSG_DONTWAIT)
-                if n <= 0 { return }
+                let n = send(STDIN_FILENO, base + off, raw.count - off, 0)
+                if n <= 0 {
+                    FileHandle.standardError.write("hud: couldn't finish a layout reply — exiting\n".data(using: .utf8)!)
+                    exit(0)
+                }
                 off += n
             }
         }

@@ -15,21 +15,23 @@
 //! dropped — the switch itself always proceeds (the HUD is purely cosmetic).
 //!
 //! Wire framing mirrors the smart-card bridge (opcode `u8` + big-endian lengths):
-//!   SHOW(1):    [display_id:u32][cursor:u16][count:u16] then count×([pid:i32][name_len:u16][name])
+//!   SHOW(1):    [display_id:u32][seq:u32][cursor:u16][count:u16] then count×([pid:i32][name_len:u16][name])
 //!   ADVANCE(2): [cursor:u16]
 //!   HIDE(3):    (no payload)
 //!
 //! The helper answers each SHOW with one LAYOUT on the same socket, giving
 //! where it drew the panel and each icon, so the input path can hit-test the
 //! pointer ([`hit_test`]): hovering an icon selects it, clicking one switches.
-//!   LAYOUT(0x81): [panel x,y,w,h: f32×4][count:u16] then count×([pid:i32][x,y,w,h: f32×4])
-//! Rects are global CoreGraphics points (top-left origin). A LAYOUT is used only
-//! if it answers the newest SHOW written, and it's discarded the moment the
-//! switcher hides, so a stale one can't steer a later click.
+//!   LAYOUT(0x81): [seq:u32][panel x,y,w,h: f32×4][count:u16] then count×([pid:i32][x,y,w,h: f32×4])
+//! Rects are global CoreGraphics points (top-left origin). A LAYOUT echoes its
+//! SHOW's `seq` and is used only if that is the newest SHOW and the switcher
+//! hasn't hidden since, so a stale one can't steer a later click, and a lost one
+//! only costs hover and click for that one SHOW.
 
 use std::io::{Read, Write};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -56,6 +58,8 @@ pub fn set_stream(stream: UnixStream) {
 /// Where the helper drew the switcher, in global CoreGraphics points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layout {
+    /// The `seq` of the SHOW this answers.
+    seq: u32,
     panel: Rect,
     cells: Vec<(i32, Rect)>,
 }
@@ -97,21 +101,59 @@ impl Layout {
     }
 }
 
-/// The layout of the switcher on screen, if it is showing and the helper has
-/// reported where it drew it.
-static LAYOUT: Mutex<Option<Layout>> = Mutex::new(None);
+/// What is on screen. `showing` is the `seq` of the newest SHOW, 0 while the
+/// switcher is hidden; `layout` is set only by a LAYOUT answering exactly that
+/// SHOW. Both change under one lock, so a LAYOUT read just as the switcher
+/// hides can't be installed after the hide.
+struct OnScreen {
+    showing: u32,
+    layout: Option<Layout>,
+}
+
+static ON_SCREEN: Mutex<OnScreen> = Mutex::new(OnScreen {
+    showing: 0,
+    layout: None,
+});
 /// Cheap "is there a layout" check for the mouse-move hot path.
 static LAYOUT_LIVE: AtomicBool = AtomicBool::new(false);
-/// SHOWs queued for the helper / LAYOUTs read back. The helper answers every
-/// SHOW in order, so a LAYOUT is current only when the counts match. Counted
-/// when queued, not when written, so the answer to an older SHOW can't match
-/// while a newer one is still waiting to be written.
-static SHOWS_SENT: AtomicU64 = AtomicU64::new(0);
+/// The next SHOW's `seq` (never 0, which means "hidden").
+static NEXT_SEQ: AtomicU32 = AtomicU32::new(1);
 
-fn set_layout(layout: Option<Layout>) {
-    let mut g = LAYOUT.lock().unwrap_or_else(|e| e.into_inner());
-    LAYOUT_LIVE.store(layout.is_some(), Ordering::Release);
-    *g = layout;
+fn on_screen() -> std::sync::MutexGuard<'static, OnScreen> {
+    ON_SCREEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A new SHOW (`seq`) or a hide (`0`): any layout no longer describes the screen.
+fn set_showing(seq: u32) {
+    let mut g = on_screen();
+    g.showing = seq;
+    g.layout = None;
+    LAYOUT_LIVE.store(false, Ordering::Release);
+}
+
+/// Install `layout` if it answers the SHOW still on screen.
+fn offer_layout(layout: Layout) {
+    let mut g = on_screen();
+    if g.showing != 0 && layout.seq == g.showing {
+        g.layout = Some(layout);
+        LAYOUT_LIVE.store(true, Ordering::Release);
+    }
+}
+
+/// The helper is gone: no layout will come again.
+fn drop_layout() {
+    let mut g = on_screen();
+    g.layout = None;
+    LAYOUT_LIVE.store(false, Ordering::Release);
+}
+
+fn next_seq() -> u32 {
+    loop {
+        let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+        if seq != 0 {
+            return seq;
+        }
+    }
 }
 
 /// What the global point `(x, y)` is over, or None when the switcher isn't
@@ -120,11 +162,7 @@ pub fn hit_test(x: f64, y: f64) -> Option<Hit> {
     if !LAYOUT_LIVE.load(Ordering::Acquire) {
         return None;
     }
-    LAYOUT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|l| l.hit(x, y))
+    on_screen().layout.as_ref().and_then(|l| l.hit(x, y))
 }
 
 /// Most apps a LAYOUT may list; anything larger means the stream is corrupt.
@@ -153,6 +191,9 @@ fn read_layout(r: &mut impl Read) -> std::io::Result<Option<Layout>> {
     if op[0] != 0x81 {
         return Ok(None);
     }
+    let mut sq = [0u8; 4];
+    r.read_exact(&mut sq)?;
+    let seq = u32::from_be_bytes(sq);
     let panel = read_rect(r)?;
     let mut c = [0u8; 2];
     r.read_exact(&mut c)?;
@@ -166,36 +207,28 @@ fn read_layout(r: &mut impl Read) -> std::io::Result<Option<Layout>> {
         r.read_exact(&mut p)?;
         cells.push((i32::from_be_bytes(p), read_rect(r)?));
     }
-    Ok(Some(Layout { panel, cells }))
+    Ok(Some(Layout { seq, panel, cells }))
 }
 
 fn spawn_layout_reader(mut stream: UnixStream) {
     let spawned = std::thread::Builder::new()
         .name("macrdp-hud-rx".into())
         .spawn(move || {
-            let mut answered: u64 = 0;
             loop {
                 match read_layout(&mut stream) {
-                    Ok(Some(layout)) => {
-                        answered += 1;
-                        // Only the answer to the newest SHOW describes what is
-                        // on screen; an older one (a SHOW overtaken by the next)
-                        // or one for a switcher already hidden is dropped.
-                        if answered == SHOWS_SENT.load(Ordering::Acquire)
-                            && SHOWING.load(Ordering::Acquire)
-                        {
-                            set_layout(Some(layout));
-                        }
-                    }
+                    // Only the answer to the newest SHOW describes what is on
+                    // screen; an older one (a SHOW overtaken by the next) or
+                    // one for a switcher already hidden is dropped.
+                    Ok(Some(layout)) => offer_layout(layout),
                     Ok(None) => {
                         tracing::warn!(
                             "app-switcher HUD sent an unreadable layout; clicks on it won't switch"
                         );
-                        set_layout(None);
+                        drop_layout();
                         return;
                     }
                     Err(_) => {
-                        set_layout(None);
+                        drop_layout();
                         return;
                     }
                 }
@@ -206,13 +239,10 @@ fn spawn_layout_reader(mut stream: UnixStream) {
     }
 }
 
-/// True from a SHOW until the next HIDE, so a LAYOUT arriving after the
-/// switcher closed isn't installed.
-static SHOWING: AtomicBool = AtomicBool::new(false);
-
 enum HudMsg {
     Show {
         display_id: u32,
+        seq: u32,
         cursor: u16,
         apps: Vec<(i32, String)>,
     },
@@ -247,9 +277,15 @@ fn sender() -> &'static SyncSender<HudMsg> {
                     let Some(s) = guard.as_mut() else { continue };
                     if s.write_all(&encode(&msg)).is_err() {
                         // A partial frame may have gone out, so the stream can't
-                        // be trusted again; the helper exits on end-of-file.
+                        // be trusted again. Shut the socket down rather than
+                        // just dropping it: the layout reader holds a clone of
+                        // the fd, so a drop alone wouldn't give the helper its
+                        // end-of-file (it would stay up, possibly blocked
+                        // mid-frame with the panel showing). This also ends
+                        // the reader.
+                        let _ = s.shutdown(Shutdown::Both);
                         *guard = None;
-                        set_layout(None);
+                        drop_layout();
                     }
                 }
             })
@@ -263,11 +299,13 @@ fn encode(msg: &HudMsg) -> Vec<u8> {
     match msg {
         HudMsg::Show {
             display_id,
+            seq,
             cursor,
             apps,
         } => {
             b.push(1);
             b.extend_from_slice(&display_id.to_be_bytes());
+            b.extend_from_slice(&seq.to_be_bytes());
             b.extend_from_slice(&cursor.to_be_bytes());
             let count = u16::try_from(apps.len()).unwrap_or(u16::MAX);
             b.extend_from_slice(&count.to_be_bytes());
@@ -289,24 +327,19 @@ fn encode(msg: &HudMsg) -> Vec<u8> {
 }
 
 fn send(msg: HudMsg) {
-    let is_show = matches!(msg, HudMsg::Show { .. });
-    if is_show {
-        SHOWS_SENT.fetch_add(1, Ordering::AcqRel);
-    }
     // try_send: never block the caller; drop if the worker is backed up.
-    if sender().try_send(msg).is_err() && is_show {
-        SHOWS_SENT.fetch_sub(1, Ordering::AcqRel);
-    }
+    let _ = sender().try_send(msg);
 }
 
 /// Show the switcher with `apps` (pid + display name) selecting `cursor`, centered
 /// on the captured display (see [`set_display_id`]).
 pub fn show(apps: Vec<(i32, String)>, cursor: usize) {
     // The old layout no longer describes the screen; the helper reports the new one.
-    SHOWING.store(true, Ordering::Release);
-    set_layout(None);
+    let seq = next_seq();
+    set_showing(seq);
     send(HudMsg::Show {
         display_id: crate::virtual_display::current_id(DISPLAY_ID.load(Ordering::Relaxed)),
+        seq,
         cursor: u16::try_from(cursor).unwrap_or(0),
         apps,
     });
@@ -321,8 +354,7 @@ pub fn advance(cursor: usize) {
 
 /// Hide the overlay (session committed / no candidates).
 pub fn hide() {
-    SHOWING.store(false, Ordering::Release);
-    set_layout(None);
+    set_showing(0);
     send(HudMsg::Hide);
 }
 
@@ -337,6 +369,7 @@ mod tests {
     #[test]
     fn hit_finds_the_icon_the_panel_or_nothing() {
         let l = Layout {
+            seq: 1,
             panel: rect(100.0, 200.0, 300.0, 120.0),
             cells: vec![
                 (11, rect(120.0, 220.0, 80.0, 80.0)),
@@ -363,6 +396,7 @@ mod tests {
     #[test]
     fn read_layout_decodes_the_helpers_message() {
         let mut b = vec![0x81];
+        b.extend_from_slice(&77u32.to_be_bytes());
         put_rect(&mut b, [10.0, 20.0, 300.0, 120.5]);
         b.extend_from_slice(&2u16.to_be_bytes());
         b.extend_from_slice(&(-7i32).to_be_bytes());
@@ -370,6 +404,7 @@ mod tests {
         b.extend_from_slice(&1234i32.to_be_bytes());
         put_rect(&mut b, [118.0, 40.0, 80.0, 80.0]);
         let l = read_layout(&mut b.as_slice()).unwrap().unwrap();
+        assert_eq!(l.seq, 77);
         assert_eq!(l.panel, rect(10.0, 20.0, 300.0, 120.5));
         assert_eq!(
             l.cells,
@@ -386,10 +421,42 @@ mod tests {
             .unwrap()
             .is_none());
         let mut b = vec![0x81];
+        b.extend_from_slice(&1u32.to_be_bytes());
         put_rect(&mut b, [0.0; 4]);
         b.extend_from_slice(&u16::MAX.to_be_bytes());
         assert!(read_layout(&mut b.as_slice()).unwrap().is_none());
         // Truncated mid-message.
         assert!(read_layout(&mut [0x81u8, 0, 0].as_slice()).is_err());
+    }
+
+    fn layout(seq: u32) -> Layout {
+        Layout {
+            seq,
+            panel: rect(0.0, 0.0, 10.0, 10.0),
+            cells: vec![(5, rect(0.0, 0.0, 10.0, 10.0))],
+        }
+    }
+
+    /// Only the answer to the SHOW on screen is installed; a lost LAYOUT
+    /// doesn't block the next one; a hide drops it. (One test: ON_SCREEN is
+    /// process-global.)
+    #[test]
+    fn layouts_follow_the_show_on_screen() {
+        set_showing(3);
+        offer_layout(layout(2)); // answers an older SHOW
+        assert_eq!(hit_test(5.0, 5.0), None);
+        offer_layout(layout(3));
+        assert_eq!(hit_test(5.0, 5.0), Some(Hit::App(5)));
+        // SHOW 4's LAYOUT is lost; SHOW 5's still counts.
+        set_showing(4);
+        assert_eq!(hit_test(5.0, 5.0), None);
+        set_showing(5);
+        offer_layout(layout(5));
+        assert_eq!(hit_test(5.0, 5.0), Some(Hit::App(5)));
+        // Hidden: nothing installed, even an answer to the last SHOW.
+        set_showing(0);
+        assert_eq!(hit_test(5.0, 5.0), None);
+        offer_layout(layout(5));
+        assert_eq!(hit_test(5.0, 5.0), None);
     }
 }

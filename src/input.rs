@@ -351,6 +351,20 @@ fn should_remap_click(remap_on: bool, ctrl: bool, cmd: bool, alt: bool, excluded
     remap_on && ctrl && !cmd && !alt && !excluded
 }
 
+/// A left-button event against the app-switcher HUD click latch: whether to
+/// swallow it, and the latch afterwards. A down on the switcher is swallowed
+/// and latched so its up is swallowed too. Any other down clears the latch, so
+/// a latch left by a lost up can't swallow a normal click's up (which would
+/// leave the button held on the Mac). An up is swallowed iff latched.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn switcher_click_step(latched: bool, down: bool, on_switcher: bool) -> (bool, bool) {
+    match (down, on_switcher) {
+        (true, true) => (true, true),
+        (true, false) => (false, false),
+        (false, _) => (latched, false),
+    }
+}
+
 /// Does a button-down bring the app under the cursor to the front? Only a
 /// plain left click does: right/middle clicks open menus in place, Cmd+click
 /// on a background window acts on it without activating its app, and
@@ -505,8 +519,8 @@ mod coord_tests {
     use super::{
         ainput_wheel_units, is_remappable_shortcut, layout_route, map_client_to_display,
         map_display_to_client, remove_switcher_selection, resync_plan, scroll_lines,
-        should_alt_q_quit, should_remap_click, wheel_delta, HeldKeys, LayoutRoute, ResyncPlan,
-        ResyncTrigger,
+        should_alt_q_quit, should_remap_click, switcher_click_step, wheel_delta, HeldKeys,
+        LayoutRoute, ResyncPlan, ResyncTrigger,
     };
 
     #[test]
@@ -793,6 +807,19 @@ mod coord_tests {
         assert!(!should_remap_click(true, true, false, false, true));
         // The one remapping case.
         assert!(should_remap_click(true, true, false, false, false));
+    }
+
+    #[test]
+    fn switcher_click_latch_never_swallows_a_normal_clicks_up() {
+        // A click on the switcher: down and up both swallowed.
+        assert_eq!(switcher_click_step(false, true, true), (true, true));
+        assert_eq!(switcher_click_step(true, false, false), (true, false));
+        // The up after a switcher click was lost: the next normal down goes
+        // through and clears the latch, so its own up isn't swallowed.
+        assert_eq!(switcher_click_step(true, true, false), (false, false));
+        assert_eq!(switcher_click_step(false, false, false), (false, false));
+        // An up arriving over the switcher with no latch goes through.
+        assert_eq!(switcher_click_step(false, false, true), (false, false));
     }
 
     fn approx(a: f64, b: f64) -> bool {
@@ -2590,17 +2617,19 @@ mod macos {
             // switcher. The click is swallowed, down and up, so it never
             // reaches the window under the panel.
             if matches!(button, CGMouseButton::Left) {
-                if down {
-                    if let Some(hit) = crate::switcher_hud::hit_test(self.last_x, self.last_y) {
-                        if cycle_session_active() {
-                            self.switcher_click = true;
-                            if let crate::switcher_hud::Hit::App(pid) = hit {
-                                select_cycle_pid(pid, true);
-                            }
-                            return;
-                        }
-                    }
-                } else if std::mem::take(&mut self.switcher_click) {
+                let hit = if down {
+                    crate::switcher_hud::hit_test(self.last_x, self.last_y)
+                        .filter(|_| cycle_session_active())
+                } else {
+                    None
+                };
+                let (swallow, latch) =
+                    super::switcher_click_step(self.switcher_click, down, hit.is_some());
+                self.switcher_click = latch;
+                if let Some(crate::switcher_hud::Hit::App(pid)) = hit {
+                    select_cycle_pid(pid, true);
+                }
+                if swallow {
                     return;
                 }
             }
