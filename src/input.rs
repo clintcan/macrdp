@@ -4592,6 +4592,13 @@ mod macos {
             );
         };
 
+        // Only a real window counts. Finder reports its DESKTOP (an
+        // AXScrollArea) as AXFocusedWindow and lists it in AXWindows, so with
+        // no Finder window open we "raised" the desktop and never reopened
+        // Finder: switching to it showed nothing and it didn't take focus.
+        let is_real_window = |win: *mut c_void| unsafe {
+            ax_string_attr(win, "AXRole").as_deref() == Some("AXWindow")
+        };
         let mut raised_via: &str = "none";
         // Single-window attributes first (own a +1 retain → release after use).
         for attr in ["AXFocusedWindow", "AXMainWindow"] {
@@ -4601,13 +4608,18 @@ mod macos {
                 AXUIElementCopyAttributeValue(app_ref, a.as_concrete_TypeRef().cast(), &mut win)
             };
             if err == AX_ERROR_SUCCESS && !win.is_null() {
-                raise_and_main(win as *mut c_void);
+                let real = is_real_window(win as *mut c_void);
+                if real {
+                    raise_and_main(win as *mut c_void);
+                }
                 unsafe { CFRelease(win.cast()) };
-                raised_via = attr;
-                break;
+                if real {
+                    raised_via = attr;
+                    break;
+                }
             }
         }
-        // Fall back to the first window in AXWindows. Array elements are
+        // Fall back to the first real window in AXWindows. Array elements are
         // borrowed (not retained), so raise while the array is still alive.
         if raised_via == "none" {
             let a = CFString::new("AXWindows");
@@ -4616,11 +4628,13 @@ mod macos {
                 AXUIElementCopyAttributeValue(app_ref, a.as_concrete_TypeRef().cast(), &mut arr)
             };
             if err == AX_ERROR_SUCCESS && !arr.is_null() {
-                if unsafe { CFArrayGetCount(arr.cast()) } > 0 {
-                    let w = unsafe { CFArrayGetValueAtIndex(arr.cast(), 0) };
-                    if !w.is_null() {
+                let n = unsafe { CFArrayGetCount(arr.cast()) };
+                for i in 0..n {
+                    let w = unsafe { CFArrayGetValueAtIndex(arr.cast(), i) };
+                    if !w.is_null() && is_real_window(w as *mut c_void) {
                         raise_and_main(w as *mut c_void);
-                        raised_via = "AXWindows[0]";
+                        raised_via = "AXWindows";
+                        break;
                     }
                 }
                 unsafe { CFRelease(arr.cast()) };
@@ -4644,7 +4658,20 @@ mod macos {
         // through* don't pop windows; only fires when no window was found, so
         // apps that already surfaced one are untouched. `open` re-launches a
         // since-died bundle, but the user is switching *to* it, so that's fine.
-        if raised_via == "none" && reopen_if_windowless {
+        // Finder is the exception: its desktop is what native Cmd+Tab shows
+        // when no Finder window is open, so it's activated in place instead —
+        // a reopen would open a new window. AXFrontmost above silently fails
+        // on a windowless Finder, hence the SkyLight call.
+        let windowless_finder = raised_via == "none"
+            && reopen_if_windowless
+            && bundle_id.as_deref() == Some("com.apple.finder")
+            && crate::virtual_display::activate_without_windows(pid);
+        if windowless_finder {
+            debug!(
+                pid,
+                "ax_make_frontmost: activated windowless Finder without a window"
+            );
+        } else if raised_via == "none" && reopen_if_windowless {
             if let Some(b) = &bundle_id {
                 let _ = std::process::Command::new("/usr/bin/open")
                     .args(["-b", b])
@@ -4777,16 +4804,26 @@ mod macos {
             unsafe { CFRelease(app_ref as *const c_void) };
             return false;
         }
-        let count = unsafe { CFArrayGetCount(windows.cast()) };
-        if count < 2 {
+        // Real windows only: Finder lists its desktop (an AXScrollArea) in
+        // AXWindows, which would be a dead step in the cycle.
+        let raw_count = unsafe { CFArrayGetCount(windows.cast()) };
+        let current: Vec<AxRef> = (0..raw_count)
+            .map(|i| unsafe { CFArrayGetValueAtIndex(windows.cast(), i) })
+            .filter(|w| {
+                !w.is_null()
+                    && unsafe { ax_string_attr(*w as *mut c_void, "AXRole") }.as_deref()
+                        == Some("AXWindow")
+            })
+            .map(AxRef::retain)
+            .collect();
+        unsafe { CFRelease(windows.cast()) };
+        if current.len() < 2 {
             debug!(
                 pid,
-                count, "ax_cycle_windows_of_front: app has <2 windows — nothing to cycle"
+                count = current.len(),
+                "ax_cycle_windows_of_front: app has <2 windows — nothing to cycle"
             );
-            unsafe {
-                CFRelease(windows.cast());
-                CFRelease(app_ref as *const c_void);
-            }
+            unsafe { CFRelease(app_ref as *const c_void) };
             return false;
         }
 
@@ -4806,9 +4843,6 @@ mod macos {
         // raising the next z-order window puts it in front, so the following
         // press stepped straight back — Cmd+` ping-ponged between the top two
         // windows. Native macOS keeps a fixed order and visits every window.
-        let current: Vec<AxRef> = (0..count)
-            .map(|i| AxRef::retain(unsafe { CFArrayGetValueAtIndex(windows.cast(), i) }))
-            .collect();
         let ax_eq = |a: &AxRef, b: &AxRef| unsafe { CFEqual(a.0, b.0) } != 0;
         let mut order_guard = WINDOW_CYCLE_ORDER.lock().unwrap_or_else(|e| e.into_inner());
         let stored = match order_guard.take() {
@@ -4883,10 +4917,7 @@ mod macos {
             "ax_cycle_windows_of_front"
         );
 
-        unsafe {
-            CFRelease(windows.cast());
-            CFRelease(app_ref as *const c_void);
-        }
+        unsafe { CFRelease(app_ref as *const c_void) };
         raise_err == AX_ERROR_SUCCESS
     }
 
@@ -5462,10 +5493,10 @@ mod macos {
     }
 }
 
-/// Probe whether this process has Accessibility (AX) permission, prompting if
-/// not. Without it, posted CGEvents are silently dropped by the WindowServer.
+/// Only explicit requests should present the system Accessibility dialog.
+/// A passive check uses the no-options API and never asks for permission.
 #[cfg(target_os = "macos")]
-pub fn ensure_accessibility_access() -> bool {
+pub fn accessibility_access(prompt: bool) -> bool {
     use core_foundation::base::TCFType;
     use core_foundation::boolean::CFBoolean;
     use core_foundation::dictionary::CFDictionary;
@@ -5474,7 +5505,12 @@ pub fn ensure_accessibility_access() -> bool {
 
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
+        fn AXIsProcessTrusted() -> bool;
         fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
+    }
+
+    if !prompt {
+        return unsafe { AXIsProcessTrusted() };
     }
 
     // kAXTrustedCheckOptionPrompt — passing true makes macOS surface the
@@ -5483,9 +5519,4 @@ pub fn ensure_accessibility_access() -> bool {
     let value = CFBoolean::true_value();
     let opts = CFDictionary::from_CFType_pairs(&[(key, value)]);
     unsafe { AXIsProcessTrustedWithOptions(opts.as_concrete_TypeRef().cast()) }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn ensure_accessibility_access() -> bool {
-    true
 }

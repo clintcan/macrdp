@@ -95,6 +95,36 @@ pub(super) fn screen_is_locked() -> Option<bool> {
     }
 }
 
+/// Bring process `pid` to the front WITHOUT asking it to open a window:
+/// SkyLight's `_SLPSSetFrontProcessWithOptions(psn, 0, kCPSNoWindows)`, the
+/// call window managers (yabai, AltTab) use. It exists for Finder with no
+/// window open: `AXFrontmost` returns success on it and changes nothing
+/// (measured 2026-12-12 against `lsappinfo front`; `NSWorkspace` read
+/// stale), and the LaunchServices reopen opens a new window, which native
+/// Cmd+Tab doesn't. `GetProcessForPID` (deprecated, still exported from
+/// HIServices) supplies the PSN. Returns false if either symbol is gone or
+/// either call fails, so the caller can fall back.
+pub(super) fn activate_without_windows(pid: libc::pid_t) -> bool {
+    #[repr(C)]
+    struct Psn {
+        high: u32,
+        low: u32,
+    }
+    const K_CPS_NO_WINDOWS: u32 = 0x400;
+    unsafe {
+        let rtld_default = -2isize as *mut c_void;
+        let get = libc::dlsym(rtld_default, c"GetProcessForPID".as_ptr());
+        let set = libc::dlsym(rtld_default, c"_SLPSSetFrontProcessWithOptions".as_ptr());
+        if get.is_null() || set.is_null() {
+            return false;
+        }
+        let get: unsafe extern "C" fn(libc::pid_t, *mut Psn) -> i32 = std::mem::transmute(get);
+        let set: unsafe extern "C" fn(*mut Psn, u32, u32) -> i32 = std::mem::transmute(set);
+        let mut psn = Psn { high: 0, low: 0 };
+        get(pid, &mut psn) == 0 && set(&mut psn, 0, K_CPS_NO_WINDOWS) == 0
+    }
+}
+
 /// `CGSConfigureDisplayEnabled(config, display, enabled)` — undocumented
 /// SkyLight symbol re-exported from CoreGraphics on macOS 26. Called
 /// between `CGBeginDisplayConfiguration` / `CGCompleteDisplayConfiguration`

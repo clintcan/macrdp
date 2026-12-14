@@ -43,9 +43,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var plistURL: URL { home.appendingPathComponent("Library/LaunchAgents/\(label).plist") }
 
     var timer: Timer?
+    private var appearanceObservation: NSKeyValueObservation?
 
     /// The tabbed Settings window (SettingsWindow.swift); nil while closed.
     var settingsWindowController: SettingsWindowController?
+    var setupWindowController: SetupWindowController?
+    lazy var setupModel = SetupModel(controller: self)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory) // menu-bar only, no Dock icon
@@ -59,8 +62,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
         rebuildMenu()
         refreshGlyph()
+        if Bundle.main.url(forResource: "macrdp-icon", withExtension: "png") != nil {
+            appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.initial, .new]) { app, _ in
+                let dark = app.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                app.applicationIconImage = AdaptiveAppIcon.image(for: Bundle.main.bundleURL, dark: dark)
+            }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             self?.refreshGlyph()
+            self?.setupModel.monitor()
         }
         // Bring an installed agent's plist up to date (e.g. add ProcessType).
         // No reload: that would end a connected session. launchd reads the new
@@ -69,7 +79,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
            let serverApp = locateServerApp() {
             installLaunchAgent(serverApp: serverApp)
         }
-                // After the status item is up, so the welcome's "Show Menu" can open it.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(settingsClosed(_:)),
+            name: NSWorkspace.didDeactivateApplicationNotification, object: nil)
+        // Route explicit launches and reopens using the same permission report.
         DispatchQueue.main.async { [weak self] in
             self?.showFirstLaunchWelcomeIfNeeded()
             self?.offerSmartcardHandlerUpdateIfNeeded()
@@ -93,6 +106,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func refreshGlyph() {
         let st = agentState()
+        setupModel.refresh(pid: st.pid)
         let running = st.pid != nil
         // Dim the menu-bar icon when the server isn't running so state is
         // glanceable without opening the menu.
@@ -117,21 +131,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let data = (try? h.readToEnd()) ?? Data()
         return (String(data: data, encoding: .utf8) ?? "")
             .split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-    }
-
-    /// Latest TCC grant state the server logged (nil = not seen in recent log).
-    /// The server logs "<X> permission already granted" / "<X> permission NOT
-    /// granted" at startup; we can't query another process's TCC directly.
-    func permissionStatus() -> (screen: Bool?, accessibility: Bool?) {
-        var screen: Bool?
-        var ax: Bool?
-        for line in logTail() { // later lines win → most recent startup
-            if line.contains("Screen Recording permission already granted") { screen = true } else if line
-                .contains("Screen Recording permission NOT granted") { screen = false }
-            if line.contains("Accessibility permission already granted") { ax = true } else if line
-                .contains("Accessibility permission NOT granted") { ax = false }
-        }
-        return (screen, ax)
     }
 
     /// Why the server is waiting for a password, from its auth-status file
@@ -190,7 +189,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
 
         // Show the tabbed Settings window (where all the config options now live).
-        menu.addItem(item("Show macrdp…", #selector(showSettings)))
+        menu.addItem(item("Show macrdp…", #selector(openControllerWindow)))
+        let snapshot = setupModel.store.read(pid: st.pid)
+        let setup = item(SetupText.guide, #selector(showSetupGuide))
+        if let snapshot, !snapshot.screen || !snapshot.accessibility || snapshot.restartNeeded {
+            setup.image = NSImage(systemSymbolName: "exclamationmark.circle", accessibilityDescription: SetupText.attention)
+        }
+        menu.addItem(setup)
         menu.addItem(.separator())
 
         let running = st.pid != nil
@@ -227,19 +232,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard promptAndStorePassword() else { return } // user cancelled
         }
         ensureConfigExists()
-        let firstInstall = !FileManager.default.fileExists(atPath: plistURL.path)
         // An older plist (e.g. one without ProcessType) is brought up to date
         // here, where the user asked for a (re)start anyway. The launch-time
         // rewrite (applicationDidFinishLaunching) leaves launchd on its loaded
         // copy, so reload too when the loaded agent still runs as a daemon.
-        let changed = installLaunchAgent(serverApp: serverApp)
-        if !firstInstall && (changed || loadedAsDaemon()) {
-            reloadAgent()
-        }
-        ensureLoaded()
-        _ = run("/bin/launchctl", ["kickstart", "-k", service])
+        loadAndStart(serverApp: serverApp)
         refreshGlyph()
-        if firstInstall { remindPermissions() }
+        setupModel.monitor()
     }
 
     @objc func stop() {
@@ -248,6 +247,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func restart() { start() }
+
+    private func loadAndStart(serverApp: URL) {
+        let changed = installLaunchAgent(serverApp: serverApp)
+        let previous = agentState()
+        let reload = previous.loaded && (changed || loadedAsDaemon())
+        if reload { reloadAgent() } else { ensureLoaded() }
+        _ = run("/bin/launchctl", FirstLaunch.startArguments(
+            service: service, running: previous.pid != nil, reloaded: reload))
+    }
 
     func ensureLoaded() {
         guard !agentState().loaded, FileManager.default.fileExists(atPath: plistURL.path) else { return }
@@ -284,9 +292,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return 1
         }
         ensureConfigExists()
-        if installLaunchAgent(serverApp: serverApp) || loadedAsDaemon() { reloadAgent() }
-        ensureLoaded()
-        _ = run("/bin/launchctl", ["kickstart", "-k", service])
+        loadAndStart(serverApp: serverApp)
         print("installed: \(plistURL.path) -> \(serverApp.path)")
         if !hasKeychainPassword() {
             print("note: Keychain password not set — store it with:")
@@ -439,18 +445,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch {
             return nil
         }
-    }
-
-    func remindPermissions() {
-        let a = NSAlert()
-        a.messageText = "Grant macrdp two permissions"
-        a.informativeText = "macrdp needs Screen Recording (to share the display) and "
-            + "Accessibility (to forward keyboard/mouse). Enable macrdp.app in System "
-            + "Settings → Privacy & Security, then it'll work."
-        a.addButton(withTitle: "Open Privacy Settings")
-        a.addButton(withTitle: "Later")
-        NSApp.activate(ignoringOtherApps: true)
-        if a.runModal() == .alertFirstButtonReturn { openScreenRecording() }
     }
 
     func alert(style: NSAlert.Style, _ message: String, _ info: String) {
@@ -794,6 +788,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ("hungarian", "Hungarian"),
     ]
 
+    /// Include loopback clients and use the actual listener, even if config.env
+    /// was edited after launch. Defer on an inconclusive process inspection.
+    func hasActiveDesktop(pid: Int) -> Bool {
+        let result = run("/usr/sbin/lsof", ["-nP", "-a", "-p", String(pid), "-iTCP", "-Fn"])
+        return result.code != 0 || Self.hasInboundConnection(result.stdout)
+    }
+
+    static func hasInboundConnection(_ listing: String) -> Bool {
+        let endpoints = listing.split(separator: "\n").filter { $0.hasPrefix("n") }.map { $0.dropFirst() }
+        let ports = Set(endpoints.filter { !$0.contains("->") }.compactMap { $0.split(separator: ":").last })
+        guard !ports.isEmpty else { return true }
+        return endpoints.contains {
+            guard let arrow = $0.range(of: "->"), let port = $0[..<arrow.lowerBound].split(separator: ":").last else { return false }
+            return ports.contains(port)
+        }
+    }
+
     /// Re-exec the agent so config.env changes take effect, if it's running.
     func applyIfRunning() {
         if agentState().pid != nil {
@@ -808,15 +819,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         NSWorkspace.shared.open(logURL)
     }
-    @objc func openScreenRecording() {
-        openURL("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-    }
-    @objc func openAccessibility() {
-        openURL("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-    }
     @objc func quit() { NSApp.terminate(nil) }
-
-    func openURL(_ s: String) { if let u = URL(string: s) { NSWorkspace.shared.open(u) } }
 
     // MARK: - config.env IO
 
@@ -912,6 +915,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 let cliArgs = CommandLine.arguments
 if cliArgs.contains("--install-agent") || cliArgs.contains("--print-paths") {
     exit(AppController().runHeadless(cliArgs))
+}
+// Render fixed, non-user samples. Never open the guide or start a server.
+if let i = cliArgs.firstIndex(of: "--render-setup"), i + 1 < cliArgs.count {
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    exit(ScreenshotRenderer.setup(dir: cliArgs[i + 1], controller: AppController()))
 }
 // The user manual's screenshots (docs/user-manual.md), drawn offscreen.
 if let i = cliArgs.firstIndex(of: "--render-screenshots"), i + 1 < cliArgs.count {
