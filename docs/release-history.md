@@ -4,9 +4,23 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
-## Unreleased
+## v0.18.0 — guided permission setup, a sharp picture on phones, and a session-only microphone
 
-In mirror mode macrdp can now listen before Screen Recording is granted. Clients may authenticate and then receive "insufficient privileges" until macrdp.app has access. The controller can guide setup while the server runs. When a restart is needed to apply both grants, automatic restart waits for the remote desktop and display cleanup to finish.
+A feature release.
+
+- **Guided permission setup (#376, thanks @wakewon).** The controller now walks you through Screen Recording and Accessibility in a Setup Guide, shows whether each is granted, and opens the right System Settings pane. When you grant one while the server runs, the server restarts by itself once nothing is connected (only when it runs as the LaunchAgent). In mirror mode macrdp now starts listening before Screen Recording is granted: a client can sign in and is then refused with "insufficient privileges" until macrdp.app has access, and a startup warning says so. If capture is refused with an ambiguous error, macrdp checks both grants in a fresh process and allows one verified retry instead of blocking until restart; audio stays off during that one attempt.
+- **A sharp picture on iPhone and other small clients without H.264 (#373, thanks @antonmos).** Clients that decline H.264 get BGRA capture (no colour-format round trip) and, on a small client, the virtual display runs 1:1 at the session size instead of being scaled from a HiDPI mode.
+- **Show "macrdp Microphone" only during a session (#380, #374 microphone half).** An opt-in switch under Settings › Media › Microphone: the device is then listed only while a client redirects its microphone (or an app still records from it), so it doesn't clutter device pickers when nobody is connected. It applies at once; update the microphone driver (Settings › Media) to get it.
+- **Light and dark app icons (#375, thanks @wakewon).** The app icons follow macOS's icon style; with the default style the Dock and Finder show a new light icon, and the familiar navy one with the dark style.
+- **Clipboard stall warnings (#381, thanks @antonmos, and #384).** When an RDP client stops answering clipboard requests (seen with Windows App for macOS), macrdp now says so in the log instead of failing silently. Log-only; clipboard behaviour is unchanged.
+- **Alt+Tab or Cmd+Tab to Finder with no window open brings Finder forward (#382, thanks @antonmos)**, as native Cmd+Tab does, instead of leaving the previous app in front. Window cycling (Cmd+`) no longer stops on Finder's desktop.
+
+**Verified before release**
+
+- fmt, clippy (stable and nightly) and all 646 tests run locally on macOS, plus the controller's 20 Swift tests; CI green on Linux and macOS for every PR.
+- #376 live on a MacBook: Setup Guide state, a normal connection, Screen Recording revoked (sign-in, then refused) and re-granted (exactly one automatic restart per grant, only while idle), and a connection afterwards.
+- #380 live on a MacBook: the device hides and reappears with a session, stays while an app records, survives a Core Audio restart, and another account can't change the setting.
+- #373 and #382 confirmed live by their author; #375's icons built and checked with Xcode 27.
 
 ## v0.17.1 — sound on every connection, and video that recovers after congestion
 
