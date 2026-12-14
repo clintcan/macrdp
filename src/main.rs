@@ -911,8 +911,9 @@ struct Args {
     /// Show a visual app-switcher overlay (icon row) on the remote during Cmd+Tab
     /// / Option+Tab, like macOS's native switcher. Off by default. macrdp spawns a
     /// small helper process that draws a real on-screen panel; ScreenCaptureKit
-    /// captures it, so the client sees it. The switch behaves identically with or
-    /// without this — it only adds the HUD. macOS-only.
+    /// captures it, so the client sees it. With it, a Tab press only moves the
+    /// highlight and the app switches once, on release (like native Cmd+Tab);
+    /// without it, every press switches to the app it lands on. macOS-only.
     #[arg(long = "app-switcher-hud")]
     app_switcher_hud: bool,
 
