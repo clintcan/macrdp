@@ -82,12 +82,6 @@ then delete; promote a parked item to *In flight* when work actually starts.
   at the remote screen's right edge, all four hot corners work, and both stay so after the client
   resizes the window. Unverified: an auto-hidden menu bar.
 
-- [ ] **Controller: Display captions are cut off with "…" (2026-11-28).** In the Display section's
-  grouped form (its Picker rows make the form lay rows out single-line), long captions truncate.
-  `.fixedSize(horizontal: false, vertical: true)` makes them wrap but the last row then overflows
-  its box (the form under-measures it); tried and reverted. Needs another layout (for example the
-  caption as the toggle's second line, or a footer).
-
 - [ ] **Check v0.12.0's new settings live on the mini.** Released 2026-11-27 after a clean 54 h soak
   of v0.11.2; the mini runs it (`VD_HIDPI=auto`, `MAIN_DISPLAY_WHILE_CONNECTED=1`, `RUST_LOG=info`;
   rollback: `~/macrdp-0.11.2-apps-bak`, `~/com.clintcan.macrdp.plist.pre-v0.12.0.bak`,
