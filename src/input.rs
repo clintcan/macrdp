@@ -3697,10 +3697,108 @@ mod macos {
         super::APP_SWITCHER_HUD.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Holds the newest value put in it; a put replaces one not yet taken.
+    /// The switcher's activation queue: only the app the user is on NOW is
+    /// worth activating, so a press that comes in while an earlier activation
+    /// is still running replaces any older one still waiting.
+    struct LatestSlot<T> {
+        value: std::sync::Mutex<Option<T>>,
+        ready: std::sync::Condvar,
+    }
+
+    impl<T> LatestSlot<T> {
+        const fn new() -> Self {
+            Self {
+                value: std::sync::Mutex::new(None),
+                ready: std::sync::Condvar::new(),
+            }
+        }
+
+        /// Store `v`, returning the value it replaced (if one was waiting).
+        fn put(&self, v: T) -> Option<T> {
+            let mut g = self.value.lock().unwrap_or_else(|e| e.into_inner());
+            let replaced = g.replace(v);
+            self.ready.notify_one();
+            replaced
+        }
+
+        /// Block until a value is there, and take it.
+        fn take(&self) -> T {
+            let mut g = self.value.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(v) = g.take() {
+                    return v;
+                }
+                g = self.ready.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
+
+    /// A switcher activation waiting for the activation thread.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct ActivationRequest {
+        pid: libc::pid_t,
+        landing: bool,
+    }
+
+    static ACTIVATION_REQUEST: LatestSlot<ActivationRequest> = LatestSlot::new();
+    static ACTIVATION_THREAD: std::sync::Once = std::sync::Once::new();
+    static ACTIVATION_THREAD_RUNNING: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    /// Activate a switcher target on the activation thread, not here. Every AX
+    /// call is a round trip into the target app, so an app that is busy (or
+    /// hung) used to hold up the input path, and every key and mouse event
+    /// behind it, until the call timed out. Requests are handled one at a time
+    /// in order, and a newer one replaces any still waiting.
+    fn activate_cycle_target(target_pid: libc::pid_t, landing: bool) {
+        ACTIVATION_THREAD.call_once(|| {
+            let spawned = std::thread::Builder::new()
+                .name("macrdp-switcher-activate".into())
+                .spawn(|| loop {
+                    let req = ACTIVATION_REQUEST.take();
+                    // A panic here would end the thread while
+                    // ACTIVATION_THREAD_RUNNING stays true, and the switcher
+                    // would never activate an app again. Log it and go on.
+                    let run =
+                        std::panic::AssertUnwindSafe(|| run_cycle_activation(req.pid, req.landing));
+                    if std::panic::catch_unwind(run).is_err() {
+                        tracing::error!(
+                            pid = req.pid,
+                            "app switcher: activating the app panicked; skipped it"
+                        );
+                    }
+                });
+            match spawned {
+                Ok(_) => {
+                    ACTIVATION_THREAD_RUNNING.store(true, std::sync::atomic::Ordering::Release)
+                }
+                Err(e) => warn!(
+                    error = %e,
+                    "app switcher: couldn't start the activation thread; activating inline"
+                ),
+            }
+        });
+        if !ACTIVATION_THREAD_RUNNING.load(std::sync::atomic::Ordering::Acquire) {
+            run_cycle_activation(target_pid, landing);
+            return;
+        }
+        if let Some(old) = ACTIVATION_REQUEST.put(ActivationRequest {
+            pid: target_pid,
+            landing,
+        }) {
+            debug!(
+                skipped_pid = old.pid,
+                pid = target_pid,
+                "app switcher: a newer selection replaced an activation still waiting"
+            );
+        }
+    }
+
     /// AX-activate a switcher target and keep the front-app bookkeeping that
     /// `effective_front_pid` relies on. `landing` = this is the app the user
     /// released on (reopen it if windowless, always un-minimize it).
-    fn activate_cycle_target(target_pid: libc::pid_t, landing: bool) {
+    fn run_cycle_activation(target_pid: libc::pid_t, landing: bool) {
         // Capture workspace's current value the first time we're about to make it
         // go stale. After an AX activation, `frontmostApplication()` keeps
         // returning whatever it returns *right now*, and that's the value
@@ -4258,6 +4356,13 @@ mod macos {
     }
 
     const AX_ERROR_SUCCESS: i32 = 0;
+    /// kAXErrorCannotComplete: among other things, the target app didn't
+    /// answer within the messaging timeout.
+    const AX_ERROR_CANNOT_COMPLETE: i32 = -25204;
+    /// How long one AX call made by the app switcher waits for the target app
+    /// (macOS's default is 6 s). An app that takes longer is busy or hung, and
+    /// waiting longer only delays the next switch.
+    const SWITCHER_AX_TIMEOUT_SECS: f32 = 0.25;
     const AX_ERROR_ILLEGAL_ARGUMENT: i32 = -25201; // close enough — only used for null guard
 
     // Shared AX FFI surface used by the activation/window-cycling
@@ -4275,6 +4380,10 @@ mod macos {
     extern "C" {
         fn AXUIElementCreateApplication(pid: libc::pid_t) -> *mut std::ffi::c_void;
         fn AXUIElementCreateSystemWide() -> *mut std::ffi::c_void;
+        fn AXUIElementSetMessagingTimeout(
+            element: *mut std::ffi::c_void,
+            timeout_in_seconds: f32,
+        ) -> i32;
         fn AXUIElementGetPid(element: *mut std::ffi::c_void, pid: *mut libc::pid_t) -> i32;
         fn AXUIElementCopyElementAtPosition(
             application: *mut std::ffi::c_void,
@@ -4495,6 +4604,9 @@ mod macos {
         if app_ref.is_null() {
             return AX_ERROR_ILLEGAL_ARGUMENT;
         }
+        // A timeout set on an element covers only calls made on that element,
+        // so each window element below gets its own.
+        unsafe { AXUIElementSetMessagingTimeout(app_ref, SWITCHER_AX_TIMEOUT_SECS) };
 
         // Native Cmd+Tab unhides a hidden (Cmd+H) app when you switch to it.
         // AXFrontmost activates the process/menu bar but does NOT surface a
@@ -4515,6 +4627,7 @@ mod macos {
 
         let frontmost_attr = CFString::from_static_string("AXFrontmost");
         let true_val = CFBoolean::true_value();
+        let frontmost_started = Instant::now();
         let frontmost_err = unsafe {
             AXUIElementSetAttributeValue(
                 app_ref,
@@ -4522,6 +4635,24 @@ mod macos {
                 true_val.as_CFTypeRef() as CFTypeRef,
             )
         };
+        // Only a failure that took (nearly) the whole timeout is the app not
+        // answering; kAXErrorCannotComplete can also come back at once for other
+        // reasons, which shouldn't skip the window handling below.
+        let timed_out = frontmost_err == AX_ERROR_CANNOT_COMPLETE
+            && frontmost_started.elapsed().as_secs_f32() >= SWITCHER_AX_TIMEOUT_SECS * 0.8;
+        if timed_out {
+            // The app didn't answer in time: it's busy or hung. The request was
+            // delivered, so it may still come forward once it catches up, but
+            // every window call below would wait out the timeout too, and a
+            // reopen would only queue more work for it, so stop here.
+            warn!(
+                pid,
+                timeout_ms = (SWITCHER_AX_TIMEOUT_SECS * 1000.0) as u32,
+                "app switcher: the app didn't answer in time; skipped raising its window"
+            );
+            unsafe { CFRelease(app_ref as *const c_void) };
+            return frontmost_err;
+        }
 
         // Raise + main a window of the app. `kAXFrontmost` activates the
         // *process* (menu bar), but a window only surfaces if we raise one —
@@ -4554,6 +4685,7 @@ mod macos {
         let did_unminimize = std::cell::Cell::new(false);
         let min_attr = CFString::from_static_string("AXMinimized");
         let raise_and_main = |win: *mut c_void| unsafe {
+            AXUIElementSetMessagingTimeout(win, SWITCHER_AX_TIMEOUT_SECS);
             // Is this window minimized?
             let mut mv: CFTypeRef = ptr::null();
             let is_min =
@@ -4596,7 +4728,10 @@ mod macos {
         // AXScrollArea) as AXFocusedWindow and lists it in AXWindows, so with
         // no Finder window open we "raised" the desktop and never reopened
         // Finder: switching to it showed nothing and it didn't take focus.
+        // Every window element gets the switcher's timeout before its first
+        // read; a timeout set on the app element doesn't cover its windows.
         let is_real_window = |win: *mut c_void| unsafe {
+            AXUIElementSetMessagingTimeout(win, SWITCHER_AX_TIMEOUT_SECS);
             ax_string_attr(win, "AXRole").as_deref() == Some("AXWindow")
         };
         let mut raised_via: &str = "none";
@@ -5274,6 +5409,26 @@ mod macos {
         /// CYCLE_SESSION / MRU_BUNDLES are process-global; tests that touch
         /// them hold this so they don't interleave.
         static SESSION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        /// The activation queue keeps only the newest request, and a waiting
+        /// taker wakes up for a put from another thread.
+        #[test]
+        fn latest_slot_keeps_only_the_newest() {
+            let slot: LatestSlot<u32> = LatestSlot::new();
+            assert_eq!(slot.put(1), None);
+            assert_eq!(slot.put(2), Some(1), "an unclaimed request is replaced");
+            assert_eq!(slot.take(), 2);
+            assert_eq!(slot.put(3), None, "a taken request isn't replaced");
+
+            let slot = std::sync::Arc::new(LatestSlot::<u32>::new());
+            let taker = {
+                let slot = slot.clone();
+                std::thread::spawn(move || slot.take())
+            };
+            std::thread::sleep(Duration::from_millis(20));
+            slot.put(7);
+            assert_eq!(taker.join().unwrap(), 7);
+        }
 
         #[test]
         fn cycle_next_index_wraps_both_ways() {
