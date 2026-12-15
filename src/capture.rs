@@ -2447,7 +2447,7 @@ pub(crate) mod macos {
             &mut self,
             pb: &CVPixelBuffer,
             nv12: bool,
-            small: Option<crate::refine::TileRect>,
+            native: Option<&[crate::refine::TileRect]>,
             stream: &DisplayStream,
             pending: &mut std::collections::VecDeque<DisplayUpdate>,
         ) -> Result<()> {
@@ -2486,7 +2486,7 @@ pub(crate) mod macos {
                         stride,
                         w,
                         h,
-                        small,
+                        native,
                     )
                 }
             };
@@ -3876,16 +3876,19 @@ pub(crate) mod macos {
                 self.last_frame = None;
                 self.flush_remaining = 0;
 
-                // Tiny native updates keep the low-cost SCK fast path. For
-                // scaled captures, lost damage, unknown or fragmented damage,
-                // compare the output against the last legacy frame.
+                // Restrict comparison to native SCK damage, including dropped samples.
+                // One invalid hint invalidates the entire list.
                 let lost = std::mem::take(&mut self.lost_damage);
-                let small = if !self.scaled && !self.nv12 && self.legacy.previous.is_some() {
+                let native = if !self.scaled && !self.nv12 && self.legacy.previous.is_some() {
                     lost.merge(sample.dirty_rects()).and_then(|rects| {
-                        let [r] = rects.as_slice() else {
-                            return None;
-                        };
-                        bitmap::small_native_rect(r.x, r.y, r.width, r.height, pb_width, pb_height)
+                        rects
+                            .into_iter()
+                            .map(|r| {
+                                bitmap::native_rect(
+                                    r.x, r.y, r.width, r.height, pb_width, pb_height,
+                                )
+                            })
+                            .collect::<Option<Vec<_>>>()
                     })
                 } else {
                     None
@@ -3893,7 +3896,7 @@ pub(crate) mod macos {
                 if let Err(error) = self.legacy.enqueue(
                     &pixel_buffer,
                     self.nv12,
-                    small,
+                    native.as_deref(),
                     &self.stream,
                     &mut self.pending,
                 ) {
