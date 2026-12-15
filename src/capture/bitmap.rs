@@ -185,6 +185,76 @@ mod tests {
     }
 
     #[test]
+    fn native_rects_preserve_offsets_and_padding_and_skip_repeats() {
+        let (w, h) = (701, 509);
+        let stride = 701 * 4 + 16;
+        let mut prev = vec![0u8; stride * 509];
+        let mut cur = prev.clone();
+        let a = TileRect {
+            x: 1,
+            y: 3,
+            w: 2,
+            h: 20,
+        };
+        let b = TileRect {
+            x: 76,
+            y: 51,
+            w: 625,
+            h: 458,
+        };
+        cur[3 * stride + 4] = 1;
+        cur[508 * stride + 700 * 4] = 2;
+        let out = damage(Some(&prev), &cur, stride, w, h, Some(&[a, b]));
+        assert_eq!(out[0], a);
+        assert!(area(&out) < 4096);
+        for r in out {
+            for y in r.y..r.y + r.h {
+                let pos = usize::from(y) * stride + usize::from(r.x) * 4;
+                let range = pos..pos + usize::from(r.w) * 4;
+                prev[range.clone()].copy_from_slice(&cur[range]);
+            }
+        }
+        assert_eq!(cur, prev);
+        assert!(damage(Some(&prev), &cur, stride, w, h, Some(&[a, b])).is_empty());
+    }
+
+    #[test]
+    fn native_caret_and_clock_keep_their_exact_bounds() {
+        let (w, h) = (1024, 768);
+        let stride = 1024 * 4;
+        let prev = vec![0; stride * 768];
+        let mut cur = prev.clone();
+        let caret = native_rect(7.0, 400.0, 2.0, 26.0, w, h).unwrap();
+        let clock = native_rect(940.0, 0.0, 84.0, 24.0, w, h).unwrap();
+        cur[425 * stride + 8 * 4] = 1;
+        cur[1023 * 4] = 2;
+        let hints = [caret, clock];
+        let dirty = Some(hints.as_slice());
+        assert_eq!(damage(Some(&prev), &cur, stride, w, h, dirty), hints);
+        assert!(damage(Some(&cur), &cur, stride, w, h, dirty).is_empty());
+    }
+
+    #[test]
+    fn dense_native_damage_stays_together_but_excess_hints_use_the_full_diff() {
+        let (w, h) = (256, 128);
+        let stride = 256 * 4;
+        let prev = vec![0; stride * 128];
+        let mut cur = prev.clone();
+        let r = native_rect(32.0, 0.0, 128.0, 128.0, w, h).unwrap();
+        // Three of four tile columns change within this rectangle.
+        for y in 0..128 {
+            cur[y * stride + 32 * 4..y * stride + 128 * 4].fill(1);
+        }
+        let out = damage(Some(&prev), &cur, stride, w, h, Some(&[r]));
+        assert_eq!(out, [r]);
+        let many = [r; MAX_RECTS + 1];
+        let expected = damage(Some(&prev), &cur, stride, w, h, None);
+        let actual = damage(Some(&prev), &cur, stride, w, h, Some(&many));
+        assert_eq!(actual, expected);
+        assert!(area(&actual) < area(&out));
+    }
+
+    #[test]
     fn scaled_tablet_update_avoids_retransmitting_the_whole_frame() {
         let (w, h) = (2048, 1536);
         let stride = usize::from(w) * 4 + 32;
