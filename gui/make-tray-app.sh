@@ -38,6 +38,7 @@ cat > "$STAGE/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleName</key><string>macrdp Controller</string>
     <key>CFBundleDisplayName</key><string>macrdp Controller</string>
     <key>CFBundleIdentifier</key><string>$CONTROLLER_ID</string>
@@ -52,6 +53,7 @@ cat > "$STAGE/Contents/Info.plist" <<PLIST
 PLIST
 
 cp "$BIN" "$STAGE/Contents/MacOS/macrdptray"
+cp -R "$GUI_DIR/Sources/macrdptray/Localizations/"*.lproj "$STAGE/Contents/Resources/"
 chmod +x "$STAGE/Contents/MacOS/macrdptray"
 
 # App icon (optional): packaging/macrdpController.png or packaging/icon.png.

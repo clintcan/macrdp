@@ -13,9 +13,9 @@ struct ServerAppDrag: NSViewRepresentable {
     }
 
     func updateNSView(_ view: IconView, context: Context) {
-        view.setAccessibilityLabel("macrdp server app")
-        view.setAccessibilityHelp("Drag this icon to the permission list or use the Add button to select macrdp.app.")
-        view.toolTip = "Drag macrdp.app to the permission list"
+        view.setAccessibilityLabel(L("macrdp server app"))
+        view.setAccessibilityHelp(L("Drag this icon to the permission list or use the Add button to select macrdp.app."))
+        view.toolTip = L("Drag macrdp.app to the permission list")
         view.url = url
         view.image = AdaptiveAppIcon.image(for: url, dark: context.environment.colorScheme == .dark)
     }
