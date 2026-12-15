@@ -9,6 +9,7 @@
 "Account" = "アカウント";
 "Account password for %@" = "%@ のアカウントパスワード";
 "Active clients will disconnect. Make sure you can finish setup on this Mac." = "現在のリモート接続が切断されます。この Mac で設定を完了できることを確認してください。";
+"Adaptive H.264 lowers the bitrate under congestion and returns to the ceiling as the link recovers. Progressive uses this value to pace updates. Large redraws can exceed it." = "自動調整を有効にすると、回線の混雑時に H.264 のビットレートが下がり、混雑が解消すると上限まで戻ります。Progressive はこの値で更新間隔を調整しますが、広い範囲を再描画すると上限を超えることがあります。";
 "Adaptive bitrate (lower under congestion)" = "混雑時にビットレートを自動で下げる";
 "Add App…" = "アプリを追加…";
 "Address" = "アドレス";
@@ -96,9 +97,11 @@
 "Frames sent" = "送信フレーム数";
 "French (AZERTY)" = "フランス語（AZERTY）";
 "German (QWERTZ)" = "ドイツ語（QWERTZ）";
+"H.264 uses less bandwidth than legacy bitmaps. Turning this off disables Progressive too." = "H.264 は従来のビットマップよりも帯域を節約できます。オフにすると Progressive も無効になります。";
 "H.264 video (EGFX / AVC420)" = "H.264 ビデオ（EGFX / AVC420）";
 "Handler installed" = "ドライバはインストール済みです";
 "Headless virtual display" = "ヘッドレス仮想ディスプレイを使う";
+"Helps on a low-latency link. Packet loss can stall video for a few seconds before it returns to TCP. High-latency links use TCP. Enables H.264 and rules out Progressive even if no UDP tunnel opens." = "低遅延の回線で有効です。パケット損失時は TCP に戻るまで数秒間映像が止まる場合があります。遅延の大きい回線では TCP を使います。UDP トンネルが開かなくても、H.264 が有効になり Progressive は無効になります。";
 "HiDPI capture (Retina pixels)" = "HiDPI キャプチャ（Retina 解像度）";
 "Hide macrdp" = "macrdp を非表示";
 "Hungarian" = "ハンガリー語";
@@ -139,7 +142,6 @@
 "Move macrdp.app and macrdp Controller to /Applications or ~/Applications, then click Start again." = "macrdp.app と macrdp コントローラを /Applications または ~/Applications に移動し、もう一度「起動」をクリックしてください。";
 "Move video onto UDP (experimental, clean link only)" = "UDP でビデオを送信（試験中、安定回線のみ）";
 "Move windows to the remote session while connected" = "接続時にウインドウをリモート画面に移動";
-"Moving video onto the reliable UDP tunnel helps on a clean, low-latency link. Under packet loss the picture can stall for a few seconds until it moves back to TCP. Auto-enables H.264. High-latency links never get UDP." = "安定した低遅延の回線では、再送機能付き UDP トンネルによって映像転送を改善できます。パケット損失時は TCP に戻るまで数秒間、映像が止まることがあります。H.264 が自動的に有効になります。遅延の大きい回線では UDP を使いません。";
 "Native RDP server for macOS.\n\nRDP clients connect over TLS to your Mac and get the desktop with keyboard, mouse, clipboard and audio, plus optional H.264 video, headless virtual displays, and drive, smart-card, camera and USB redirection." = "macOS 用のネイティブ RDP サーバです。\n\nRDP クライアントから TLS 経由でこの Mac に接続し、デスクトップ、キーボード、マウス、クリップボード、オーディオを利用できます。H.264 ビデオ、ヘッドレス仮想ディスプレイ、ドライブ、スマートカード、カメラ、USB のリダイレクトにも対応します。";
 "Needs access" = "許可が必要";
 "Needs one of the Detach/Blank modes above." = "上で切り離しまたは黒画面を選択してください。";
@@ -182,6 +184,7 @@
 "Refresh Status" = "状態を更新";
 "Remap Ctrl → Cmd (copy/paste etc.)" = "Ctrl を Cmd に割り当てる（コピー、ペーストなど）";
 "Remote sign-in uses your Mac account." = "リモート接続には Mac のアカウントを使用します。";
+"RemoteFX Progressive for clients without H.264" = "H.264 非使用時に RemoteFX Progressive を使う";
 "Remove…" = "削除…";
 "Reopen this guide anytime from the display icon in the menu bar." = "メニューバーのディスプレイアイコンからいつでもこのガイドを開けます。";
 "Report connection quality to the client" = "接続品質をクライアントに通知";
@@ -203,6 +206,7 @@
 "Screen Recording will be verified on the next connection." = "次回の接続時に画面収録の権限を確認します。";
 "Section" = "設定項目";
 "Select All" = "すべてを選択";
+"Sends compressed tiles to compatible clients. Requires H.264 video, one screen, BGRA capture and TCP video. Small text may look softer." = "対応クライアントに圧縮タイルを送ります。H.264 ビデオがオンで、画面が 1 台、BGRA キャプチャ、TCP 映像転送の場合に使えます。小さい文字がややぼやける場合があります。";
 "Server" = "サーバ";
 "Server crashed — see Open Logs" = "サーバが予期せず終了しました。ログを確認してください";
 "Server installed and stopped" = "サーバはインストール済みで停止中です";
@@ -237,13 +241,11 @@
 "Still waiting for the server. Check for a macOS prompt and try again." = "サーバの応答を待っています。macOS の確認画面を確認してから再試行してください。";
 "Stop" = "停止";
 "Stopped" = "停止中";
-"Streams the screen as H.264 — far less bandwidth than legacy bitmaps. Recommended. Clients without an H.264 decoder fall back automatically." = "H.264 は従来のビットマップよりも使用する帯域が少なくなります。H.264 をデコードできないクライアントでは自動的にビットマップに切り替わります。";
 "Swedish" = "スウェーデン語";
 "Swiss German" = "スイスドイツ語";
 "System Default" = "システム設定に従う";
 "That password isn't right" = "パスワードが正しくありません";
 "The Dock, the menu bar and new windows appear in the remote session; the Mac's own screen stays on as a second display, and is main again, with the windows back on it, when the last client leaves." = "Dock、メニューバー、新しいウインドウがリモート画面に表示され、Mac の画面はサブとして点灯します。最後のクライアントが切断すると、Mac の画面がメインに戻り、ウインドウも戻ります。";
-"The ceiling is the maximum. With Adaptive on, the server drops below it under congestion (thin/lossy link) and climbs back when it clears; on a clean link it stays at the ceiling. H.264 only." = "自動調整を有効にすると、回線の混雑時に H.264 のビットレートが下がり、混雑が解消すると上限まで戻ります。";
 "The client layout is detected automatically. You can override it without changing the Mac’s input source." = "通常はクライアントの配列を自動検出します。手動で指定しても Mac の入力ソースは変わりません。";
 "The client's drive mounts on the Mac as a real volume (read-write)." = "クライアントのドライブを Mac に読み書き可能なボリュームとしてマウントします。";
 "The connecting client must also opt in to each redirection." = "各リダイレクトは接続元のクライアント側でも有効にしてください。";

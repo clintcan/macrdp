@@ -9,6 +9,7 @@
 "Account" = "Account";
 "Account password for %@" = "Account password for %@";
 "Active clients will disconnect. Make sure you can finish setup on this Mac." = "Active clients will disconnect. Make sure you can finish setup on this Mac.";
+"Adaptive H.264 lowers the bitrate under congestion and returns to the ceiling as the link recovers. Progressive uses this value to pace updates. Large redraws can exceed it." = "Adaptive H.264 lowers the bitrate under congestion and returns to the ceiling as the link recovers. Progressive uses this value to pace updates. Large redraws can exceed it.";
 "Adaptive bitrate (lower under congestion)" = "Adaptive bitrate (lower under congestion)";
 "Add App…" = "Add App…";
 "Address" = "Address";
@@ -96,9 +97,11 @@
 "Frames sent" = "Frames sent";
 "French (AZERTY)" = "French (AZERTY)";
 "German (QWERTZ)" = "German (QWERTZ)";
+"H.264 uses less bandwidth than legacy bitmaps. Turning this off disables Progressive too." = "H.264 uses less bandwidth than legacy bitmaps. Turning this off disables Progressive too.";
 "H.264 video (EGFX / AVC420)" = "H.264 video (EGFX / AVC420)";
 "Handler installed" = "Handler installed";
 "Headless virtual display" = "Headless virtual display";
+"Helps on a low-latency link. Packet loss can stall video for a few seconds before it returns to TCP. High-latency links use TCP. Enables H.264 and rules out Progressive even if no UDP tunnel opens." = "Helps on a low-latency link. Packet loss can stall video for a few seconds before it returns to TCP. High-latency links use TCP. Enables H.264 and rules out Progressive even if no UDP tunnel opens.";
 "HiDPI capture (Retina pixels)" = "HiDPI capture (Retina pixels)";
 "Hide macrdp" = "Hide macrdp";
 "Hungarian" = "Hungarian";
@@ -139,7 +142,6 @@
 "Move macrdp.app and macrdp Controller to /Applications or ~/Applications, then click Start again." = "Move macrdp.app and macrdp Controller to /Applications or ~/Applications, then click Start again.";
 "Move video onto UDP (experimental, clean link only)" = "Move video onto UDP (experimental, clean link only)";
 "Move windows to the remote session while connected" = "Move windows to the remote session while connected";
-"Moving video onto the reliable UDP tunnel helps on a clean, low-latency link. Under packet loss the picture can stall for a few seconds until it moves back to TCP. Auto-enables H.264. High-latency links never get UDP." = "Moving video onto the reliable UDP tunnel helps on a clean, low-latency link. Under packet loss the picture can stall for a few seconds until it moves back to TCP. Auto-enables H.264. High-latency links never get UDP.";
 "Native RDP server for macOS.\n\nRDP clients connect over TLS to your Mac and get the desktop with keyboard, mouse, clipboard and audio, plus optional H.264 video, headless virtual displays, and drive, smart-card, camera and USB redirection." = "Native RDP server for macOS.\n\nRDP clients connect over TLS to your Mac and get the desktop with keyboard, mouse, clipboard and audio, plus optional H.264 video, headless virtual displays, and drive, smart-card, camera and USB redirection.";
 "Needs access" = "Needs access";
 "Needs one of the Detach/Blank modes above." = "Needs one of the Detach/Blank modes above.";
@@ -182,6 +184,7 @@
 "Refresh Status" = "Refresh Status";
 "Remap Ctrl → Cmd (copy/paste etc.)" = "Remap Ctrl → Cmd (copy/paste etc.)";
 "Remote sign-in uses your Mac account." = "Remote sign-in uses your Mac account.";
+"RemoteFX Progressive for clients without H.264" = "RemoteFX Progressive for clients without H.264";
 "Remove…" = "Remove…";
 "Reopen this guide anytime from the display icon in the menu bar." = "Reopen this guide anytime from the display icon in the menu bar.";
 "Report connection quality to the client" = "Report connection quality to the client";
@@ -203,6 +206,7 @@
 "Screen Recording will be verified on the next connection." = "Screen Recording will be verified on the next connection.";
 "Section" = "Section";
 "Select All" = "Select All";
+"Sends compressed tiles to compatible clients. Requires H.264 video, one screen, BGRA capture and TCP video. Small text may look softer." = "Sends compressed tiles to compatible clients. Requires H.264 video, one screen, BGRA capture and TCP video. Small text may look softer.";
 "Server" = "Server";
 "Server crashed — see Open Logs" = "Server crashed — see Open Logs";
 "Server installed and stopped" = "Server installed and stopped";
@@ -237,13 +241,11 @@
 "Still waiting for the server. Check for a macOS prompt and try again." = "Still waiting for the server. Check for a macOS prompt and try again.";
 "Stop" = "Stop";
 "Stopped" = "Stopped";
-"Streams the screen as H.264 — far less bandwidth than legacy bitmaps. Recommended. Clients without an H.264 decoder fall back automatically." = "Streams the screen as H.264 — far less bandwidth than legacy bitmaps. Recommended. Clients without an H.264 decoder fall back automatically.";
 "Swedish" = "Swedish";
 "Swiss German" = "Swiss German";
 "System Default" = "System Default";
 "That password isn't right" = "That password isn't right";
 "The Dock, the menu bar and new windows appear in the remote session; the Mac's own screen stays on as a second display, and is main again, with the windows back on it, when the last client leaves." = "The Dock, the menu bar and new windows appear in the remote session; the Mac's own screen stays on as a second display, and is main again, with the windows back on it, when the last client leaves.";
-"The ceiling is the maximum. With Adaptive on, the server drops below it under congestion (thin/lossy link) and climbs back when it clears; on a clean link it stays at the ceiling. H.264 only." = "The ceiling is the maximum. With Adaptive on, the server drops below it under congestion (thin/lossy link) and climbs back when it clears; on a clean link it stays at the ceiling. H.264 only.";
 "The client layout is detected automatically. You can override it without changing the Mac’s input source." = "The client layout is detected automatically. You can override it without changing the Mac’s input source.";
 "The client's drive mounts on the Mac as a real volume (read-write)." = "The client's drive mounts on the Mac as a real volume (read-write).";
 "The connecting client must also opt in to each redirection." = "The connecting client must also opt in to each redirection.";
