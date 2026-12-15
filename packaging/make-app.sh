@@ -58,6 +58,7 @@ mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources"
 
 sed -e "s/__VERSION__/$VERSION/g" -e "s#__BUNDLE_ID__#$BUNDLE_ID#g" \
     "$PKG_DIR/Info.plist" > "$STAGE/Contents/Info.plist"
+cp -R "$PKG_DIR/localizations/server/"*.lproj "$STAGE/Contents/Resources/"
 cp "$BIN" "$STAGE/Contents/MacOS/macrdp"
 chmod +x "$STAGE/Contents/MacOS/macrdp"
 # No wrapper script: the LaunchAgent runs this signed binary directly with

@@ -16,8 +16,8 @@ enum FirstLaunch {
 }
 
 enum SetupText {
-    static var guide: String { "Setup Guide…" }
-    static var attention: String { "Check permissions" }
+    static var guide: String { L("Setup Guide…") }
+    static var attention: String { L("Check permissions") }
 }
 
 extension AppController {
@@ -80,7 +80,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         let host = NSHostingController(rootView: SetupGuide(model: model))
         let window = NSWindow(contentViewController: host)
         window.styleMask = [.titled, .closable, .miniaturizable]
-        window.title = "Set up macrdp"
+        window.title = L("Set up macrdp")
         window.isReleasedWhenClosed = false
         window.setContentSize(host.view.fittingSize)
         window.center()
@@ -111,7 +111,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         model.guideClosed()
         app.setupWindowController = nil
         if !app.showsPermissions { model.dismissed() }
-        if app.settingsWindowController == nil {
+        if app.settingsWindowController == nil && app.aboutWindowController == nil {
             NSApp.setActivationPolicy(.accessory)
         }
     }
@@ -132,9 +132,9 @@ final class SetupModel: ObservableObject {
         var message: String {
             switch self {
             case .settingsUnavailable:
-                return "Open System Settings → Privacy & Security manually and enable macrdp."
-            case .unavailable: return "Check that the server is running and try again."
-            case .timedOut: return "Still waiting for the server. Check for a macOS prompt and try again."
+                return L("Open System Settings → Privacy & Security manually and enable macrdp.")
+            case .unavailable: return L("Check that the server is running and try again.")
+            case .timedOut: return L("Still waiting for the server. Check for a macOS prompt and try again.")
             }
         }
     }
@@ -143,7 +143,7 @@ final class SetupModel: ObservableObject {
     var note: String? {
         if let notice { return notice.message }
         if checkFailed && !waiting {
-            return "Couldn’t verify the new permissions. Check again or restart the server when you can disconnect."
+            return L("Couldn’t verify the new permissions. Check again or restart the server when you can disconnect.")
         }
         return nil
     }
@@ -208,21 +208,21 @@ final class SetupModel: ObservableObject {
     var permissionHint: String? {
         if let note { return note }
         if snapshot?.captureRetryPending == true {
-            return "Screen Recording will be verified on the next connection."
+            return L("Screen Recording will be verified on the next connection.")
         }
         if running, let report = snapshot, report.idleApply != true, needsRestart || !granted {
-            return "Automatic restart is unavailable. Restart the server manually after granting both permissions."
+            return L("Automatic restart is unavailable. Restart the server manually after granting both permissions.")
         }
         if waitingForDisconnect && granted {
-            return "The server will restart after the remote session ends."
+            return L("The server will restart after the remote session ends.")
         }
         if needsRestart && granted {
-            return "The server will restart automatically to apply access."
+            return L("The server will restart automatically to apply access.")
         }
         if running && snapshot != nil && !granted {
-            return "Enable both permissions in System Settings. The server will restart automatically."
+            return L("Enable both permissions in System Settings. The server will restart automatically.")
         }
-        if waiting { return "Waiting for the server to check access…" }
+        if waiting { return L("Waiting for the server to check access…") }
         return nil
     }
 
@@ -365,10 +365,10 @@ final class SetupModel: ObservableObject {
         refresh()
         guard running, needsRestart || !granted else { return }
         let alert = NSAlert()
-        alert.messageText = "Restart macrdp?"
-        alert.informativeText = "Active clients will disconnect. Make sure you can finish setup on this Mac."
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Restart Server")
+        alert.messageText = L("Restart macrdp?")
+        alert.informativeText = L("Active clients will disconnect. Make sure you can finish setup on this Mac.")
+        alert.addButton(withTitle: L("Cancel"))
+        alert.addButton(withTitle: L("Restart Server"))
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         controller.applyIfRunning()
         refreshAfterStart()

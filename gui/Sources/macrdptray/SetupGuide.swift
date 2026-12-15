@@ -7,6 +7,7 @@ struct PermissionActions: View {
     @ObservedObject var model: SetupModel
     let action: PermissionAction
 
+    @ObservedObject var language = AppLanguage.shared
 
     private func label(_ title: String, _ symbol: String, _ color: Color) -> some View {
         Label {
@@ -19,24 +20,24 @@ struct PermissionActions: View {
     @ViewBuilder private var status: some View {
         let granted = action == .screen ? model.snapshot?.screen : model.snapshot?.accessibility
         if action == .screen && model.snapshot?.captureRetryPending == true {
-            label("Unconfirmed", "clock.fill", .orange)
+            label(L("Unconfirmed"), "clock.fill", .orange)
         } else if granted == true {
             if model.snapshot?.pendingRestart(action) == true {
-                label("Allowed, restart required", "clock.fill", .orange)
+                label(L("Allowed, restart required"), "clock.fill", .orange)
             } else {
-                label("Allowed", "checkmark.circle.fill", .green)
+                label(L("Allowed"), "checkmark.circle.fill", .green)
             }
         } else if model.checkFailed {
-            label("Unconfirmed", "questionmark.circle", .secondary)
+            label(L("Unconfirmed"), "questionmark.circle", .secondary)
         } else if granted == false {
             Image(systemName: "exclamationmark.circle.fill").foregroundColor(.orange)
-                .accessibilityLabel("Needs access")
-            Button("Ask Again") { model.request(action) }
+                .accessibilityLabel(L("Needs access"))
+            Button(L("Ask Again")) { model.request(action) }
                 .buttonStyle(.link)
                 .disabled(!model.canRequest(action))
-                .help("Request access and open System Settings. macOS may only show the first prompt.")
+                .help(L("Request access and open System Settings. macOS may only show the first prompt."))
         } else {
-            label("Unchecked", "circle.dashed", .secondary)
+            label(L("Unchecked"), "circle.dashed", .secondary)
         }
     }
 
@@ -44,9 +45,9 @@ struct PermissionActions: View {
         HStack(spacing: 10) {
             HStack(spacing: 5) { status }
                 .font(.callout.weight(.medium)).fixedSize()
-            Button("Open Settings") { model.openPrivacy(action) }
-                .accessibilityLabel(action == .screen ? "Open Screen Recording settings"
-                                                      : "Open Accessibility settings")
+            Button(L("Open Settings")) { model.openPrivacy(action) }
+                .accessibilityLabel(action == .screen ? L("Open Screen Recording settings")
+                                                      : L("Open Accessibility settings"))
         }
     }
 }
@@ -54,7 +55,7 @@ struct PermissionActions: View {
 struct GuidePreference: View {
     @AppStorage(PermissionFlow.suppressKey) private var suppressed = false
     var body: some View {
-        Toggle("Don’t show the setup guide automatically", isOn: $suppressed)
+        Toggle(L("Don’t show the setup guide automatically"), isOn: $suppressed)
             .toggleStyle(.checkbox)
     }
 }
@@ -63,26 +64,29 @@ struct GuidePreference: View {
 struct SetupGuide: View {
     @ObservedObject var model: SetupModel
 
+    @ObservedObject var language = AppLanguage.shared
     private var progress: String {
-        if model.granted && model.needsRestart { return "Restart required" }
+        if model.granted && model.needsRestart { return L("Restart required") }
         let report = model.snapshot
         let steps = [model.running,
                      report?.screen == true && report?.captureRetryPending != true && report?.pendingRestart(.screen) != true,
                      report?.accessibility == true && report?.pendingRestart(.accessibility) != true]
             .filter { $0 }.count
-        return "\(steps) of 3 complete"
+        return L("%@ of 3 complete", String(steps))
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Set up remote desktop")
+                Text(L("Set up remote desktop"))
                     .font(.system(size: 23, weight: .bold))
                 Spacer(minLength: 6)
+                LanguagePicker()
+                    .font(.callout)
                 Text(progress)
                     .font(.callout.weight(.medium)).foregroundStyle(.secondary)
             }
-            Text("Reopen this guide anytime from the display icon in the menu bar.")
+            Text(L("Reopen this guide anytime from the display icon in the menu bar."))
                 .foregroundStyle(.secondary)
         }
     }
@@ -92,15 +96,15 @@ struct SetupGuide: View {
             Image(systemName: "desktopcomputer").font(.title2).frame(width: 28)
                 .foregroundColor(.accentColor)
             VStack(alignment: .leading, spacing: 4) {
-                Text("Start the macrdp server").font(.headline).foregroundStyle(.primary)
+                Text(L("Start the macrdp server")).font(.headline).foregroundStyle(.primary)
                 if model.appURL == nil {
-                    Text("Keep macrdp.app and the controller in the same folder.")
+                    Text(L("Keep macrdp.app and the controller in the same folder."))
                 } else if model.authBlocked {
-                    Text("Update the Mac login password in your Keychain.")
+                    Text(L("Update the Mac login password in your Keychain."))
                 } else if model.running {
-                    Text("Remote sign-in uses your Mac account.")
+                    Text(L("Remote sign-in uses your Mac account."))
                 } else {
-                    Text("First start saves your Mac login password in your Keychain.")
+                    Text(L("First start saves your Mac login password in your Keychain."))
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -109,11 +113,11 @@ struct SetupGuide: View {
             if model.running {
                 HStack(spacing: 5) {
                     Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
-                    Text("Running").foregroundStyle(.secondary)
+                    Text(L("Running")).foregroundStyle(.secondary)
                 }
                 .font(.callout.weight(.medium)).fixedSize()
             } else {
-                Button(model.authBlocked ? "Update Password" : "Start Server") {
+                Button(model.authBlocked ? L("Update Password") : L("Start Server")) {
                     model.start()
                 }
                 .buttonStyle(.borderedProminent)
@@ -135,7 +139,7 @@ struct SetupGuide: View {
         HStack(spacing: 14) {
             Group {
                 if let url = model.appURL {
-                    ServerAppDrag(url: url)
+                    ServerAppDrag(url: url).id(language.choice)
                 } else {
                     Image(systemName: "questionmark.app.dashed")
                         .font(.largeTitle).foregroundStyle(.secondary)
@@ -149,15 +153,15 @@ struct SetupGuide: View {
                 HStack {
                     Text("macrdp.app").font(.headline)
                     if let url = model.appURL {
-                        Button("Show in Finder") {
+                        Button(L("Show in Finder")) {
                             NSWorkspace.shared.activateFileViewerSelecting([url])
                         }
                         .buttonStyle(.link).font(.callout)
                     }
                 }
                 Text(model.granted
-                     ? "Both permissions are enabled for macrdp.app. You can review them in System Settings."
-                     : "Open each pane below. Drag this icon into its list or use + to add macrdp.app, then turn on the switch.")
+                     ? L("Both permissions are enabled for macrdp.app. You can review them in System Settings.")
+                     : L("Open each pane below. Drag this icon into its list or use + to add macrdp.app, then turn on the switch."))
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -171,10 +175,10 @@ struct SetupGuide: View {
             Image(systemName: screen ? "rectangle.dashed.badge.record" : "accessibility")
                 .font(.title2).foregroundColor(.accentColor).frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
-                Text(screen ? "Screen Recording" : "Accessibility")
+                Text(screen ? L("Screen Recording") : L("Accessibility"))
                     .font(.headline)
-                Text(screen ? "Share the desktop"
-                            : "Use the remote keyboard and mouse")
+                Text(screen ? L("Share the desktop")
+                            : L("Use the remote keyboard and mouse"))
                     .font(.callout).foregroundStyle(.secondary)
             }
             Spacer(minLength: 2)
@@ -186,12 +190,12 @@ struct SetupGuide: View {
     private var hint: String {
         if let hint = model.permissionHint { return hint }
         if model.granted {
-            return "Permissions are ready. Review the address and network access in Connection settings."
+            return L("Permissions are ready. Review the address and network access in Connection settings.")
         }
         if model.running && model.snapshot == nil {
-            return "Waiting for a permission report. For older servers, check System Settings."
+            return L("Waiting for a permission report. For older servers, check System Settings.")
         }
-        return "Start the server to check access. Network access stays off by default."
+        return L("Start the server to check access. Network access stays off by default.")
     }
 
     var body: some View {
@@ -200,10 +204,10 @@ struct SetupGuide: View {
             server
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
-                    Text("Allow access to this Mac").font(.headline)
+                    Text(L("Allow access to this Mac")).font(.headline)
                     Spacer()
                     Button { model.request(.check) } label: {
-                        Label("Recheck", systemImage: "arrow.clockwise")
+                        Label(L("Recheck"), systemImage: "arrow.clockwise")
                     }
                     .buttonStyle(.link).disabled(!model.canRequest(.check))
                 }
@@ -221,12 +225,12 @@ struct SetupGuide: View {
             }
             GuidePreference()
             HStack {
-                Button("Connection Settings…") { model.showConnection() }
+                Button(L("Connection Settings…")) { model.showConnection() }
                 Spacer()
                 if model.running && (model.checkFailed || model.needsRestart && model.granted) {
-                    Button("Restart Server…") { model.restart() }
+                    Button(L("Restart Server…")) { model.restart() }
                 }
-                Button(model.running && model.granted && !model.needsRestart ? "Done" : "Later") {
+                Button(model.running && model.granted && !model.needsRestart ? L("Done") : L("Later")) {
                     model.controller.setupWindowController?.close()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -234,6 +238,7 @@ struct SetupGuide: View {
         }
         .padding(.horizontal, 24).padding(.vertical, 20)
         .frame(width: 560)
+        .environment(\.locale, Locale(identifier: language.effective.rawValue))
         .background(Color(nsColor: .windowBackgroundColor))
     }
 }

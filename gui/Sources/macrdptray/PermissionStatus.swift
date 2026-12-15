@@ -76,7 +76,7 @@ struct PermissionStore {
     private enum Failure: LocalizedError {
         case unavailable
         var errorDescription: String? {
-            "Waiting for the running macrdp server to report its permissions."
+            L("Waiting for the running macrdp server to report its permissions.")
         }
     }
 

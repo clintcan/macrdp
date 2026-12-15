@@ -45,7 +45,7 @@ enum ScreenshotRenderer {
         switch section {
         case .media: return 1500
         case .advanced: return 1640
-        case .display: return 960
+        case .display: return 1080
         case .connection: return 620
         default: return 560
         }
@@ -103,12 +103,19 @@ extension ScreenshotRenderer {
         let output = URL(fileURLWithPath: dir, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-            for (name, active, dark) in [
-                ("welcome", false, false),
-                ("permissions", true, false),
-                ("permissions-dark", true, true),
-                ("pending-restart", true, false)
-            ] {
+            let language = AppLanguage.shared
+            let previous = language.choice
+            defer { language.preview(previous) }
+            let cases: [(String, Language, Bool, Bool)] = [
+                ("welcome", .english, false, false),
+                ("permissions", .english, true, false),
+                ("pending-restart", .english, true, false)
+            ] + Language.allCases.filter { $0 != .system }.flatMap { option in
+                [("permissions-"+option.rawValue, option, true, false),
+                 ("permissions-dark-"+option.rawValue, option, true, true)]
+            }
+            for (name, choice, active, dark) in cases {
+                language.preview(choice)
                 let model = SetupModel(controller: controller)
                 model.appURL = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("macrdp.app")
                 if active {
@@ -119,27 +126,45 @@ extension ScreenshotRenderer {
                                                         screenRestartNeeded: pending, accessibilityRestartNeeded: false,
                                                         idleApply: true)
                 }
-                let root = SetupGuide(model: model)
-                    .environment(\.colorScheme, dark ? .dark : .light)
-                    .environment(\.controlActiveState, .key)
-                let host = NSHostingView(rootView: root)
-                host.frame = NSRect(origin: .zero, size: host.fittingSize)
-                let window = KeyLookingWindow(contentRect: host.frame, styleMask: [.borderless],
-                                              backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-                window.contentView = host
-                host.layoutSubtreeIfNeeded()
-                RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-                host.layoutSubtreeIfNeeded()
-                guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return 1 }
-                host.cacheDisplay(in: host.bounds, to: rep)
-                guard let png = rep.representation(using: .png, properties: [:]) else { return 1 }
-                try png.write(to: output.appendingPathComponent("setup-\(name).png"))
+                try save(SetupGuide(model: model), to: output.appendingPathComponent("setup-\(name).png"), dark: dark)
+                if name == "pending-restart" { continue }
+                if active && name != "permissions" {
+                    try save(AboutView(loaded: true, pid: 42), to: output.appendingPathComponent("about-\(name).png"), dark: dark)
+                }
+                if active && name != "permissions" && !dark {
+                    // Display uses only the sample draft, with no account checks or subprocesses.
+                    let draft = SettingsModel(controller: controller, sample: sample)
+                    draft.section = .display
+                    try save(SettingsView(model: draft, height: 1040),
+                             to: output.appendingPathComponent("settings-display-\(choice.rawValue).png"), dark: dark)
+                }
             }
         } catch {
             print(error)
             return 1
         }
         return 0
+    }
+
+    private static func save<V: View>(_ view: V, to destination: URL, dark: Bool) throws {
+        let root = view.environment(\.colorScheme, dark ? .dark : .light)
+            .environment(\.controlActiveState, .key)
+        let host = NSHostingView(rootView: root)
+        host.frame = NSRect(origin: .zero, size: host.fittingSize)
+        let window = KeyLookingWindow(contentRect: host.frame, styleMask: [.borderless],
+                                      backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.45))
+        host.layoutSubtreeIfNeeded()
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try png.write(to: destination)
     }
 }

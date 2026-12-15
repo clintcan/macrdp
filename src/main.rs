@@ -58,6 +58,8 @@ mod runloop_thread;
 mod shield;
 mod stats;
 mod switcher_hud;
+#[cfg(any(target_os = "macos", test))]
+mod ui_language;
 mod usb_redirect;
 mod version;
 mod videotoolbox;
@@ -1925,12 +1927,15 @@ fn alert_auto_unlock_gave_up() {
         .arg("/System/Library/Sounds/Basso.aiff")
         .status();
     let _ = std::process::Command::new("/usr/bin/osascript")
+        // Keep localized text out of the AppleScript source.
         .args([
             "-e",
-            "display notification \"auto-unlock stopped after repeated failures — the \
-             screen may need to be unlocked manually\" with title \"macrdp\" sound name \
-             \"Basso\"",
+            r#"on run argv
+display notification (item 1 of argv) with title "macrdp" sound name "Basso"
+end run"#,
+            "--",
         ])
+        .arg(ui_language::unlock_alert())
         .status();
 }
 #[cfg(not(target_os = "macos"))]

@@ -84,6 +84,8 @@ sed -e "s/__VERSION__/$VERSION/g" \
     -e "s#__CAMERA_ID__#$CAMERA_ID#g" \
     -e "s#__MACH_SVC__#$MACH_SVC#g" \
     "$PKG_DIR/camera-Info.plist" > "$EXT/Contents/Info.plist"
+mkdir -p "$EXT/Contents/Resources"
+cp -R "$PKG_DIR/localizations/camera/"*.lproj "$EXT/Contents/Resources/"
 echo "    CFBundleVersion (build) = $BUILD"
 cp "$BIN" "$EXT/Contents/MacOS/macrdpcamera"
 chmod +x "$EXT/Contents/MacOS/macrdpcamera"
