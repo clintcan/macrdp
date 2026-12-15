@@ -1,0 +1,1 @@
+"NSAppleEventsUsageDescription" = "macrdp 會透過 AppleScript 為已連線的 RDP 用戶端轉送 macOS 快速鍵，例如開啟 Spotlight 和貼上剪貼簿內容。";
