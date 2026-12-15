@@ -37,7 +37,23 @@ jobs:
       - name: Harden runner
         uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
         with:
-          egress-policy: audit
+          # Same endpoints as ci.yml's test (linux): crates.io, the Rust toolchain,
+          # GitHub, and the Actions cache service rust-cache uses.
+          # If a run FAILS on a blocked endpoint, the harden-runner run summary
+          # names it: add it here.
+          egress-policy: block
+          allowed-endpoints: >
+            crates.io:443
+            index.crates.io:443
+            static.crates.io:443
+            static.rust-lang.org:443
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            *.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
 
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -258,7 +274,19 @@ jobs:
       - name: Harden runner
         uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
         with:
-          egress-policy: audit
+          # The one job with write access: block everything but the GitHub API, the
+          # release-asset upload host, and the artifact service (download-artifact).
+          # Can't be tested in a PR: if a release run fails on a blocked endpoint, fix
+          # the list on main and re-run with workflow_dispatch (tag input).
+          # If a run FAILS on a blocked endpoint, the harden-runner run summary
+          # names it: add it here.
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            uploads.github.com:443
+            *.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
 
       - name: Download all artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
