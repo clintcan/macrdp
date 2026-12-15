@@ -14,6 +14,17 @@ the server through `launchctl` and the shared `config.env`. TCC is unaffected â€
 the Screen Recording / Accessibility grants belong to the macrdp *binary* (the
 API caller), and this controller needs none of them.
 
+## Interface language
+
+The status menu and settings sidebar share a language picker. The controller
+stores `interfaceLanguage` in its own preferences. Open windows and menus update
+without writing `config.env` or restarting the server. The server reads the
+preference when it sends a notification about failed automatic unlock attempts.
+
+See [Contributing translations](../docs/translations.md) for the resource layout,
+English fallback and checks. Keep diagnostic logs and command-line output in
+English so the controller can continue to recognize server messages.
+
 ## Build & install
 
 Prereq: build the server bundle (`../packaging/make-app.sh`). You do **not**
