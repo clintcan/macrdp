@@ -301,22 +301,24 @@ private struct VideoTab: View {
         Group {
             Section {
                 Toggle("H.264 video (EGFX / AVC420)", isOn: model.boolBinding("ENABLE_H264", default: true))
-                Text("Streams the screen as H.264 — far less bandwidth than legacy bitmaps. "
-                    + "Recommended. Clients without an H.264 decoder fall back automatically.")
-                    .font(.caption).foregroundColor(.secondary)
+                Toggle(isOn: model.progressiveBinding) {
+                    Text("RemoteFX Progressive for clients without H.264")
+                    Text("Opt in to compressed tiles for compatible clients. Requires H.264 video, "
+                        + "one screen, BGRA capture and TCP video. Small text may look softer.")
+                }
+                .disabled(!model.progressiveAllowed)
             }
             Section("Bitrate") {
                 Stepper(value: Binding(
                     get: { Int(model.bitrateMbps) ?? 6 },
                     set: { model.setBitrate(String($0)) }), in: 1...50) {
-                    Text("Ceiling: \(model.bitrateMbps) Mbps")
+                    Text("Target: \(model.bitrateMbps) Mbps")
                 }
                 .disabled(!model.bool("ENABLE_H264", default: true))
                 Toggle("Adaptive bitrate (lower under congestion)", isOn: model.boolBinding("ADAPTIVE_BITRATE"))
                     .disabled(!model.bool("ENABLE_H264", default: true))
-                Text("The ceiling is the maximum. With Adaptive on, the server drops below it "
-                    + "under congestion (thin/lossy link) and climbs back when it clears; on a "
-                    + "clean link it stays at the ceiling. H.264 only.")
+                Text("Adaptive bitrate lowers the H.264 target under congestion. "
+                    + "Progressive uses this value to pace updates. Large redraws can exceed it.")
                     .font(.caption).foregroundColor(.secondary)
             }
             Section {
@@ -600,7 +602,8 @@ private struct AdvancedTab: View {
                     Text("Move video onto UDP (experimental, clean link only)")
                     Text("Moving video onto the reliable UDP tunnel helps on a clean, low-latency link. "
                         + "Under packet loss the picture can stall for a few seconds until it moves back "
-                        + "to TCP. Auto-enables H.264. High-latency links never get UDP.")
+                        + "to TCP. Auto-enables H.264. High-latency links never get UDP. "
+                        + "Selecting this option rules out Progressive even if no tunnel opens.")
                 }
                 .disabled(!model.bool("ENABLE_UDP_MULTITRANSPORT"))
             }
