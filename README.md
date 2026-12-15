@@ -18,10 +18,11 @@ This is the macOS equivalent of `xrdp`. Not a client, not a VNC bridge.
 
 v0 — daily-driver usable on a trusted LAN and over a VPN (ZeroTier, high-latency and mobile links included). Scope and limits: [Production readiness](#production-readiness).
 
-**Latest: [v0.18.0](https://github.com/clintcan/macrdp/releases/latest)** — a guided permission setup, a sharp picture on iPhone and other clients without H.264, an option to show "macrdp Microphone" only during a session, and light and dark icons.
+**Latest: [v0.19.0](https://github.com/clintcan/macrdp/releases/latest)** — the controller in Simplified Chinese, Traditional Chinese and Japanese, and a faster app switcher with clickable icons.
 
 **Recent releases**
 
+- **v0.18.0** (2026-12-14) — a guided permission setup, a sharp picture on iPhone and other clients without H.264, a session-only microphone option, light and dark icons
 - **v0.17.1** (2026-12-11) — sound on every connection (a capture stream gone silent after a display resize is rebuilt), and video that recovers after congestion
 - **v0.17.0** (2026-12-09) — a local relay socket: a tunnel or reverse proxy on the Mac can pass on each client's real address (off by default, with a controller switch)
 - **v0.16.1** (2026-12-08) — one virtual display identity across starts (macOS no longer gains a display on every start), plus notes on a switched-off monitor and two mstsc quirks
