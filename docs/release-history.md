@@ -4,6 +4,22 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v0.19.0 — the controller in Chinese and Japanese, and a faster app switcher
+
+A feature release.
+
+- **The controller in Simplified Chinese, Traditional Chinese and Japanese (#377, thanks @wakewon; #392).** A language menu in the controller and Settings follows macOS by default and switches live, without losing unsaved settings. Each language is one folder of strings, so adding another needs no code; anything not yet translated shows in English, and CI checks every table. The server's notifications and permission prompts are localized too. The Chinese lock warning uses Apple's own names for the Lock Screen setting.
+- **A faster app switcher (#385, #386, thanks @antonmos).** With the switcher HUD on, a Tab press only moves the highlight and the app switches once, on release, as native Cmd+Tab does; the process list is no longer rescanned mid-hold. Bringing an app forward now runs off the input path with a 250 ms limit per call, so a busy or hung app can no longer stall the keyboard and mouse.
+- **Click or hover the switcher's icons (#387, thanks @antonmos).** Hovering an icon in the HUD selects it, clicking switches to that app.
+- **Settings captions wrap (#390).** Long explanations in Settings › Display and Advanced were cut off after one line; they now show in full under their switch.
+- **Docs (#389):** the manual says plainly that the screen-hiding modes cover the screen only while someone is connected, and points to Lock while away.
+- **CI (#393):** the Linux build jobs now block outbound network traffic outside an allowlist instead of only logging it.
+
+**Verified before release**
+
+- fmt, clippy (stable and nightly) and all 656 tests run locally on macOS, plus the controller's 25 Swift tests and the translation check; CI green on Linux for every PR. GitHub's macOS runners were scarce on 14–15 December, so some macOS CI jobs were cancelled while queued; for #385 and #392 the affected checks passed on an earlier commit or were run locally.
+- #385–#387 live-checked by their author (Windows App for macOS, `--shield-primary`, HUD on). #377 is covered by its unit tests and the translation check; not yet tried live in every language.
+
 ## v0.18.0 — guided permission setup, a sharp picture on phones, and a session-only microphone
 
 A feature release.

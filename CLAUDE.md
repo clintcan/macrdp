@@ -27,10 +27,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Status
 
 Functional v0 — daily-driver usable on a trusted LAN and over the internet
-(VPN/ZeroTier). **Latest release: v0.18.0** (guided permission setup with idle restart #376; sharp picture for
-clients without H.264 #373; "macrdp Microphone" only during a session #380; light/dark icons #375; clipboard stall
-warnings #381/#384; Alt+Tab to a windowless Finder #382; v0.17.1: audio rebind after a display re-mode #368, adaptive
-bitrate slow climb #371; v0.16.0: security release, GHSA-hj29-c88f-pgxc and GHSA-cq74-q9j5-33c7).
+(VPN/ZeroTier). **Latest release: v0.19.0** (controller in zh-Hans/zh-Hant/ja #377/#392; faster app switcher #385/#386 and
+clickable HUD #387; wrapping settings captions #390; Harden-Runner block mode on Linux CI #393; v0.18.0: guided permission
+setup #376, sharp picture for clients without H.264 #373, session-only microphone #380; v0.16.0: security release,
+GHSA-hj29-c88f-pgxc and GHSA-cq74-q9j5-33c7).
 **Per-release detail — what shipped, what was verified live, the war stories — lives in
 `docs/release-history.md`; read it before reasoning about when/why something changed.**
 Release cuts update that file, the README Status (replace the **Latest** line and push the
