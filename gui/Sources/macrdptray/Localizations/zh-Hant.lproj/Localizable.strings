@@ -120,7 +120,7 @@
 "Local relay" = "本機轉送";
 "Lock the Mac when the last client disconnects" = "最後一個用戶端中斷連線時鎖定 Mac";
 "Lock while away (experimental)" = "離開時鎖定螢幕（實驗性）";
-"Locking starts the screen saver about 25 s after you leave; it's only a real lock if “Require password after screen saver begins” is set to Immediately (Lock Screen settings). Automatic unlock types your account password into the lock screen — while it's unlocked, anyone at the Mac has your desktop." = "中斷約 25 秒後會啟動螢幕保護程式。只有在「鎖定畫面」中將啟動螢幕保護程式後要求輸入密碼的時間設為「立即」，才會真正鎖定。自動解鎖會在鎖定畫面輸入帳號密碼。解鎖後，任何在這台 Mac 前的人都能存取你的桌面。";
+"Locking starts the screen saver about 25 s after you leave; it's only a real lock if “Require password after screen saver begins” is set to Immediately (Lock Screen settings). Automatic unlock types your account password into the lock screen — while it's unlocked, anyone at the Mac has your desktop." = "中斷連線約 25 秒後，Mac 會啟動螢幕保護程式。只有將「系統設定」>「鎖定畫面」中的「螢幕保護程式啟動或螢幕關閉後需要密碼」設為「立即」，Mac 才會在螢幕保護程式啟動時鎖定。自動解鎖會在鎖定畫面輸入你的帳號密碼。解鎖期間，任何人都可以直接操作這台 Mac。";
 "Login failed — check the account password" = "登入失敗，請檢查帳號密碼";
 "Make the remote display the main one while connected" = "連線期間將遠端螢幕設為主螢幕";
 "Measures round-trip time and bandwidth (a short burst at login, then small probes) and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network." = "登入時短暫測速，接著用少量資料測量往返延遲和頻寬，並將結果傳給 mstsc、Windows App 等用戶端。關閉後，即使網路順暢，用戶端仍可能提示網速過慢。";
