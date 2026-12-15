@@ -160,14 +160,17 @@ src/virtual_display/    Opt-in headless display via undocumented
                         private_api.rs (the maintenance boundary —
                         when Apple changes the API in a future macOS,
                         update only that file).
-src/h264.rs       EGFX/H.264 video pipeline (default; off with --no-h264).
+src/h264.rs       EGFX video pipeline (default on, off with --no-h264).
                   Bridges the VideoToolbox encoder (src/videotoolbox.rs) to
                   upstream's GraphicsPipelineServer: per SCK frame, encode →
                   non-blocking drain → AVC420 (Annex-B framing) → DRDYNVC →
                   ServerEvent::Egfx. Uses upstream's auto-allocated surface id
-                  (see the mstsc reconnect-blank quirk note below). Falls back
-                  to legacy BitmapUpdate for clients that don't advertise
-                  AVC420 decode.
+                  (see the mstsc reconnect-blank quirk note below). Can opt into
+                  Progressive for compatible clients that disable AVC.
+                  Declines EGFX if neither codec can be used.
+  h264/progressive_output.rs  Pace one pending BGRA capture per surface.
+                  Keep the last queued picture as the comparison baseline.
+src/progressive.rs  Encode changed 64×64 tiles as RemoteFX Progressive.
 src/videotoolbox.rs  VideoToolbox H.264 encoder (AVCC NALs + SPS/PPS).
                   Feeds VT a full-range BT.709 NV12 (420f) buffer it builds
                   from the captured BGRA — VT would otherwise emit video-range

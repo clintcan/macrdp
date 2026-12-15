@@ -63,6 +63,10 @@ mod version;
 mod videotoolbox;
 mod virtual_display;
 
+// The tile encoder also builds on Linux for the independent FreeRDP decoder tests.
+#[cfg(any(target_os = "macos", test))]
+mod progressive;
+
 /// Manual A/V resync hotkey (Ctrl+Alt+Shift+R — handled in `input.rs`). Set true
 /// by the input handler on the chord; consumed independently by the video path
 /// (`capture.rs` → a bare core reactivation + forced IDR, reusing the
@@ -117,8 +121,8 @@ const FALLBACK_HEIGHT: u16 = 720;
 /// client also speaks; on conflict, the negotiation prefers (in order)
 /// QOIZ > QOI > RemoteFx > NSCodec.
 ///
-/// NSCodec is here for Microsoft Remote Desktop on macOS, which speaks only
-/// NSCodec. The encoder is a Phase-1 stub right now — see CLAUDE.md.
+/// NSCodec covers clients that offer it as their only legacy bitmap codec.
+/// EGFX negotiation (AVC or Progressive) is independent of this list.
 fn bitmap_codecs() -> BitmapCodecs {
     BitmapCodecs(vec![
         // NSCodec — for Microsoft Remote Desktop on macOS.
@@ -126,7 +130,7 @@ fn bitmap_codecs() -> BitmapCodecs {
             id: 0,
             property: CodecProperty::NsCodec(NsCodec {
                 is_dynamic_fidelity_allowed: false,
-                is_subsampling_allowed: false, // Phase 3 will flip this on.
+                is_subsampling_allowed: false,
                 color_loss_level: 3,
             }),
         },
@@ -514,10 +518,9 @@ struct Args {
     #[allow(dead_code)]
     network_autodetect_compat: bool,
 
-    /// Serve legacy RemoteFx/QOI BitmapUpdates only, not H.264. By default the
-    /// display is H.264 video over the EGFX virtual channel (MS-RDPEGFX,
-    /// AVC420), hardware-encoded via VideoToolbox, and a client that does not
-    /// advertise AVC420 gets the legacy path. Config key: ENABLE_H264=0.
+    /// Use legacy bitmap updates only. EGFX normally uses VideoToolbox
+    /// AVC420. Set ENABLE_PROGRESSIVE=1 to opt into RemoteFX Progressive
+    /// for eligible clients without AVC. ENABLE_H264=0 disables both.
     /// macOS-only.
     #[arg(long = "no-h264", action = clap::ArgAction::SetFalse)]
     enable_h264: bool,
@@ -528,7 +531,7 @@ struct Args {
     #[allow(dead_code)]
     enable_h264_compat: bool,
 
-    /// Target H.264 bitrate in megabits/sec (H.264 only).
+    /// H.264 target or Progressive pacing rate in megabits/sec.
     /// Default 6. Raising it sharpens detail at the cost of bigger per-frame
     /// writes, which can fill the socket buffer and delay audio on a
     /// constrained link (e.g. Wi-Fi); try 8–12 if you have headroom.
@@ -3158,6 +3161,7 @@ fn args_from_config(path: &Path) -> Result<Args> {
             "MACRDP_BLANK_RECOVERY_MAX_CONSECUTIVE_DROPS",
         ),
         ("AUTO_RECONNECT", "MACRDP_AUTO_RECONNECT"),
+        ("ENABLE_PROGRESSIVE", "MACRDP_ENABLE_PROGRESSIVE"),
         // USB-redirection read-ahead tunables (--enable-usb-redirection). These
         // are env-only, read via getenv() in usb_spike.m; bridging them lets the
         // webcam knobs be set from config.env instead of the plist's
@@ -4244,6 +4248,15 @@ async fn async_main() -> Result<()> {
         )
         .with_session_layout(session_layout.clone())
         .with_lossless_text(lossless_text)
+        // One BGRA capture, one reliable graphics stream. Never confirm a
+        // codec on a capture path that cannot supply it.
+        .with_progressive(
+            multitransport::env_truthy("MACRDP_ENABLE_PROGRESSIVE")
+                && !args.multi_monitor
+                && !args.capture_nv12
+                && !args.udp_migrate_egfx
+                && !multitransport::env_truthy("MACRDP_UDP_MIGRATE_EGFX"),
+        )
     });
 
     // On-change keyframes are off by default; --keyframe-on-change opts in.
@@ -4384,8 +4397,9 @@ async fn async_main() -> Result<()> {
     // over TLS. ironrdp_acceptor's accept_credssp reads our set_credentials
     // and validates the client's NTLM response against it.
     #[cfg(target_os = "macos")]
-    let gfx_factory: Option<Box<dyn ironrdp_server::GfxServerFactory>> =
-        gfx.map(|g| Box::new(g) as Box<dyn ironrdp_server::GfxServerFactory>);
+    let gfx_factory: Option<Box<dyn ironrdp_server::GfxServerFactory>> = gfx
+        .clone()
+        .map(|g| Box::new(g) as Box<dyn ironrdp_server::GfxServerFactory>);
     #[cfg(not(target_os = "macos"))]
     let gfx_factory: Option<Box<dyn ironrdp_server::GfxServerFactory>> = None;
 
@@ -4459,6 +4473,11 @@ async fn async_main() -> Result<()> {
         hooks.push(Box::new(relay_limit::RelayLimitHook(Arc::clone(
             &relay_limit,
         ))));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(gfx) = gfx {
+        // Abrupt disconnects can bypass the EGFX DVC close callback.
+        hooks.push(Box::new(gfx));
     }
     hooks.push(Box::new(display_awake::AwakeHook));
     if let Some(activity) = &lock_activity {

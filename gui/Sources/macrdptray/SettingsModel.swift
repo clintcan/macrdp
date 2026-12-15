@@ -149,6 +149,20 @@ final class SettingsModel: ObservableObject {
         }
     }
 
+    // The server checks eligibility again after reading CLI and environment
+    // overrides. Keep the saved preference when another option blocks it.
+    var progressiveAllowed: Bool {
+        let extra = (draft["EXTRA_FLAGS"] ?? "").split(whereSeparator: { $0.isWhitespace })
+        return bool("ENABLE_H264", default: true) && !bool("MULTI_MONITOR")
+            && !bool("CAPTURE_NV12") && !bool("UDP_MIGRATE_EGFX")
+            && !extra.contains { ["--no-h264", "--multi-monitor", "--capture-nv12", "--udp-migrate-egfx"].contains(String($0)) }
+    }
+
+    var progressiveBinding: Binding<Bool> {
+        Binding(get: { self.progressiveAllowed && self.bool("ENABLE_PROGRESSIVE") },
+                set: { if self.progressiveAllowed { self.setBool("ENABLE_PROGRESSIVE", $0) } })
+    }
+
     // MARK: - Multi-monitor
 
     /// Whether `MULTI_MONITOR` can be on: the server needs the virtual display
