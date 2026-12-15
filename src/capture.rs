@@ -2874,6 +2874,13 @@ pub(crate) mod macos {
                 }
                 Err(e) => {
                     self.held_frame = false;
+                    if gfx.progressive_active() {
+                        // A pre-resize buffer can be too small for the new
+                        // surface. Stop polling it, but leave need_keyframe
+                        // set so the next capture repaints the whole desktop.
+                        self.last_frame = None;
+                        self.flush_remaining = 0;
+                    }
                     tracing::warn!(error = ?e, "EGFX held-frame submit failed");
                 }
             }
@@ -3649,7 +3656,12 @@ pub(crate) mod macos {
                         if flag.load() {
                             let started = *self.suppressed_since.get_or_insert_with(Instant::now);
                             if started.elapsed() >= SUPPRESS_DEBOUNCE {
-                                self.was_suppressed = true;
+                                if !self.was_suppressed {
+                                    if let Some(gfx) = &self.gfx {
+                                        gfx.pause_progressive();
+                                    }
+                                    self.was_suppressed = true;
+                                }
                                 self.flush_remaining = 0;
                                 tokio::time::sleep(Duration::from_millis(100)).await;
                                 continue;
@@ -3658,6 +3670,20 @@ pub(crate) mod macos {
                             self.suppressed_since = None;
                         }
                     }
+                }
+
+                // Progressive can lose a surface while the desktop is static.
+                // SCK may deliver only idle notices, so repaint the last valid
+                // capture without waiting for the next pixel change.
+                if self.last_frame.is_some()
+                    && !self.pending_resize.has_pending()
+                    && self
+                        .gfx
+                        .as_ref()
+                        .is_some_and(|gfx| gfx.progressive_repaint_pending(self.was_suppressed))
+                {
+                    self.was_suppressed = false;
+                    self.send_held_frame();
                 }
 
                 // While a flush burst OR a debounced resize is pending, don't
@@ -3891,6 +3917,12 @@ pub(crate) mod macos {
                         ),
                     };
                     match submitted {
+                        // Legacy updates after Progressive confirmation can disconnect
+                        // Android. Keep the usual bitmap fallback for AVC failures.
+                        Err(e) if gfx.progressive_active() => {
+                            tracing::warn!(error = ?e, "Progressive submit failed");
+                            continue;
+                        }
                         Ok(true) => {
                             self.held_frame = false;
                             self.legacy.reset(&self.stream);
