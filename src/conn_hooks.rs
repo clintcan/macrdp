@@ -169,6 +169,32 @@ fn is_mac_client(info: &ConnectionInfo) -> bool {
         .is_some_and(|g| g.major_platform_type == MajorPlatformType::OSX)
 }
 
+/// Whether the client's General capability set says Windows.
+fn is_windows_client(info: &ConnectionInfo) -> bool {
+    info.client_general_capabilities
+        .as_ref()
+        .is_some_and(|g| g.major_platform_type == MajorPlatformType::WINDOWS)
+}
+
+/// First Windows 11 24H2 build whose built-in `mstsc.exe` reports zero QoE
+/// decode+render time after the first frame while presenting normally (same
+/// signature as Windows App on Windows, #269), even though it still advertises
+/// EGFX up to V10.6 only.
+const WIN11_24H2_BUILD: u32 = 26100;
+
+/// Publishes whether the connecting client is known to report zero QoE
+/// decode+render time while presenting normally (Windows 11 24H2+ `mstsc`),
+/// so the EGFX blank-recovery detector disarms for that connection instead of
+/// dropping a working session.
+pub struct ZeroQoeClientHook(pub Arc<AtomicBool>);
+
+impl ConnectionHandler for ZeroQoeClientHook {
+    fn on_connection_info(&mut self, info: &ConnectionInfo) {
+        let zero_qoe = is_windows_client(info) && info.client_build >= WIN11_24H2_BUILD;
+        self.0.store(zero_qoe, Ordering::Relaxed);
+    }
+}
+
 impl ConnectionHandler for KeyboardLayoutHook {
     fn on_connection_info(&mut self, info: &ConnectionInfo) {
         self.0
@@ -403,6 +429,31 @@ mod tests {
         // A later client that sends no scale clears the previous one.
         hooks.on_connection_info(&info(0x0409));
         assert_eq!(cell.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn zero_qoe_client_hook_flags_win11_24h2_and_clears_for_others() {
+        let cell = Arc::new(AtomicBool::new(false));
+        let mut hooks = ConnectionHooks::new(vec![Box::new(ZeroQoeClientHook(cell.clone()))]);
+        let mut win11_24h2 = info(0x0409);
+        win11_24h2.client_build = 26100;
+        win11_24h2.client_general_capabilities =
+            Some(tests_support::general(MajorPlatformType::WINDOWS));
+        hooks.on_connection_info(&win11_24h2);
+        assert!(cell.load(Ordering::SeqCst));
+        // Earlier Windows builds (e.g. Win11 23H2 / Win10) keep blank recovery armed.
+        let mut win11_23h2 = info(0x0409);
+        win11_23h2.client_build = 22631;
+        win11_23h2.client_general_capabilities =
+            Some(tests_support::general(MajorPlatformType::WINDOWS));
+        hooks.on_connection_info(&win11_23h2);
+        assert!(!cell.load(Ordering::SeqCst));
+        // Non-Windows clients with large build numbers (e.g. macOS Windows App) stay armed.
+        let mut mac = info(0x0409);
+        mac.client_build = 68687;
+        mac.client_general_capabilities = Some(tests_support::general(MajorPlatformType::OSX));
+        hooks.on_connection_info(&mac);
+        assert!(!cell.load(Ordering::SeqCst));
     }
 
     #[test]

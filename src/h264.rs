@@ -1996,6 +1996,10 @@ pub struct Gfx {
     /// experimentation) — see [`BlankAction`].
     blank_recovery_enabled: bool,
     blank_params: BlankRecoveryParams,
+    /// Shared with `ZeroQoeClientHook`: true when the connecting client's
+    /// fingerprint identifies a Windows 11 24H2+ `mstsc` build that reports
+    /// zero QoE decode+render time while presenting normally.
+    zero_qoe_client: Arc<AtomicBool>,
     /// How long capture holds back legacy bitmap updates on a new connection
     /// while EGFX is not ready yet (see [`hold_legacy_for_egfx`]).
     /// `MACRDP_EGFX_LEGACY_HOLD_MS`, default 3000; 0 disables the hold.
@@ -2378,6 +2382,7 @@ impl Gfx {
             adaptive_min_fps_interval,
             blank_recovery_enabled,
             blank_params,
+            zero_qoe_client: Arc::new(AtomicBool::new(false)),
             legacy_hold,
             consecutive_blank_drops: Arc::new(AtomicU32::new(0)),
             link_rtt_ms,
@@ -2391,6 +2396,14 @@ impl Gfx {
     /// Turn the lossless text refinement on or off (see `crate::refine`).
     pub fn with_lossless_text(mut self, on: bool) -> Self {
         self.lossless_text = on;
+        self
+    }
+
+    /// Share the `ZeroQoeClientHook` flag so blank recovery stays disarmed for
+    /// Windows 11 24H2+ `mstsc` builds that report zero QoE decode+render time
+    /// while presenting normally.
+    pub fn with_zero_qoe_client(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.zero_qoe_client = flag;
         self
     }
 
@@ -2873,20 +2886,23 @@ impl Gfx {
                 // unreliable (a rendering ZeroTier client reports zero), so the
                 // evidence window scales with RTT and past `max_rtt_ms` the
                 // drop lever is withheld entirely for this connection.
+                let zero_qoe_client =
+                    ctx.newer_egfx_client || self.zero_qoe_client.load(Ordering::Relaxed);
                 let gate = blank_detector_gate(
-                    ctx.newer_egfx_client,
+                    zero_qoe_client,
                     ctx.link_rtt_ms,
                     self.blank_params.max_rtt_ms,
                 );
                 if !ctx.blank_gate_logged {
                     match gate {
-                        None if ctx.newer_egfx_client => {
+                        None if zero_qoe_client => {
                             ctx.blank_gate_logged = true;
                             info!(
-                                "blank recovery DISARMED for this connection — the client advertises EGFX \
-                                 capability sets newer than Windows App for macOS does (Windows App on \
-                                 Windows or iOS), and reports zero decode+render time while presenting, so \
-                                 the zero-render-time signal can't tell a blank from a working session (#269)"
+                                newer_egfx_client = ctx.newer_egfx_client,
+                                win11_24h2_or_newer = self.zero_qoe_client.load(Ordering::Relaxed),
+                                "blank recovery DISARMED for this connection — client family reports zero \
+                                 decode+render time while presenting, so the zero-render-time signal can't \
+                                 tell a blank from a working session (#269)"
                             );
                         }
                         None => {

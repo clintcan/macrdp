@@ -4231,6 +4231,7 @@ async fn async_main() -> Result<()> {
     // --multi-monitor: written by `MonitorLayoutHook` when a client connects.
     let session_layout: multi_monitor::SessionLayout = Arc::default();
     let active_monitors: multi_monitor::ActiveMonitors = Arc::default();
+    let zero_qoe_client = Arc::new(std::sync::atomic::AtomicBool::new(false));
     #[cfg(target_os = "macos")]
     let gfx = args.enable_h264.then(|| {
         h264::Gfx::new(
@@ -4249,6 +4250,7 @@ async fn async_main() -> Result<()> {
         )
         .with_session_layout(session_layout.clone())
         .with_lossless_text(lossless_text)
+        .with_zero_qoe_client(Arc::clone(&zero_qoe_client))
     });
 
     // On-change keyframes are off by default; --keyframe-on-change opts in.
@@ -4472,6 +4474,7 @@ async fn async_main() -> Result<()> {
     hooks.push(Box::new(conn_hooks::KeyboardLayoutHook(
         keyboard_layout_klid,
     )));
+    hooks.push(Box::new(conn_hooks::ZeroQoeClientHook(zero_qoe_client)));
     hooks.push(Box::new(conn_hooks::InputResetHook(
         input::modifier_reset_handle(),
     )));
