@@ -2539,6 +2539,124 @@ async fn network_autodetect_reports_the_connect_time_bandwidth() -> anyhow::Resu
     Ok(())
 }
 
+/// Regression test for `picky-asn1-der` < 0.5.8 (Devolutions/picky-rs#592):
+/// RFC 4178 clients (such as Motty) omit optional `negState` `[0]` in SPNEGO
+/// `NegTokenResp` when sending NTLM Authenticate. Before `picky-asn1-der 0.5.8`,
+/// the failed `Optional<ExplicitContextTag0<Asn1RawDer>>` left `raw_der = true`,
+/// causing `responseToken` `[2]` to retain its outer `OCTET STRING` header
+/// (`0x04 <len>`) so `sspi::ntlm` rejected it with
+/// `"Read NTLM signature is invalid: [4, ...]"`.
+#[test]
+fn spnego_neg_token_resp_without_neg_state_unwraps_ntlm_token() {
+    use ironrdp_connector::sspi::ntlm::NtlmConfig;
+    use ironrdp_connector::sspi::{
+        BufferType, CredentialUse, DataRepresentation, Negotiate, NegotiateConfig, SecurityBuffer,
+        SecurityStatus, ServerRequestFlags, Sspi,
+    };
+
+    fn der_wrap(tag: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        let len = payload.len();
+        if len < 0x80 {
+            out.push(len as u8);
+        } else if len < 0x100 {
+            out.push(0x81);
+            out.push(len as u8);
+        } else {
+            out.push(0x82);
+            out.push((len >> 8) as u8);
+            out.push((len & 0xFF) as u8);
+        }
+        out.extend_from_slice(payload);
+        out
+    }
+
+    let mut server = Negotiate::new_server(
+        NegotiateConfig::new(
+            Box::new(NtlmConfig::new("TESTHOST".to_owned())),
+            None,
+            "TESTHOST".to_owned(),
+        ),
+        Vec::new(),
+    )
+    .expect("create Negotiate server");
+
+    let mut creds = server
+        .acquire_credentials_handle()
+        .with_credential_use(CredentialUse::Inbound)
+        .execute(&mut server)
+        .expect("acquire inbound credentials")
+        .credentials_handle;
+
+    // Minimal valid NTLM NEGOTIATE_MESSAGE (Type 1, 32 bytes).
+    let mut ntlm_neg = vec![0u8; 32];
+    ntlm_neg[..8].copy_from_slice(b"NTLMSSP\0");
+    ntlm_neg[8..12].copy_from_slice(&1u32.to_le_bytes());
+    // NTLMSSP_NEGOTIATE_UNICODE | NTLMSSP_REQUEST_TARGET | NTLMSSP_NEGOTIATE_NTLM | NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY
+    ntlm_neg[12..16].copy_from_slice(&0x0008_0205u32.to_le_bytes());
+
+    // SPNEGO NegTokenInit: Application[0] { OID(SPNEGO), [0] SEQUENCE { [0] SEQUENCE { OID(NTLMSSP) }, [2] OCTET STRING(ntlm_neg) } }
+    let oid_spnego = [0x06, 0x06, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x02];
+    let oid_ntlm = [
+        0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a,
+    ];
+    let mech_types = der_wrap(0xa0, &der_wrap(0x30, &oid_ntlm));
+    let mech_token = der_wrap(0xa2, &der_wrap(0x04, &ntlm_neg));
+    let mut init_body = Vec::new();
+    init_body.extend_from_slice(&mech_types);
+    init_body.extend_from_slice(&mech_token);
+    let neg_token_init = der_wrap(0xa0, &der_wrap(0x30, &init_body));
+    let mut gss_init = Vec::new();
+    gss_init.extend_from_slice(&oid_spnego);
+    gss_init.extend_from_slice(&neg_token_init);
+    let step1_token = der_wrap(0x60, &gss_init);
+
+    let mut in1 = [SecurityBuffer::new(step1_token, BufferType::Token)];
+    let mut out1 = [SecurityBuffer::new(Vec::new(), BufferType::Token)];
+    let res1 = server
+        .accept_security_context()
+        .with_credentials_handle(&mut creds)
+        .with_context_requirements(ServerRequestFlags::empty())
+        .with_target_data_representation(DataRepresentation::Native)
+        .with_input(&mut in1)
+        .with_output(&mut out1)
+        .execute(&mut server)
+        .expect("step 1 NegTokenInit")
+        .resolve_to_result()
+        .expect("step 1 result");
+    assert_eq!(res1.status, SecurityStatus::ContinueNeeded);
+
+    // Step 2: RFC 4178 NegTokenResp omitting optional negState [0] and supportedMech [1],
+    // carrying an NTLMSSP-prefixed Authenticate payload in [2] OCTET STRING.
+    let mut fake_auth = vec![0u8; 64];
+    fake_auth[..8].copy_from_slice(b"NTLMSSP\0");
+    fake_auth[8..12].copy_from_slice(&3u32.to_le_bytes()); // Type 3 (AUTHENTICATE_MESSAGE)
+    let resp_token = der_wrap(0xa2, &der_wrap(0x04, &fake_auth));
+    let step2_token = der_wrap(0xa1, &der_wrap(0x30, &resp_token));
+
+    let mut in2 = [SecurityBuffer::new(step2_token, BufferType::Token)];
+    let mut out2 = [SecurityBuffer::new(Vec::new(), BufferType::Token)];
+    let res2 = server
+        .accept_security_context()
+        .with_credentials_handle(&mut creds)
+        .with_context_requirements(ServerRequestFlags::empty())
+        .with_target_data_representation(DataRepresentation::Native)
+        .with_input(&mut in2)
+        .with_output(&mut out2)
+        .execute(&mut server)
+        .and_then(|mut g| g.resolve_to_result());
+
+    // Even though fake_auth has empty fields (so NTLM auth itself will fail later),
+    // the SPNEGO decoder MUST have stripped the OCTET STRING header so NTLM never
+    // complains about an invalid NTLM signature starting with 0x04.
+    if let Err(err) = res2 {
+        assert!(
+            !err.description.contains("Read NTLM signature is invalid"),
+            "SPNEGO NegTokenResp leaked OCTET STRING header into NTLM: {err:?}"
+        );
+    }
+}
+
 // ---- regression tests for the 2026-12 IronRDP rebase ---------------------------
 //
 // The rebase onto upstream fc998f1c brought upstream changes to the paths below
