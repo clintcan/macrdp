@@ -2960,6 +2960,13 @@ fn args_from_config(path: &Path) -> Result<Args> {
     if on("REVERSE_SCROLL", false) {
         argv.push("--reverse-scroll".into());
     }
+    if let Some(scale) = cfg.get("CURSOR_SCALE") {
+        let scale = scale.trim();
+        if !scale.is_empty() {
+            argv.push("--cursor-scale".into());
+            argv.push(scale.to_string());
+        }
+    }
     if let Some(list) = cfg.get("NO_REMAP_APPS") {
         if !list.is_empty() {
             argv.push("--no-remap-apps".into());
@@ -5027,6 +5034,19 @@ mod config_tests {
         fs::remove_file(&p).ok();
         let p = write_temp("rs0", "REVERSE_SCROLL=0\n");
         assert!(!args_from_config(&p).unwrap().reverse_scroll);
+        fs::remove_file(&p).ok();
+    }
+
+    #[test]
+    fn cursor_scale_config_bridge() {
+        let p = write_temp("cs_default", "ENABLE_H264=1\n");
+        assert!((args_from_config(&p).unwrap().cursor_scale - 1.0).abs() < 1e-9);
+        fs::remove_file(&p).ok();
+        let p = write_temp("cs_15", "CURSOR_SCALE=1.5\n");
+        assert!((args_from_config(&p).unwrap().cursor_scale - 1.5).abs() < 1e-9);
+        fs::remove_file(&p).ok();
+        let p = write_temp("cs_20", "CURSOR_SCALE=2.0\n");
+        assert!((args_from_config(&p).unwrap().cursor_scale - 2.0).abs() < 1e-9);
         fs::remove_file(&p).ok();
     }
 

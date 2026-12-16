@@ -239,6 +239,63 @@ final class SettingsModel: ObservableObject {
         return toks.joined(separator: " ")
     }
 
+    // MARK: - Cursor pointer scale (CURSOR_SCALE)
+
+    /// Presets shown in the cursor-scale Picker.
+    static var cursorScalePresets: [(String, String)] {
+        [
+            ("1.0", L("1.0× (native size)")),
+            ("1.25", "1.25×"),
+            ("1.5", "1.5×"),
+            ("1.75", "1.75×"),
+            ("2.0", "2.0×"),
+            ("2.5", "2.5×"),
+            ("3.0", "3.0×"),
+        ]
+    }
+
+    /// Effective cursor scale: CURSOR_SCALE if set, else `--cursor-scale N` in
+    /// EXTRA_FLAGS, else "1.0". Normalizes whole numbers like "1"/"2" to "1.0"/"2.0".
+    var cursorScale: String {
+        let raw: String
+        if let s = draft["CURSOR_SCALE"]?.trimmingCharacters(in: .whitespaces), !s.isEmpty {
+            raw = s
+        } else if let s = Self.extraFlagsFlag(string("EXTRA_FLAGS"), flag: "--cursor-scale") {
+            raw = s
+        } else {
+            return "1.0"
+        }
+        if let d = Double(raw) {
+            for (tag, _) in Self.cursorScalePresets {
+                if let td = Double(tag), abs(d - td) < 0.001 { return tag }
+            }
+        }
+        return raw
+    }
+
+    func setCursorScale(_ value: String) {
+        draft["CURSOR_SCALE"] = value
+        let extra = string("EXTRA_FLAGS")
+        let cleaned = Self.stripFlag(extra, flag: "--cursor-scale")
+        if cleaned != extra { draft["EXTRA_FLAGS"] = cleaned }
+        normalize()
+    }
+
+    private static func extraFlagsFlag(_ extra: String, flag: String) -> String? {
+        let toks = extra.split(separator: " ").map(String.init)
+        guard let i = toks.firstIndex(of: flag), i + 1 < toks.count else { return nil }
+        return toks[i + 1]
+    }
+
+    private static func stripFlag(_ extra: String, flag: String) -> String {
+        var toks = extra.split(separator: " ").map(String.init)
+        if let i = toks.firstIndex(of: flag) {
+            toks.remove(at: i)
+            if i < toks.count { toks.remove(at: i) }
+        }
+        return toks.joined(separator: " ")
+    }
+
     // MARK: - Ctrl->Cmd exclude list (NO_REMAP_APPS)
 
     func excludeList() -> [String] {

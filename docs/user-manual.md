@@ -227,6 +227,8 @@ clients a normal one (see [Configuration](configuration.md)).
   Terminals are left alone, so Ctrl+C still stops a program there; add apps with an embedded
   terminal (such as VS Code) to the exception list.
 - **Reverse scroll direction**: if scrolling comes out backwards.
+- **Cursor pointer scale**: enlarges the forwarded cursor (with an exact hotspot) when a client
+  upscales a fixed desktop resolution while drawing the pointer at 1:1 device pixels.
 - **App switching**: Option+Tab to switch apps (for clients that don't pass the Windows key), Option+Q
   to quit, an on-screen app switcher, and un-minimizing with Cmd+Tab.
 - **UDP multitransport**: lets mstsc on the same network use a UDP connection for sound, which

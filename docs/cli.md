@@ -87,6 +87,7 @@ Useful CLI flags (see `src/main.rs::Args` for the full set):
                           #   size, hotspot-exact). Bump (e.g. 1.5/2.0) if your
                           #   client upscales the desktop but draws the pointer
                           #   at native pixels, making it look small.
+                          #   Config key: CURSOR_SCALE.
 --keyboard-layout SPEC    # Force a non-US layout (name like `french`/`de`/
                           #   `azerty`, a Windows KLID like 0x040C, or a macOS
                           #   input-source id) instead of auto-detecting from the
