@@ -38,7 +38,7 @@ are scope limits, not gaps to close.
    **failed-attempt lockout** + a greppable **auth audit log** (`macrdp::audit` lines:
    who connected, from where, accept/reject/disconnect + outcome). On by default with
    conservative tunable thresholds (env / `config.env`); **loopback is exempt** when the server is bound to
-   loopback, so you can't self-lock. Lives in `src/auth_guard.rs` (a pure, unit-tested decision core) wired
+   loopback and the relay socket is off, so you can't self-lock. Lives in `src/auth_guard.rs` (a pure, unit-tested decision core) wired
    through the existing `ConnectionHandler` seam. The lockout counts refused NLA logons,
    reported with the client's address (fork divergence 38), takeover attempts included, and
    only an accepted logon resets it. It was first a heuristic on how a connection ended,

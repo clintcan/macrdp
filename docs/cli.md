@@ -668,7 +668,7 @@ MACRDP_GUARD_FAILFAST_SECS=3      # audit label only: an unauthenticated connect
 MACRDP_GUARD_COOLDOWN_BASE_SECS=30  # first lockout length (doubles per extra failure)
 MACRDP_GUARD_COOLDOWN_MAX_SECS=900  # lockout escalation cap (15 min)
 MACRDP_GUARD_MAX_PENDING=3        # connections per address waiting for a login verdict at once (0 = no cap)
-MACRDP_GUARD_EXEMPT_LOOPBACK=     # loopback bypasses the guard; default: only when BIND is loopback
+MACRDP_GUARD_EXEMPT_LOOPBACK=     # loopback bypasses the guard; default: only when BIND is loopback and --relay-socket is off
 ```
 A connection that authenticates gives its rate-limit attempt back when it ends, so
 only connections that never authenticate count toward `GUARD_RL_MAX`: a user who

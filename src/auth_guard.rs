@@ -38,8 +38,9 @@
 //! tunnel (`ssh -L`, cloudflared) from anywhere, so it counts like any other;
 //! with the relay socket on, the relay may name 127.0.0.1 as the client of a
 //! connection that came from anywhere (HAProxy does for a local tunnel's), so
-//! the same applies. `MACRDP_GUARD_EXEMPT_LOOPBACK` overrides either way. Counts are kept per IPv4 address and per IPv6 /64
-//! ([`guard_key`]), and an address may have at most `MACRDP_GUARD_MAX_PENDING`
+//! the same applies. `MACRDP_GUARD_EXEMPT_LOOPBACK` overrides either way.
+//! Counts are kept per IPv4 address and per IPv6 /64 ([`guard_key`]), and an
+//! address may have at most `MACRDP_GUARD_MAX_PENDING`
 //! connections waiting for a login verdict at once. The auxiliary **UDP multitransport** listener is out of scope for this
 //! guard. Binding a UDP tunnel to a session needs a cookie that only an
 //! authenticated TCP session receives, but the RDPEUDP handshake and the
@@ -139,19 +140,22 @@ pub struct GuardConfig {
     /// negotiates at most eight takeover candidates at a time, so without this
     /// one address could fill them all with stalled handshakes. `0` disables.
     max_pending: usize,
-    /// Whether loopback connections bypass the guard. Only safe when the
-    /// server itself is bound to loopback: otherwise a local tunnel (`ssh -L`,
-    /// cloudflared) turns remote attempts into unthrottled loopback ones.
+    /// Whether loopback connections bypass the guard. Only safe when nothing
+    /// but local programs can reach the server: bound to another address, a
+    /// local tunnel (`ssh -L`, cloudflared) turns remote attempts into
+    /// unthrottled loopback ones, and a relay can name 127.0.0.1 as a remote
+    /// client.
     exempt_loopback: bool,
 }
 
 impl GuardConfig {
     /// Resolve thresholds from `MACRDP_GUARD_*` env vars, falling back to the
     /// conservative defaults documented in `docs/cli.md` / `config.env.example`.
-    /// `bind_is_loopback`: the server listens only on loopback, which makes
+    /// `local_only`: only local programs can reach the server (it listens
+    /// only on loopback and takes no relayed connections), which makes
     /// exempting loopback connections safe (overridable with
     /// `MACRDP_GUARD_EXEMPT_LOOPBACK`).
-    pub fn from_env(bind_is_loopback: bool) -> Self {
+    pub fn from_env(local_only: bool) -> Self {
         Self {
             window: Duration::from_secs(env_u64("MACRDP_GUARD_RL_WINDOW_SECS", 60)),
             max_attempts: env_u64("MACRDP_GUARD_RL_MAX", 10) as usize,
@@ -160,7 +164,7 @@ impl GuardConfig {
             base_cooldown: Duration::from_secs(env_u64("MACRDP_GUARD_COOLDOWN_BASE_SECS", 30)),
             max_cooldown: Duration::from_secs(env_u64("MACRDP_GUARD_COOLDOWN_MAX_SECS", 900)),
             max_pending: env_u64("MACRDP_GUARD_MAX_PENDING", 3) as usize,
-            exempt_loopback: env_on("MACRDP_GUARD_EXEMPT_LOOPBACK", bind_is_loopback),
+            exempt_loopback: env_on("MACRDP_GUARD_EXEMPT_LOOPBACK", local_only),
         }
     }
 
@@ -302,11 +306,11 @@ impl AuthGuardCore {
     /// Build a core from the environment, or `None` if the master switch
     /// (`MACRDP_CONN_GUARD`) is off — callers then skip the guard entirely
     /// (zero overhead, vendored default accept-all path).
-    pub fn from_env(bind_is_loopback: bool) -> Option<Self> {
+    pub fn from_env(local_only: bool) -> Option<Self> {
         if !env_on("MACRDP_CONN_GUARD", true) {
             return None;
         }
-        Some(Self::with_config(GuardConfig::from_env(bind_is_loopback)))
+        Some(Self::with_config(GuardConfig::from_env(local_only)))
     }
 
     fn with_config(cfg: GuardConfig) -> Self {
@@ -766,10 +770,10 @@ const MAX_AUTHENTICATED_PEERS: usize = 64;
 impl AuthGuardHandler {
     /// Build the boxed handler, or `None` when the guard is disabled (so the
     /// builder gets `None` and the vendored default accept-all path runs).
-    /// `bind_is_loopback`: the server listens only on loopback (see
+    /// `local_only`: only local programs can reach the server (see
     /// [`GuardConfig::from_env`]).
-    pub fn from_env(bind_is_loopback: bool) -> Option<Box<dyn ironrdp_server::ConnectionHandler>> {
-        AuthGuardCore::from_env(bind_is_loopback).map(|core| {
+    pub fn from_env(local_only: bool) -> Option<Box<dyn ironrdp_server::ConnectionHandler>> {
+        AuthGuardCore::from_env(local_only).map(|core| {
             Box::new(Self {
                 core,
                 last_peer: None,
