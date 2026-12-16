@@ -32,10 +32,16 @@
 //! thread**, not on a worker. A synchronous call there that never returns (a
 //! hung Accessibility call, a stuck display reconfiguration) stops every
 //! session and every new connection while the workers stay idle and answer
-//! the probe. Seen on a Mac mini on 2026-12-16: the log went silent for two
-//! hours and the watchdog never fired. So [`server_heartbeat`] runs beside the
-//! server future, stamping the time once a second; a stamp older than the
-//! probe timeout counts as a miss too.
+//! the probe. That is the likely cause of a two-hour freeze on a Mac mini on
+//! 2026-12-16 (the log went silent and the watchdog never fired; no stack
+//! sample was taken, so it isn't proven). So [`server_heartbeat`] runs beside
+//! the server future, stamping the time once a second; a stamp older than the
+//! probe timeout (at least [`MIN_SERVER_STALL`]) counts as a miss too.
+//!
+//! The heartbeat only shows the thread is running, not that the server is
+//! making progress: a server future waiting forever on something that never
+//! comes (an `await`, not a blocking call) leaves the thread free and isn't
+//! caught.
 //!
 //! Before exiting, the watchdog saves a short stack sample of the process to
 //! `~/Library/Logs/macrdp-stall-<time>.txt`, so a wedge says where it was
@@ -110,6 +116,12 @@ impl HealthConfig {
     }
 }
 
+/// The shortest server-thread silence counted as a stall, whatever
+/// `MACRDP_HEALTHCHECK_TIMEOUT_SECS` says: work on that thread can legitimately
+/// take a few seconds (a display re-mode, a helper process), and a timeout
+/// lowered to tune the runtime probe mustn't turn that into a restart.
+const MIN_SERVER_STALL: Duration = Duration::from_secs(30);
+
 /// How often [`server_heartbeat`] stamps the time.
 const SERVER_BEAT_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -183,7 +195,7 @@ fn run(handle: tokio::runtime::Handle, cfg: HealthConfig) {
         std::thread::sleep(cfg.probe_interval);
         let runtime_ok = probe_ok(&handle, cfg.timeout);
         let server_stall = server_silent_for(SERVER_BEAT_MS.load(Ordering::Relaxed), now_ms())
-            .filter(|silent| *silent > cfg.timeout);
+            .filter(|silent| *silent > cfg.timeout.max(MIN_SERVER_STALL));
         if runtime_ok && server_stall.is_none() {
             if consecutive_misses > 0 {
                 info!("health-check watchdog: responsive again");
@@ -218,9 +230,12 @@ fn run(handle: tokio::runtime::Handle, cfg: HealthConfig) {
                 "health-check watchdog: wedged across consecutive checks — \
                  exiting so launchd restarts a fresh process"
             );
-            // Flush is best-effort; the wedge is by definition unrecoverable
-            // in-process, and a restart is the only cure.
-            std::process::exit(WATCHDOG_EXIT_CODE);
+            // `_exit`, not `exit`: exit runs atexit handlers and framework
+            // destructors, and one that needs a lock the stuck thread holds
+            // would hang the exit too. The log writer writes straight to its
+            // file (no buffer), so the lines above are already written.
+            // SAFETY: _exit only ends the process.
+            unsafe { libc::_exit(WATCHDOG_EXIT_CODE) };
         }
     }
 }
@@ -396,10 +411,13 @@ mod tests {
 
     /// The heartbeat stamps only while its thread polls it: a blocking call
     /// on that thread (like a hung call in the RDP server) stops the stamps,
-    /// which is what lets the watchdog see it.
+    /// which is what lets the watchdog see it. A multi-thread runtime, as in
+    /// `main`: `block_on` still polls its future on the calling thread, and
+    /// idle workers don't keep the stamps going.
     #[test]
     fn the_heartbeat_stops_while_its_thread_is_blocked() {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
             .enable_all()
             .build()
             .expect("build test runtime");

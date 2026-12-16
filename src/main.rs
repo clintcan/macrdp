@@ -4759,16 +4759,27 @@ async fn async_main() -> Result<()> {
         args.bind.port(),
         username,
     );
-    if args.relay_socket {
+    let mut relay_source = if args.relay_socket {
         let path = local_socket::app_support_path(relay_socket::SOCKET_NAME)
             .context("--relay-socket: no home directory for the socket")?;
-        let mut source = relay_socket::RelaySource::bind(args.bind, &path, relay_limit)?;
-        return Ok(server.serve(&mut source).await?);
-    }
+        Some(relay_socket::RelaySource::bind(
+            args.bind,
+            &path,
+            relay_limit,
+        )?)
+    } else {
+        None
+    };
+    let serve = async {
+        match relay_source.as_mut() {
+            Some(source) => server.serve(source).await,
+            None => server.run().await,
+        }
+    };
     // The server future runs on this (the main) thread; the heartbeat beside
     // it lets the health watchdog see a call on it that never returns.
     tokio::select! {
-        result = server.run() => Ok(result?),
+        result = serve => Ok(result?),
         never = health::server_heartbeat() => match never {},
     }
 }
