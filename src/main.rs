@@ -22,6 +22,7 @@ mod capture;
 mod capture_multi;
 mod clipboard;
 mod clipboard_rich;
+mod command;
 mod conn_hooks;
 #[cfg(test)]
 mod conn_test;
@@ -2503,7 +2504,12 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                             tokio::time::sleep(wait).await;
                         }
                     }
-                    if let Some(ovr) = slot.lock().expect("overlay mutex poisoned").take() {
+                    // Take it out first: in an `if let`, the guard would stay
+                    // held through the restore below (a shield hide, a
+                    // re-mirror, sleeps), and the RDP server thread locks this
+                    // slot after a re-mode.
+                    let taken = slot.lock().expect("overlay mutex poisoned").take();
+                    if let Some(ovr) = taken {
                         // Drop runs the actual restore + emits its own
                         // success/warn logs; don't claim a result here.
                         drop(ovr);
@@ -2721,9 +2727,10 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
 /// `CGVirtualDisplay initWithDescriptor:` runs on that thread, and
 /// boosting it broke SCK's display enumeration — SCK couldn't see the
 /// freshly-registered virtual display for up to a minute on mstsc
-/// connection attempts. Workers-only works because the actual async
-/// work happens on workers; main thread just sits in
-/// `Runtime::block_on`.
+/// connection attempts. Note that the RDP server future itself is not on a
+/// worker: `block_on` polls it on the main thread, so the accept loop, the
+/// client loops (wire writes included) and the input handler run there,
+/// unboosted. Tasks spawned onto the runtime run on the boosted workers.
 ///
 /// `pthread_set_qos_class_self_np` has been stable since macOS 10.10
 /// (2014). Best-effort: errors are silently ignored — losing the boost
@@ -4175,6 +4182,9 @@ async fn async_main() -> Result<()> {
     // misses). Feeds the Ctrl→Cmd terminal suppression AND the app switcher's
     // MRU, so it's armed regardless of --map-ctrl-to-cmd.
     crate::input::init_focus_observer();
+    // Early in startup: a hung app must not hold up the RDP server thread for
+    // macOS's default 6 s per Accessibility call.
+    crate::input::bound_ax_calls();
 
     // App-switcher HUD overlay helper (macOS-only). Tell it which display to
     // center on (the captured one) and spawn it; it idles until a Cmd+Tab. Held
@@ -4755,7 +4765,12 @@ async fn async_main() -> Result<()> {
         let mut source = relay_socket::RelaySource::bind(args.bind, &path, relay_limit)?;
         return Ok(server.serve(&mut source).await?);
     }
-    Ok(server.run().await?)
+    // The server future runs on this (the main) thread; the heartbeat beside
+    // it lets the health watchdog see a call on it that never returns.
+    tokio::select! {
+        result = server.run() => Ok(result?),
+        never = health::server_heartbeat() => match never {},
+    }
 }
 
 /// Resolves when the process receives SIGINT (Ctrl-C) or, on Unix, SIGTERM.

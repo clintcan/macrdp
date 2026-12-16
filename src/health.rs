@@ -23,6 +23,24 @@
 //! genuine, sustained inability to run *any* task, which is exactly the
 //! hung-but-alive failure mode.
 //!
+//! ## The RDP server thread
+//!
+//! The probe above only shows that the runtime's *worker* threads can run a
+//! task. The RDP server itself (the accept loop, every session's client loop,
+//! the input handler, capture and the channel callbacks) is one future that
+//! `main` runs with `block_on`, so it is polled on the process's **main
+//! thread**, not on a worker. A synchronous call there that never returns (a
+//! hung Accessibility call, a stuck display reconfiguration) stops every
+//! session and every new connection while the workers stay idle and answer
+//! the probe. Seen on a Mac mini on 2026-12-16: the log went silent for two
+//! hours and the watchdog never fired. So [`server_heartbeat`] runs beside the
+//! server future, stamping the time once a second; a stamp older than the
+//! probe timeout counts as a miss too.
+//!
+//! Before exiting, the watchdog saves a short stack sample of the process to
+//! `~/Library/Logs/macrdp-stall-<time>.txt`, so a wedge says where it was
+//! stuck.
+//!
 //! ## What it does NOT catch
 //!
 //! A logic bug that silently stops the *accept loop* while the runtime itself
@@ -31,8 +49,10 @@
 //! heartbeat, a separate follow-up. This watchdog targets runtime-level hangs,
 //! which are the common "alive but wedged" case.
 
-use std::sync::mpsc;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, OnceLock};
+use std::time::{Duration, Instant};
 
 use tracing::{error, info, warn};
 
@@ -90,6 +110,40 @@ impl HealthConfig {
     }
 }
 
+/// How often [`server_heartbeat`] stamps the time.
+const SERVER_BEAT_INTERVAL: Duration = Duration::from_secs(1);
+
+/// When [`server_heartbeat`] last ran, in ms since [`epoch`] plus one; 0
+/// before it first ran.
+static SERVER_BEAT_MS: AtomicU64 = AtomicU64::new(0);
+
+fn epoch() -> Instant {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+/// Milliseconds since [`epoch`], plus one so a stamp is never 0. `Instant`
+/// doesn't advance while the Mac sleeps, so waking up isn't a stall.
+fn now_ms() -> u64 {
+    epoch().elapsed().as_millis() as u64 + 1
+}
+
+/// Run beside the RDP server future (`select!` in the same task), so it is
+/// polled on the same thread: if a call there blocks, the stamps stop. Never
+/// returns.
+pub async fn server_heartbeat() -> std::convert::Infallible {
+    loop {
+        SERVER_BEAT_MS.store(now_ms(), Ordering::Relaxed);
+        tokio::time::sleep(SERVER_BEAT_INTERVAL).await;
+    }
+}
+
+/// How long the server thread has gone without a stamp; `None` before the
+/// first one (the server hasn't started).
+fn server_silent_for(beat_ms: u64, now_ms: u64) -> Option<Duration> {
+    (beat_ms != 0).then(|| Duration::from_millis(now_ms.saturating_sub(beat_ms)))
+}
+
 /// Decide whether to arm the watchdog for this process.
 ///
 /// - An explicit `MACRDP_HEALTHCHECK=1/0` (on/off/true/false/yes/no) wins.
@@ -127,25 +181,41 @@ fn run(handle: tokio::runtime::Handle, cfg: HealthConfig) {
     let mut consecutive_misses: u32 = 0;
     loop {
         std::thread::sleep(cfg.probe_interval);
-        if probe_ok(&handle, cfg.timeout) {
+        let runtime_ok = probe_ok(&handle, cfg.timeout);
+        let server_stall = server_silent_for(SERVER_BEAT_MS.load(Ordering::Relaxed), now_ms())
+            .filter(|silent| *silent > cfg.timeout);
+        if runtime_ok && server_stall.is_none() {
             if consecutive_misses > 0 {
-                info!("health-check watchdog: tokio runtime responsive again");
+                info!("health-check watchdog: responsive again");
             }
             consecutive_misses = 0;
             continue;
         }
         consecutive_misses += 1;
-        warn!(
-            miss = consecutive_misses,
-            of = cfg.failures_before_exit,
-            timeout_secs = cfg.timeout.as_secs(),
-            "health-check watchdog: tokio runtime did not answer a liveness probe"
-        );
+        if !runtime_ok {
+            warn!(
+                miss = consecutive_misses,
+                of = cfg.failures_before_exit,
+                timeout_secs = cfg.timeout.as_secs(),
+                "health-check watchdog: tokio runtime did not answer a liveness probe"
+            );
+        }
+        if let Some(silent) = server_stall {
+            warn!(
+                miss = consecutive_misses,
+                of = cfg.failures_before_exit,
+                silent_secs = silent.as_secs(),
+                "health-check watchdog: the RDP server thread hasn't run for this long; \
+                 a call on it is blocked, so sessions and new connections are stuck"
+            );
+        }
         if consecutive_misses >= cfg.failures_before_exit {
+            let sample = save_stack_sample();
             error!(
                 exit_code = WATCHDOG_EXIT_CODE,
                 misses = consecutive_misses,
-                "health-check watchdog: tokio runtime wedged across consecutive probes — \
+                stack_sample = ?sample,
+                "health-check watchdog: wedged across consecutive checks — \
                  exiting so launchd restarts a fresh process"
             );
             // Flush is best-effort; the wedge is by definition unrecoverable
@@ -175,6 +245,77 @@ fn probe_ok(handle: &tokio::runtime::Handle, timeout: Duration) -> bool {
     // deadline passes. If the runtime is merely slow, a later-arriving probe
     // just sends on the already-dropped receiver and is discarded — no leak.
     rx.recv_timeout(timeout).is_ok()
+}
+
+/// Prefix of the stack-sample files in `~/Library/Logs`.
+const STALL_SAMPLE_PREFIX: &str = "macrdp-stall-";
+
+/// Stack-sample files kept; older ones are removed.
+const STALL_SAMPLES_KEPT: usize = 5;
+
+/// Saves a three-second stack sample of this process (`/usr/bin/sample`) to
+/// `~/Library/Logs/macrdp-stall-<unix time>.txt`, keeping the newest few.
+/// `None` when it couldn't; the exit goes ahead either way.
+#[cfg(target_os = "macos")]
+fn save_stack_sample() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("HOME")?).join("Library/Logs");
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    let path = dir.join(format!("{STALL_SAMPLE_PREFIX}{secs}.txt"));
+    let mut cmd = std::process::Command::new("/usr/bin/sample");
+    cmd.arg(std::process::id().to_string())
+        .arg("3")
+        .arg("-mayDie")
+        .arg("-file")
+        .arg(&path);
+    match crate::command::run_with_timeout(cmd, Duration::from_secs(20)) {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            warn!(status = %out.status, "health-check watchdog: couldn't take a stack sample");
+            return None;
+        }
+        Err(e) => {
+            warn!(error = %e, "health-check watchdog: couldn't take a stack sample");
+            return None;
+        }
+    }
+    remove_old_samples(&dir);
+    Some(path)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn save_stack_sample() -> Option<PathBuf> {
+    None
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn remove_old_samples(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let names = entries
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .collect();
+    for name in samples_to_remove(names, STALL_SAMPLES_KEPT) {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
+/// Which stack-sample files to remove so the newest `keep` remain. The names
+/// carry the unix time in seconds, which has the same number of digits until
+/// the year 2286, so they sort by age.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn samples_to_remove(names: Vec<String>, keep: usize) -> Vec<String> {
+    let mut samples: Vec<String> = names
+        .into_iter()
+        .filter(|n| n.starts_with(STALL_SAMPLE_PREFIX) && n.ends_with(".txt"))
+        .collect();
+    samples.sort();
+    let excess = samples.len().saturating_sub(keep);
+    samples.truncate(excess);
+    samples
 }
 
 /// Parse a positive-seconds env value, falling back to `default` for
@@ -240,6 +381,65 @@ mod tests {
         // A wedge must persist well over a minute before a bounce.
         let worst = (c.probe_interval + c.timeout) * c.failures_before_exit;
         assert!(worst >= Duration::from_secs(60));
+    }
+
+    #[test]
+    fn server_silence_is_measured_from_the_last_stamp() {
+        assert_eq!(server_silent_for(0, 90_000), None, "not started yet");
+        assert_eq!(
+            server_silent_for(10_000, 41_000),
+            Some(Duration::from_secs(31))
+        );
+        // A stamp read just after `now` was taken isn't a negative silence.
+        assert_eq!(server_silent_for(5_001, 5_000), Some(Duration::ZERO));
+    }
+
+    /// The heartbeat stamps only while its thread polls it: a blocking call
+    /// on that thread (like a hung call in the RDP server) stops the stamps,
+    /// which is what lets the watchdog see it.
+    #[test]
+    fn the_heartbeat_stops_while_its_thread_is_blocked() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build test runtime");
+        rt.block_on(async {
+            tokio::select! {
+                never = server_heartbeat() => match never {},
+                () = async {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let before = SERVER_BEAT_MS.load(Ordering::Relaxed);
+                    assert_ne!(before, 0, "stamped once polled");
+                    // Block the thread, as a hung synchronous call would.
+                    std::thread::sleep(Duration::from_millis(1_500));
+                    assert_eq!(
+                        SERVER_BEAT_MS.load(Ordering::Relaxed),
+                        before,
+                        "no stamps while the thread is blocked"
+                    );
+                    let silent = server_silent_for(before, now_ms()).unwrap();
+                    assert!(silent >= Duration::from_millis(1_400), "{silent:?}");
+                } => {}
+            }
+        });
+    }
+
+    #[test]
+    fn only_the_newest_stack_samples_are_kept() {
+        let names = [
+            "macrdp-stall-1765800000.txt",
+            "macrdp.log",
+            "macrdp-stall-1765900000.txt",
+            "macrdp-stall-1765700000.txt",
+            "macrdp-stall-notes.md",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            samples_to_remove(names.clone(), 2),
+            vec!["macrdp-stall-1765700000.txt"]
+        );
+        assert!(samples_to_remove(names, 5).is_empty());
     }
 
     #[test]

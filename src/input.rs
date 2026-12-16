@@ -1106,6 +1106,16 @@ pub fn init_focus_observer() {
 #[cfg(not(target_os = "macos"))]
 pub fn init_focus_observer() {}
 
+/// Bounds how long every Accessibility call waits for its target app. Call
+/// once at startup. See `macos::bound_ax_calls`.
+#[cfg(target_os = "macos")]
+pub fn bound_ax_calls() {
+    macos::bound_ax_calls();
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn bound_ax_calls() {}
+
 #[cfg(target_os = "macos")]
 mod scancodes;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -4520,6 +4530,35 @@ mod macos {
             arr: *const std::ffi::c_void,
             idx: isize,
         ) -> *const std::ffi::c_void;
+    }
+
+    /// How long any other Accessibility call in macrdp waits for its target
+    /// app (macOS's default is 6 s). Many of them (Cmd+`, Cmd+Space, the
+    /// Ctrl→Cmd remap's front-app check, the switcher's front-app lookup) run
+    /// on the thread that serves RDP, so a hung app held up every session and
+    /// every new connection for 6 s per call. The switcher's activation sets
+    /// its own shorter limit on its elements, which wins over this one.
+    const AX_GLOBAL_TIMEOUT_SECS: f32 = 1.0;
+
+    /// Applies [`AX_GLOBAL_TIMEOUT_SECS`] to every Accessibility call this
+    /// process makes. Call once at startup.
+    pub(super) fn bound_ax_calls() {
+        // SAFETY: AXUIElementCreateSystemWide returns a new reference (or
+        // null), and setting the timeout on the system-wide element is the
+        // documented way to set it for all elements. The element is kept for
+        // the process's lifetime rather than released, so nothing can tie the
+        // setting to its lifetime.
+        let err = unsafe {
+            let system = AXUIElementCreateSystemWide();
+            if system.is_null() {
+                warn!("couldn't bound Accessibility calls: no system-wide element");
+                return;
+            }
+            AXUIElementSetMessagingTimeout(system, AX_GLOBAL_TIMEOUT_SECS)
+        };
+        if err != AX_ERROR_SUCCESS {
+            warn!(err, "couldn't bound Accessibility calls");
+        }
     }
 
     /// Gather "stranded" windows — ones sitting mostly off the display the RDP
