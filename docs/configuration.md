@@ -359,8 +359,10 @@ invalid `RUST_LOG` is not used: macrdp logs a warning at start and uses the defa
 
 In front of the NLA/CredSSP gate, macrdp rate-limits and (briefly, escalating) locks out
 source IPs that hammer the port, and writes a per-connection audit line. **Loopback
-(`127.0.0.1`/`::1`) is always exempt**, so this only bites when `--bind` exposes the server
-to other hosts — you can't lock yourself out locally. The defaults are conservative; these
+(`127.0.0.1`/`::1`) is exempt while macrdp listens only on loopback** (the default `BIND`)
+**and the relay socket is off**, so you can't lock yourself out locally. Bound to another
+address, or with `RELAY_SOCKET=1`, a loopback address may stand for a remote client (a local
+tunnel, or a relay naming 127.0.0.1), so it counts like any other. The defaults are conservative; these
 are env-only (no CLI flags) and can be set via `config.env` (the matching keys are shown) or
 the LaunchAgent plist's `EnvironmentVariables`:
 
@@ -374,7 +376,7 @@ MACRDP_GUARD_FAILFAST_SECS=3      # audit label only: unauthenticated errors thi
 MACRDP_GUARD_COOLDOWN_BASE_SECS=30  # first lockout length, doubles per extra failure          [GUARD_COOLDOWN_BASE_SECS]
 MACRDP_GUARD_COOLDOWN_MAX_SECS=900  # lockout escalation cap (15 min)                          [GUARD_COOLDOWN_MAX_SECS]
 MACRDP_GUARD_MAX_PENDING=3        # connections per address awaiting a login verdict (0 = no cap)  [GUARD_MAX_PENDING]
-MACRDP_GUARD_EXEMPT_LOOPBACK=     # loopback bypasses the guard; default: only when BIND is loopback  [GUARD_EXEMPT_LOOPBACK]
+MACRDP_GUARD_EXEMPT_LOOPBACK=     # loopback bypasses the guard; default: only when BIND is loopback and RELAY_SOCKET is off  [GUARD_EXEMPT_LOOPBACK]
 ```
 
 The lockout **escalates and auto-expires** (no manual unlock): with the defaults it triggers

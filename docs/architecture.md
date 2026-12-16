@@ -9,7 +9,7 @@ src/auth_guard.rs Connection-level auth hardening (Tier 1.2): per-source-IP
                   platform-independent AuthGuardCore (decide/record_outcome, time
                   passed in for deterministic tests) + the ConnectionHandler
                   adapter (AuthGuardHandler) for the single-process serve path.
-                  On by default, loopback-exempt, env-tunable (MACRDP_CONN_GUARD /
+                  On by default, loopback-exempt (bound to loopback, no relay), env-tunable (MACRDP_CONN_GUARD /
                   MACRDP_GUARD_* / MACRDP_AUDIT_LOG), through ironrdp-server's
                   ConnectionHandler seam. The lockout counts refused NLA logons
                   (on_authenticated_from, fork divergence 38, which carries the

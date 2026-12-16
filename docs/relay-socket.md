@@ -64,7 +64,13 @@ backend macrdp
 ```
 
 Replace `you` with the account name, keep the quotes (the path has a space), and run HAProxy
-as that account. Point clients, or the tunnel in front of HAProxy, at port 13389. HAProxy
+as that account. Point clients at port 13389. A tunnel in front of HAProxy (`ssh -L`,
+cloudflared) that doesn't itself send a PROXY header makes every client look like
+127.0.0.1 to HAProxy, and so to macrdp: they then all share one address for the login
+guard (the rate limit, the cap on connections waiting to log in, and the lockout), and so
+do direct connections from the Mac itself. With the relay socket on, macrdp doesn't exempt
+127.0.0.1 from the guard (unless `GUARD_EXEMPT_LOOPBACK=1`), since a relay can name it for
+a client that came from anywhere. HAProxy
 limits a socket path to 93 characters, which leaves room for account names up to about 40
 characters.
 

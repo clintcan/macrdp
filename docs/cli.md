@@ -652,8 +652,10 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
 Auth hardening (env-only, **on by default**). macrdp rate-limits and briefly
 (escalating) locks out source IPs that hammer the port with connection attempts,
 in front of the existing NLA/CredSSP gate, and writes a per-connection audit line.
-**Loopback (`127.0.0.1`/`::1`) is always exempt** — these only bite when `--bind`
-exposes the server to other hosts, and you can't lock yourself out locally. The
+**Loopback (`127.0.0.1`/`::1`) is exempt while macrdp listens only on loopback** (the
+default `--bind`) **and `--relay-socket` is off**, so you can't lock yourself out locally.
+Bound to another address, or with the relay socket on, a loopback address may stand for
+a remote client (a local tunnel, or a relay naming 127.0.0.1), so it counts like any other. The
 defaults are conservative; tune or disable via env (settable through `config.env`
 — see the matching keys there — or the LaunchAgent plist `EnvironmentVariables`):
 ```
@@ -666,7 +668,7 @@ MACRDP_GUARD_FAILFAST_SECS=3      # audit label only: an unauthenticated connect
 MACRDP_GUARD_COOLDOWN_BASE_SECS=30  # first lockout length (doubles per extra failure)
 MACRDP_GUARD_COOLDOWN_MAX_SECS=900  # lockout escalation cap (15 min)
 MACRDP_GUARD_MAX_PENDING=3        # connections per address waiting for a login verdict at once (0 = no cap)
-MACRDP_GUARD_EXEMPT_LOOPBACK=     # loopback bypasses the guard; default: only when BIND is loopback
+MACRDP_GUARD_EXEMPT_LOOPBACK=     # loopback bypasses the guard; default: only when BIND is loopback and --relay-socket is off
 ```
 A connection that authenticates gives its rate-limit attempt back when it ends, so
 only connections that never authenticate count toward `GUARD_RL_MAX`: a user who
