@@ -206,8 +206,8 @@ authentication, so it is not a failed login. A single such fast failure never
 locks anyone out (the threshold is consecutive failures, and the next clean
 session resets the counter).
 
-**Loopback** — `127.0.0.1` / `::1` is exempt from the guard's enforcement but is
-**still audited**, so you will see `accept`/`auth`/`disconnect` for local
+**Loopback** — `127.0.0.1` / `::1` is exempt from the guard's enforcement (while
+macrdp listens only on loopback and the relay socket is off) but is **still audited**, so you will see `accept`/`auth`/`disconnect` for local
 connections (dev, `--skip-auth`). These are local, not remote logins; filter them
 out or treat them as low signal in a SOC.
 

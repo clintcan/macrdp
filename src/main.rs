@@ -4452,8 +4452,12 @@ async fn async_main() -> Result<()> {
     // - the input release, so keys, buttons and modifiers still down are
     //   released when a connection ends.
     let mut hooks: Vec<Box<dyn ironrdp_server::ConnectionHandler>> = Vec::new();
+    // Loopback is exempt from the guard only when nothing but local programs
+    // can reach the server. A relay can name 127.0.0.1 as the client (HAProxy
+    // does for a local tunnel's connections), so with --relay-socket a
+    // loopback address may be anyone and counts like any other.
     hooks.extend(auth_guard::AuthGuardHandler::from_env(
-        args.bind.ip().is_loopback(),
+        args.bind.ip().is_loopback() && !args.relay_socket,
     ));
     #[cfg(target_os = "macos")]
     hooks.push(Box::new(permission_activity));

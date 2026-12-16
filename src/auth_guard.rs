@@ -32,11 +32,13 @@
 //!
 //! ## Scope
 //! Loopback (`127.0.0.1`/`::1`, incl. IPv4-mapped) is **exempt only when the
-//! server is bound to loopback** (the default `BIND` is `127.0.0.1:3390`, so the
-//! operator can't lock themselves out locally). Bound to any other address, a
-//! loopback connection may come through a local tunnel (`ssh -L`, cloudflared)
-//! from anywhere, so it counts like any other. `MACRDP_GUARD_EXEMPT_LOOPBACK`
-//! overrides either way. Counts are kept per IPv4 address and per IPv6 /64
+//! server is bound to loopback and `--relay-socket` is off** (the default `BIND`
+//! is `127.0.0.1:3390`, so the operator can't lock themselves out locally).
+//! Bound to any other address, a loopback connection may come through a local
+//! tunnel (`ssh -L`, cloudflared) from anywhere, so it counts like any other;
+//! with the relay socket on, the relay may name 127.0.0.1 as the client of a
+//! connection that came from anywhere (HAProxy does for a local tunnel's), so
+//! the same applies. `MACRDP_GUARD_EXEMPT_LOOPBACK` overrides either way. Counts are kept per IPv4 address and per IPv6 /64
 //! ([`guard_key`]), and an address may have at most `MACRDP_GUARD_MAX_PENDING`
 //! connections waiting for a login verdict at once. The auxiliary **UDP multitransport** listener is out of scope for this
 //! guard. Binding a UDP tunnel to a session needs a cookie that only an

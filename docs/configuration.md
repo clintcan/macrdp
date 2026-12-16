@@ -359,8 +359,10 @@ invalid `RUST_LOG` is not used: macrdp logs a warning at start and uses the defa
 
 In front of the NLA/CredSSP gate, macrdp rate-limits and (briefly, escalating) locks out
 source IPs that hammer the port, and writes a per-connection audit line. **Loopback
-(`127.0.0.1`/`::1`) is always exempt**, so this only bites when `--bind` exposes the server
-to other hosts — you can't lock yourself out locally. The defaults are conservative; these
+(`127.0.0.1`/`::1`) is exempt while macrdp listens only on loopback** (the default `BIND`)
+**and the relay socket is off**, so you can't lock yourself out locally. Bound to another
+address, or with `RELAY_SOCKET=1`, a loopback address may stand for a remote client (a local
+tunnel, or a relay naming 127.0.0.1), so it counts like any other. The defaults are conservative; these
 are env-only (no CLI flags) and can be set via `config.env` (the matching keys are shown) or
 the LaunchAgent plist's `EnvironmentVariables`:
 

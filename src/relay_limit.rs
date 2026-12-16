@@ -16,27 +16,34 @@
 //! some availability rather than costing nothing.
 //!
 //! [`RelayLimit`] is shared by the relay socket, which asks it to admit each
-//! relayed connection, and [`RelayLimitHook`], which reports the login verdict
-//! and the end of each connection. Only relayed connections are tracked, by
-//! the address the server knows them by, and two live relayed connections
-//! never share one: the second is closed, so each verdict belongs to exactly
-//! one connection.
+//! relayed connection, and [`RelayLimitHook`], which reports the login
+//! verdict. Only relayed connections are tracked, by the address the server
+//! knows them by, and two live relayed connections never share one: the
+//! second is closed, so each verdict belongs to exactly one connection.
+//!
+//! A connection stays tracked for as long as its stream exists: admitting it
+//! returns an [`Admission`] that travels with the stream and releases it when
+//! dropped. The server reports a disconnect only for the connection it
+//! serves, so one rejected before that (by the login lockout, or a takeover
+//! attempt that lost) used to stay tracked, and enough of them filled the
+//! table and closed the relay to everyone until a restart.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ironrdp_server::{ConnectionHandler, PostConnectionAction, ServerError};
+use ironrdp_server::ConnectionHandler;
 use tracing::warn;
 
 /// Relayed connections tracked at once, at most; more are closed. Entries
-/// leave at disconnect, or after [`UNANSWERED_EXPIRY`] without a verdict.
+/// leave when their stream is dropped, or after [`UNANSWERED_EXPIRY`] without
+/// a verdict.
 const MAX_TRACKED: usize = 1024;
 
-/// A relayed connection that got no login verdict within this was rejected
-/// before negotiating (by the login lockout, say), and the server reports no
-/// disconnect for it. Forgotten after this so it can't fill the table.
+/// A relayed connection that got no login verdict within this is forgotten
+/// even if its stream is still open, a backstop so nothing can hold an entry
+/// for long without negotiating.
 const UNANSWERED_EXPIRY: Duration = Duration::from_secs(10 * 60);
 
 /// Why a relayed connection was closed instead of served.
@@ -63,6 +70,9 @@ impl std::fmt::Display for Refusal {
 struct Tracked {
     admitted: Instant,
     verdict: bool,
+    /// Which admission this entry belongs to, so a late release from an
+    /// earlier connection of the same address can't remove a newer one.
+    token: u64,
 }
 
 /// The decisions, with time passed in so tests can step through it.
@@ -71,6 +81,7 @@ pub struct RelayLimitCore {
     window: Duration,
     failures: VecDeque<Instant>,
     live: HashMap<SocketAddr, Tracked>,
+    next_token: u64,
     /// Whether the cap has been reported since it last opened, so a held cap
     /// logs once rather than per closed connection.
     reported: bool,
@@ -85,6 +96,7 @@ impl RelayLimitCore {
             window,
             failures: VecDeque::new(),
             live: HashMap::new(),
+            next_token: 0,
             reported: false,
         }
     }
@@ -106,8 +118,8 @@ impl RelayLimitCore {
     }
 
     /// Whether to serve a relayed connection from `client`; if so, it is
-    /// tracked until it disconnects.
-    pub fn admit(&mut self, now: Instant, client: SocketAddr) -> Result<(), Refusal> {
+    /// tracked until [`Self::release`] is called with the returned token.
+    pub fn admit(&mut self, now: Instant, client: SocketAddr) -> Result<u64, Refusal> {
         self.prune(now);
         if self.capped() {
             return Err(Refusal::Capped);
@@ -119,19 +131,25 @@ impl RelayLimitCore {
         if self.live.len() >= MAX_TRACKED {
             return Err(Refusal::Full);
         }
+        self.next_token += 1;
+        let token = self.next_token;
         self.live.insert(
             client,
             Tracked {
                 admitted: now,
                 verdict: false,
+                token,
             },
         );
-        Ok(())
+        Ok(token)
     }
 
-    /// Takes back an admission whose connection never reached the server.
-    pub fn withdraw(&mut self, client: SocketAddr) {
-        self.live.remove(&client);
+    /// The connection admitted as `token` is gone (served and ended, rejected,
+    /// or never handed to the server).
+    pub fn release(&mut self, client: SocketAddr, token: u64) {
+        if self.live.get(&client).is_some_and(|t| t.token == token) {
+            self.live.remove(&client);
+        }
     }
 
     /// The login verdict for `peer`. Counted only for a tracked (relayed)
@@ -152,11 +170,6 @@ impl RelayLimitCore {
         let was_capped = self.capped();
         self.failures.push_back(now);
         !was_capped && self.capped()
-    }
-
-    /// `peer`'s connection ended.
-    pub fn disconnected(&mut self, peer: SocketAddr) {
-        self.live.remove(&peer);
     }
 
     /// Whether a refusal for being capped should be logged (once per closing).
@@ -192,11 +205,16 @@ impl RelayLimit {
         self.core.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// See [`RelayLimitCore::admit`]; logs the refusal.
-    pub fn admit(&self, client: SocketAddr) -> bool {
+    /// See [`RelayLimitCore::admit`]; logs the refusal. The connection stays
+    /// tracked until the returned [`Admission`] is dropped.
+    pub fn admit(self: &Arc<Self>, client: SocketAddr) -> Option<Admission> {
         let mut core = self.core();
         match core.admit(Instant::now(), client) {
-            Ok(()) => true,
+            Ok(token) => Some(Admission {
+                limit: Arc::clone(self),
+                client,
+                token,
+            }),
             Err(Refusal::Capped) => {
                 if core.report_cap() {
                     warn!(
@@ -205,21 +223,37 @@ impl RelayLimit {
                         core.max_failures, core.window
                     );
                 }
-                false
+                None
             }
             Err(refusal) => {
                 warn!(%client, %refusal, "relay socket: closed a relayed connection");
-                false
+                None
             }
         }
     }
+}
 
-    pub fn withdraw(&self, client: SocketAddr) {
-        self.core().withdraw(client);
+/// A relayed connection's place in the [`RelayLimit`]; kept with its stream,
+/// and released when dropped.
+pub struct Admission {
+    limit: Arc<RelayLimit>,
+    client: SocketAddr,
+    token: u64,
+}
+
+impl Admission {
+    pub fn client(&self) -> SocketAddr {
+        self.client
     }
 }
 
-/// Reports login verdicts and disconnects to the shared [`RelayLimit`].
+impl Drop for Admission {
+    fn drop(&mut self) {
+        self.limit.core().release(self.client, self.token);
+    }
+}
+
+/// Reports login verdicts to the shared [`RelayLimit`].
 pub struct RelayLimitHook(pub Arc<RelayLimit>);
 
 impl ConnectionHandler for RelayLimitHook {
@@ -240,16 +274,6 @@ impl ConnectionHandler for RelayLimitHook {
                 core.max_failures, core.window
             );
         }
-    }
-
-    fn on_disconnected(
-        &mut self,
-        peer: SocketAddr,
-        _duration: Duration,
-        _error: Option<&ServerError>,
-    ) -> PostConnectionAction {
-        self.0.core().disconnected(peer);
-        PostConnectionAction::Continue
     }
 }
 
@@ -279,14 +303,14 @@ mod tests {
         let t0 = Instant::now();
         for n in 0..3u8 {
             let client = addr(n, 50_000);
-            assert_eq!(core.admit(t0, client), Ok(()));
+            let token = core.admit(t0, client).unwrap();
             let closed = core.verdict(t0, client, false);
             assert_eq!(closed, n == 2, "the third refusal closes the cap");
-            core.disconnected(client);
+            core.release(client, token);
         }
         assert_eq!(core.admit(t0, addr(9, 1)), Err(Refusal::Capped));
         // It opens once the oldest refusal has left the window.
-        assert_eq!(core.admit(t0 + HOUR, addr(9, 1)), Ok(()));
+        assert!(core.admit(t0 + HOUR, addr(9, 1)).is_ok());
     }
 
     #[test]
@@ -298,7 +322,7 @@ mod tests {
         assert!(!core.verdict(t0, ok, true));
         // A refusal for an address the relay never admitted is a TCP client's.
         assert!(!core.verdict(t0, addr(2, 2), false));
-        assert_eq!(core.admit(t0, addr(3, 3)), Ok(()));
+        assert!(core.admit(t0, addr(3, 3)).is_ok());
     }
 
     /// Each connection's verdict counts once, and a second live connection
@@ -308,13 +332,13 @@ mod tests {
         let mut core = RelayLimitCore::new(2, HOUR);
         let t0 = Instant::now();
         let client = addr(1, 1);
-        core.admit(t0, client).unwrap();
+        let token = core.admit(t0, client).unwrap();
         assert_eq!(core.admit(t0, client), Err(Refusal::Duplicate));
         core.verdict(t0, client, false);
         core.verdict(t0, client, false);
         assert_eq!(core.failures.len(), 1);
-        core.disconnected(client);
-        assert_eq!(core.admit(t0, client), Ok(()));
+        core.release(client, token);
+        assert!(core.admit(t0, client).is_ok());
     }
 
     #[test]
@@ -324,7 +348,7 @@ mod tests {
         let client = addr(1, 1);
         core.admit(t0, client).unwrap();
         assert_eq!(core.admit(t0, client), Err(Refusal::Duplicate));
-        assert_eq!(core.admit(t0 + UNANSWERED_EXPIRY, client), Ok(()));
+        assert!(core.admit(t0 + UNANSWERED_EXPIRY, client).is_ok());
     }
 
     #[test]
@@ -344,20 +368,60 @@ mod tests {
         let t0 = Instant::now();
         for n in 0..50u8 {
             let client = addr(n, 1);
-            core.admit(t0, client).unwrap();
+            let token = core.admit(t0, client).unwrap();
             assert!(!core.verdict(t0, client, false));
-            core.disconnected(client);
+            core.release(client, token);
         }
     }
 
     #[test]
-    fn the_hook_reports_verdicts_and_disconnects() {
+    fn the_hook_reports_verdicts() {
         let limit = Arc::new(RelayLimit::new(RelayLimitCore::new(1, HOUR)));
         let mut hook = RelayLimitHook(Arc::clone(&limit));
         let client = addr(1, 1);
-        assert!(limit.admit(client));
+        let admission = limit.admit(client).unwrap();
         hook.on_authenticated_from(Some(client), false, Some("bad password"));
-        hook.on_disconnected(client, Duration::from_secs(1), None);
-        assert!(!limit.admit(addr(2, 2)), "capped after one refusal");
+        drop(admission);
+        assert!(
+            limit.admit(addr(2, 2)).is_none(),
+            "capped after one refusal"
+        );
+    }
+
+    /// A connection the server never serves gets no disconnect report; its
+    /// entry must still go when its stream does, verdict or not, or such
+    /// connections fill the table and close the relay for good.
+    #[test]
+    fn dropping_the_admission_releases_the_entry() {
+        let limit = Arc::new(RelayLimit::new(RelayLimitCore::new(0, HOUR)));
+        let mut hook = RelayLimitHook(Arc::clone(&limit));
+        for i in 0..(MAX_TRACKED * 2) {
+            let client = addr(1, i as u16 + 1);
+            let admission = limit.admit(client).expect("table never fills");
+            if i % 2 == 0 {
+                hook.on_authenticated_from(Some(client), false, Some("bad password"));
+            }
+            drop(admission);
+        }
+        assert!(limit.core().live.is_empty());
+    }
+
+    /// A late release from an earlier connection of an address must not
+    /// remove the entry of a newer connection from the same address.
+    #[test]
+    fn a_stale_release_leaves_a_newer_connection_tracked() {
+        let mut core = RelayLimitCore::new(0, HOUR);
+        let t0 = Instant::now();
+        let client = addr(1, 1);
+        let old = core.admit(t0, client).unwrap();
+        // The old entry expired while its stream lingered; a new one came in.
+        let new = core.admit(t0 + UNANSWERED_EXPIRY, client).unwrap();
+        core.release(client, old);
+        assert_eq!(
+            core.admit(t0 + UNANSWERED_EXPIRY, client),
+            Err(Refusal::Duplicate)
+        );
+        core.release(client, new);
+        assert!(core.admit(t0 + UNANSWERED_EXPIRY, client).is_ok());
     }
 }

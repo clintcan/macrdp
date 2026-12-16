@@ -120,7 +120,7 @@
 "Local relay" = "ローカル中継";
 "Lock the Mac when the last client disconnects" = "最後のクライアントの切断時に Mac をロック";
 "Lock while away (experimental)" = "離席時にロック（試験中）";
-"Locking starts the screen saver about 25 s after you leave; it's only a real lock if “Require password after screen saver begins” is set to Immediately (Lock Screen settings). Automatic unlock types your account password into the lock screen — while it's unlocked, anyone at the Mac has your desktop." = "切断から約 25 秒後にスクリーンセーバを開始します。確実にロックするには「ロック画面」でスクリーンセーバ開始後にパスワードを要求する時間を「すぐに」に設定してください。自動解除ではロック画面にパスワードを入力します。解除中は Mac の前にいる誰でもデスクトップを操作できます。";
+"Locking starts the screen saver about 25 s after you leave; it's only a real lock if “Require password after screen saver begins” is set to Immediately (Lock Screen settings). Automatic unlock types your account password into the lock screen — while it's unlocked, anyone at the Mac has your desktop." = "切断から約 25 秒後にスクリーンセーバを開始します。「ロック画面」設定の「スクリーンセーバの開始後またはディスプレイがオフのときにパスワードを要求」が「すぐに」の場合にのみ、実際にロックされます。自動解除ではロック画面にアカウントのパスワードを入力します。解除中は Mac の前にいる誰でもデスクトップを操作できます。";
 "Login failed — check the account password" = "ログインできません。アカウントのパスワードを確認してください";
 "Make the remote display the main one while connected" = "接続中はリモート画面をメインにする";
 "Measures round-trip time and bandwidth (a short burst at login, then small probes) and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network." = "ログイン時に短時間の通信を行い、その後は少量のデータで往復時間と帯域幅を測定し、mstsc や Windows App などに通知します。オフにすると、高速な回線でも速度低下の警告が出ることがあります。";
