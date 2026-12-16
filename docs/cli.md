@@ -731,8 +731,19 @@ MACRDP_HEALTHCHECK_FAILURES=2        # consecutive misses before the process exi
 The mechanism: a dedicated OS thread (not a tokio task, so it keeps ticking even
 when the runtime it watches is wedged) submits a trivial probe onto the runtime
 each interval and waits `TIMEOUT_SECS` for it to run; a deadlocked runtime never
-runs it. A bounce logs `health-check watchdog: tokio runtime wedged …` before
-exiting.
+runs it. That probe only covers the worker threads: the RDP server itself (accept
+loop, client loops, input handler, capture) runs on the **main thread**, so a call
+there that never returns stopped every session while the probe kept passing (the
+likely cause of a two-hour freeze on 2026-12-16; no stack sample was taken then).
+A heartbeat beside the server future now stamps the time every second, and a stamp
+older than `TIMEOUT_SECS` (at least 30 s) counts as a miss too (`the RDP server
+thread hasn't run for this long`). It shows the thread is running, not that the
+server makes progress: a server waiting forever on something that never comes isn't
+caught. Long but legitimate work on that thread counts too: with several displays
+whose re-mode helpers each run into their 15 s limit, a reconnect can trip it. Before exiting, the watchdog
+saves a 3-second stack sample to `~/Library/Logs/macrdp-stall-<unix time>.txt`
+(the newest 5 are kept), which shows the call that was stuck. A bounce logs
+`health-check watchdog: wedged across consecutive checks …` before exiting.
 
 Startup password failures (#266). The server reads and checks the account
 password before any other setup (sleep blocker, virtual display, helpers). If

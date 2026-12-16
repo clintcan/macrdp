@@ -533,6 +533,11 @@ mod macos {
         }
     }
 
+    /// The display helpers (mode selection, arrangement) are waited for on the
+    /// thread that serves RDP, so one stuck in a display reconfiguration must
+    /// not hold it forever. They normally finish within a second.
+    const DISPLAY_HELPER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
     /// Select a mode from the display's own list, in a short-lived helper
     /// process. `Ok(false)` when the display doesn't list it.
     ///
@@ -553,7 +558,8 @@ mod macos {
             "--ignored",
         ])
         .env(TEST_SELECT_MODE_ENV, &spec);
-        let out = cmd.output().context("starting the display-mode helper")?;
+        let out = crate::command::run_with_timeout(cmd, DISPLAY_HELPER_TIMEOUT)
+            .map_err(|e| anyhow!("display-mode helper: {e}"))?;
         match out.status.code() {
             Some(HELPER_SELECTED) => Ok(true),
             Some(HELPER_NOT_LISTED) => Ok(false),
@@ -713,9 +719,8 @@ mod macos {
             if for_session {
                 cmd.arg(FOR_SESSION_ARG);
             }
-            let out = cmd
-                .output()
-                .context("starting the display-arrange helper")?;
+            let out = crate::command::run_with_timeout(cmd, DISPLAY_HELPER_TIMEOUT)
+                .map_err(|e| anyhow!("display-arrange helper: {e}"))?;
             if out.status.success() {
                 Ok(())
             } else {
