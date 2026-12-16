@@ -1474,10 +1474,14 @@ mod macos {
         // at file scope). Cloned once here so draining it per event is a bare
         // atomic swap, not an `Arc` clone.
         reset_request: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        // Optional non-US keyboard layout. When set, ordinary typing keys are
-        // translated to characters against this layout and posted as Unicode
-        // strings instead of positional keycodes. `None` → keycode path only.
+        // Non-US layout translation state (see `Inner::new`).
         layout: Option<crate::keyboard_layout::KeyboardLayout>,
+        // Whether macOS's kernel HID Caps Lock lock state (`kIOHIDCapsLockState`)
+        // accepted our last Caps Lock change. On headless Macs without a physical
+        // keyboard (or where Apple Silicon ignores `IOHIDSetModifierLockState`),
+        // this stays false and `effective_key_flags` folds Caps Lock into Shift on
+        // ASCII letter keys so ABC and third-party IMEs still toggle case reliably.
+        hid_caps_synced: bool,
         // Auto-detect plumbing: when no explicit --keyboard-layout was given,
         // `auto_layout` is true and we (re)resolve `layout` from the client's
         // announced KLID published in `klid_handle`, re-checking when it changes
@@ -1570,6 +1574,7 @@ mod macos {
                 last_event_ms: u64::MAX,
                 reset_request: super::modifier_reset_handle(),
                 layout,
+                hid_caps_synced: false,
                 klid_handle,
                 last_klid: 0,
                 last_mac_client: false,
@@ -1658,6 +1663,25 @@ mod macos {
                     "syncing CapsLock to client state"
                 );
                 self.mods.caps_lock = want_caps;
+                self.apply_caps_lock_side_effects();
+            }
+        }
+
+        /// Propagate `self.mods.caps_lock` to macOS. First try the IOKit HID
+        /// lock state (`IOHIDSetModifierLockState`) so macOS's LED/indicator
+        /// and IMEs see a real Caps Lock transition; if the kernel ignores it
+        /// (common on headless Macs with no attached HID keyboard), fall back
+        /// to a synthetic FlagsChanged and let `effective_key_flags` synthesize
+        /// Shift on ASCII letter keys.
+        fn apply_caps_lock_side_effects(&mut self) {
+            let synced = sync_hid_caps_lock(self.mods.caps_lock);
+            self.hid_caps_synced = synced;
+            debug!(
+                caps_lock = self.mods.caps_lock,
+                hid_synced = synced,
+                "CapsLock state updated"
+            );
+            if !synced {
                 self.post_flags_changed(VK_CAPS_LOCK);
             }
         }
@@ -1941,7 +1965,11 @@ mod macos {
                     "key post (modifier)"
                 );
                 if changed {
-                    self.post_flags_changed(vk);
+                    if vk == VK_CAPS_LOCK {
+                        self.apply_caps_lock_side_effects();
+                    } else {
+                        self.post_flags_changed(vk);
+                    }
                 }
                 // Commit any active Cmd+Tab session the moment both
                 // Cmd halves are released. Matches native macOS: the
@@ -2094,13 +2122,7 @@ mod macos {
                 warn!(vk, down, "CGEvent::new_keyboard_event failed");
                 return;
             };
-            let mut flags = self.mods.cg_flags();
-            // macOS adds CGEventFlagNumericPad on events from the numeric
-            // keypad. Some apps (Finder for arrow navigation, games) key off
-            // it. The keypad vk range is in the `scancodes` module.
-            if is_numeric_pad_vk(vk) {
-                flags |= CGEventFlags::CGEventFlagNumericPad;
-            }
+            let flags = effective_key_flags(self.mods, vk, self.hid_caps_synced);
             ev.set_flags(flags);
             ev.post(CGEventTapLocation::HID);
             self.held_keys.note(vk, down);
@@ -5741,6 +5763,178 @@ mod macos {
                 0,
                 "no Control bit left on the wire flags"
             );
+        }
+
+        #[test]
+        fn ansi_letter_vk_covers_exactly_26_letters() {
+            let mut count = 0usize;
+            for vk in 0..=0x7Fu16 {
+                if is_ansi_letter_vk(vk) {
+                    count += 1;
+                }
+            }
+            assert_eq!(count, 26);
+            // Spot-check non-letters near letter ranges: ISO section (0x0A),
+            // digit '1' (0x12), '[' (0x21), Enter (0x24), "'" (0x27), ';' (0x29).
+            for non_letter in [0x0A, 0x12, 0x1D, 0x21, 0x24, 0x27, 0x29, 0x31, 0x39] {
+                assert!(
+                    !is_ansi_letter_vk(non_letter),
+                    "0x{non_letter:02X} is not a letter"
+                );
+            }
+        }
+
+        #[test]
+        fn effective_key_flags_folds_caps_lock_into_shift_when_hid_unsynced() {
+            let mut m = ModifierState::default();
+            m.apply(VK_CAPS_LOCK, true);
+
+            // Plain letter with Caps Lock ON and HID unsynced -> Shift synthesized, AlphaShift cleared.
+            let a_flags = effective_key_flags(m, 0x00, false);
+            assert!(a_flags.contains(CGEventFlags::CGEventFlagShift));
+            assert!(!a_flags.contains(CGEventFlags::CGEventFlagAlphaShift));
+            assert_ne!(a_flags.bits() & NX_DEVICE_L_SHIFT, 0);
+
+            // Shift held + Caps Lock ON -> XOR cancels to lowercase (no Shift, no AlphaShift).
+            let mut m_shift = m;
+            m_shift.apply(VK_LSHIFT, true);
+            let shifted_a = effective_key_flags(m_shift, 0x00, false);
+            assert!(!shifted_a.contains(CGEventFlags::CGEventFlagShift));
+            assert!(!shifted_a.contains(CGEventFlags::CGEventFlagAlphaShift));
+            assert_eq!(
+                shifted_a.bits() & (NX_DEVICE_L_SHIFT | NX_DEVICE_R_SHIFT),
+                0
+            );
+
+            // Digit '1' (0x12) must NOT get Shift synthesized (would turn '1' into '!').
+            let digit_flags = effective_key_flags(m, 0x12, false);
+            assert!(!digit_flags.contains(CGEventFlags::CGEventFlagShift));
+            assert!(digit_flags.contains(CGEventFlags::CGEventFlagAlphaShift));
+
+            // Shortcuts (Cmd+A / Ctrl+C / Option+A) keep their flags untouched.
+            let mut m_cmd = m;
+            m_cmd.apply(VK_LCMD, true);
+            let cmd_a = effective_key_flags(m_cmd, 0x00, false);
+            assert!(cmd_a.contains(CGEventFlags::CGEventFlagCommand));
+            assert!(!cmd_a.contains(CGEventFlags::CGEventFlagShift));
+
+            // When HID Caps Lock natively synced, leave AlphaShift as-is (no synthetic Shift).
+            let hid_synced_a = effective_key_flags(m, 0x00, true);
+            assert!(!hid_synced_a.contains(CGEventFlags::CGEventFlagShift));
+            assert!(hid_synced_a.contains(CGEventFlags::CGEventFlagAlphaShift));
+        }
+    }
+
+    /// Whether a macOS virtual keycode is one of the 26 ANSI letter keys (A–Z).
+    fn is_ansi_letter_vk(vk: u16) -> bool {
+        matches!(
+            vk,
+            0x00..=0x09 // A S D F H G Z X C V
+                | 0x0B..=0x0F // B Q W E R
+                | 0x10 // Y
+                | 0x11 // T
+                | 0x1F // O
+                | 0x20 // U
+                | 0x22 // I
+                | 0x23 // P
+                | 0x25 // L
+                | 0x26 // J
+                | 0x28 // K
+                | 0x2D // N
+                | 0x2E // M
+        )
+    }
+
+    /// Derive the CGEventFlags to stamp on a posted key event.
+    ///
+    /// When Caps Lock is active in `mods` but macOS's kernel HID Caps Lock state
+    /// did not actually flip (`hid_caps_synced == false` — typical on headless Macs
+    /// with no physical keyboard), fold `caps_lock ^ shift` into `CGEventFlagShift`
+    /// on plain ASCII letter keys so both ABC and third-party IMEs (e.g. WeType)
+    /// reliably toggle case instead of ignoring a synthetic `AlphaShift` bit.
+    fn effective_key_flags(mods: ModifierState, vk: u16, hid_caps_synced: bool) -> CGEventFlags {
+        let mut flags = mods.cg_flags();
+        if mods.caps_lock
+            && !hid_caps_synced
+            && !mods.has_cmd()
+            && !mods.has_ctrl()
+            && !mods.has_alt()
+            && is_ansi_letter_vk(vk)
+        {
+            let mut bits = flags.bits();
+            bits &= !CGEventFlags::CGEventFlagAlphaShift.bits();
+            let upper = mods.caps_lock ^ mods.has_shift();
+            if upper {
+                bits |= CGEventFlags::CGEventFlagShift.bits();
+                if bits & (NX_DEVICE_L_SHIFT | NX_DEVICE_R_SHIFT) == 0 {
+                    bits |= NX_DEVICE_L_SHIFT;
+                }
+            } else {
+                bits &= !CGEventFlags::CGEventFlagShift.bits();
+                bits &= !(NX_DEVICE_L_SHIFT | NX_DEVICE_R_SHIFT);
+            }
+            flags = CGEventFlags::from_bits_retain(bits);
+        }
+        if is_numeric_pad_vk(vk) {
+            flags |= CGEventFlags::CGEventFlagNumericPad;
+        }
+        flags
+    }
+
+    /// Attempt to set macOS's kernel HID Caps Lock lock state via IOKit and read
+    /// it back to confirm whether it actually took effect. Returns `true` only when
+    /// `IOHIDGetModifierLockState` confirms the new state matches `enabled`.
+    fn sync_hid_caps_lock(enabled: bool) -> bool {
+        use std::ffi::{c_char, c_int, c_void};
+
+        #[link(name = "IOKit", kind = "framework")]
+        extern "C" {
+            fn IOServiceMatching(name: *const c_char) -> *mut c_void;
+            fn IOServiceGetMatchingService(main_port: u32, matching: *mut c_void) -> u32;
+            fn IOServiceOpen(
+                service: u32,
+                owning_task: u32,
+                r#type: u32,
+                connect: *mut u32,
+            ) -> c_int;
+            fn IOServiceClose(connect: u32) -> c_int;
+            fn IOObjectRelease(object: u32) -> c_int;
+            fn IOHIDSetModifierLockState(handle: u32, selector: c_int, state: bool) -> c_int;
+            fn IOHIDGetModifierLockState(handle: u32, selector: c_int, state: *mut bool) -> c_int;
+        }
+        extern "C" {
+            static mach_task_self_: u32;
+        }
+
+        const K_IO_HID_PARAM_CONNECT_TYPE: u32 = 1;
+        const K_IO_HID_CAPS_LOCK_STATE: c_int = 1;
+        const KERN_SUCCESS: c_int = 0;
+
+        unsafe {
+            let matching = IOServiceMatching(c"IOHIDSystem".as_ptr());
+            if matching.is_null() {
+                return false;
+            }
+            let service = IOServiceGetMatchingService(0, matching);
+            if service == 0 {
+                return false;
+            }
+            let mut conn: u32 = 0;
+            let open_kr = IOServiceOpen(
+                service,
+                mach_task_self_,
+                K_IO_HID_PARAM_CONNECT_TYPE,
+                &mut conn,
+            );
+            let _ = IOObjectRelease(service);
+            if open_kr != KERN_SUCCESS || conn == 0 {
+                return false;
+            }
+            let set_kr = IOHIDSetModifierLockState(conn, K_IO_HID_CAPS_LOCK_STATE, enabled);
+            let mut actual = !enabled;
+            let get_kr = IOHIDGetModifierLockState(conn, K_IO_HID_CAPS_LOCK_STATE, &mut actual);
+            let _ = IOServiceClose(conn);
+            set_kr == KERN_SUCCESS && get_kr == KERN_SUCCESS && actual == enabled
         }
     }
 }
