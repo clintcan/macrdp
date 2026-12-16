@@ -1397,14 +1397,24 @@ impl CaptureDisplay {
     /// was still there (seen live 2026-11-24).
     fn resolve_virtual_display(&mut self, vd: &mut crate::virtual_display::VirtualDisplay) {
         let before = vd.display_id();
-        match vd.ensure_live() {
-            Ok(false) => {}
-            Ok(true) => {
+        let resolved = vd.ensure_live().map(|moved| {
+            if moved {
                 tracing::info!(
                     old = before,
                     new = vd.display_id(),
                     "virtual display id changed; capturing the new one"
                 );
+            }
+            // A mirrored vd is online but invisible to ScreenCaptureKit.
+            let unmirrored = vd.unmirror().unwrap_or_else(|e| {
+                tracing::warn!(error = ?e, "un-mirroring the virtual display failed");
+                false
+            });
+            moved || unmirrored
+        });
+        match resolved {
+            Ok(false) => {}
+            Ok(true) => {
                 self.screen_size_pts = vd.size_pts();
                 // A re-registered display lands where WindowServer puts it; keep it main.
                 #[cfg(target_os = "macos")]

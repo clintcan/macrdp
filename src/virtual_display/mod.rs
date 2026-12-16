@@ -1214,6 +1214,53 @@ mod macos {
             Ok(self.display_id != before)
         }
 
+        /// Breaks a mirror in which macOS made this display a copy of another
+        /// one; returns whether it did. Opening a MacBook's lid while the
+        /// virtual display is the only screen brings the built-in panel back
+        /// as the mirror master with the virtual display mirroring it (seen
+        /// live 2026-12-16), and ScreenCaptureKit then lists only the master,
+        /// so every connection failed at display setup until a restart.
+        /// App-scoped, so it reverts if macrdp exits. A no-op when the display
+        /// mirrors nothing, or is itself the master (SCK lists the master).
+        pub fn unmirror(&mut self) -> Result<bool> {
+            let vd = CGDisplay::new(self.display_id);
+            let master = vd.mirrors_display();
+            if master == 0 {
+                return Ok(false);
+            }
+            let config = vd
+                .begin_configuration()
+                .map_err(|e| anyhow!("CGBeginDisplayConfiguration (unmirror vd): CGError {e}"))?;
+            // kCGNullDirectDisplay as the master = mirror nothing.
+            if let Err(e) = vd.configure_display_mirror_of_display(&config, &CGDisplay::new(0)) {
+                vd.cancel_configuration(&config).ok();
+                return Err(anyhow!(
+                    "CGConfigureDisplayMirrorOfDisplay(unmirror vd {}): CGError {e}",
+                    self.display_id
+                ));
+            }
+            vd.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
+                .map_err(|e| {
+                    anyhow!("CGCompleteDisplayConfiguration (unmirror vd): CGError {e}")
+                })?;
+            // The transaction is queued, not applied; wait for it to show.
+            for _ in 0..20 {
+                if vd.mirrors_display() == 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            self.refresh_bounds();
+            tracing::warn!(
+                display_id = self.display_id,
+                master,
+                still_mirrored = vd.mirrors_display() != 0,
+                "the virtual display was mirroring another display (the lid was \
+                 probably opened); un-mirrored it so it can be captured"
+            );
+            Ok(true)
+        }
+
         /// Replaces the display with a fresh one of the same pixel size, HiDPI
         /// setting and UI scale. The recorded mode is cleared, so the next
         /// sync re-applies the session's mode.
@@ -2919,6 +2966,9 @@ mod stub {
         }
         pub fn ensure_live(&mut self) -> Result<bool> {
             Err(anyhow!("virtual display is macOS-only"))
+        }
+        pub fn unmirror(&mut self) -> Result<bool> {
+            Ok(false)
         }
         pub fn recreate(&mut self) -> Result<()> {
             Err(anyhow!("virtual display is macOS-only"))
