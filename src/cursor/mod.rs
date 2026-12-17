@@ -449,7 +449,9 @@ mod macos {
     /// Shrink an oversized cursor sprite so its 32-bpp bitmap fits the wire
     /// format. `TS_COLORPOINTERATTRIBUTE` carries the bitmap as its XOR mask
     /// with a u16 byte length, so `w*h*4` must stay ≤ 65535 (area ≤ 16383 px)
-    /// or the encode fails — and that error tears down the whole client loop.
+    /// or the encode fails, which on the IronRDP pin of the time tore down the
+    /// whole client loop. Current pins send a big pointer as a Large Pointer
+    /// Update or drop it (see the oversized-cursor note in known-quirks.md).
     /// Reachable in practice: macOS "shake mouse pointer to locate" enlarges
     /// the cursor several-fold, and at Retina backing pixels even 128×128
     /// (= 65536 bytes) is over the limit. Aspect ratio and hotspot are
