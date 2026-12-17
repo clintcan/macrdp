@@ -25,6 +25,28 @@ then delete; promote a parked item to *In flight* when work actually starts.
   still on it: the Ctrl→Cmd front-app check, the switcher's front-app lookup and first-press process
   scan). Not caught by #401: a server future
   waiting forever on an `await`.
+- [ ] **Upstream IronRDP to pick up at the next pin bump** (reviewed 2026-12-18; most by Marc-André Moreau
+  of Devolutions). None retires one of our divergences.
+  - #2840 (open): `DisplayContext::max_pointer_size`. At our pin a pointer above the client's limit
+    (32, or 96) is dropped silently unless the client negotiated 384×384 (known-quirks, oversized
+    cursor note); clamp `cursor/mod.rs::clamp_pointer_size` to it. Before then, worth logging each
+    client's large-pointer flags at connect to see which clients are affected.
+  - #2839 (open): Windows App on Windows over RemoteFX (bitmap path) disconnected on the second frame
+    when offered both RemoteFX flavours; we advertise both. A free fix, nothing to change here.
+  - #2695 (merged): `DisplayUpdate::GraphicsResize`, a live resize without a full reactivation (try
+    for live resize on the headless paths after mstsc and multi-monitor tests); a reactivation no
+    longer calls `request_initial_size`, so `suppress_next_adopt` and `AdoptResetHook` become dead
+    code. `DisplayUpdate::Resize` still reactivates, so blank recovery's bare reactivation is
+    unaffected.
+  - #2845 (open): `ironrdp-keyboard-layout`, Windows layouts emulated from scancodes. Could replace
+    most of `keyboard_layout.rs` for Windows clients (keep the Mac-client exception and auto-unlock's
+    `reverse_map`); check the tables' licensing first.
+  - Breaking: #2730 adds EGFX `CapabilitySet::V12_1`/`V12_2` (not non-exhaustive), so
+    `h264.rs::caps_indicate_avc`'s exhaustive match needs arms (false). Rebase friction in the
+    acceptor from #2699 (sspi 0.24) and #2716 (time zone) where divergences (7)/(8) live, and in dvc
+    `server.rs` from #2642. Others' breaking server PRs to check: #2737, #2656, #2632/#2654/#2682,
+    #2379, #2724 (extended monitor data, divergence 36).
+  - Free fixes: #2642 (data before a DVC's Create Response no longer ends the session), #2643, #2621.
 - [ ] **Pin bump to fork `ea42b9bd4`** (fork PR #13 merged 2026-12-13, divergence 35: the connect-time
   auto-detect phase becomes opt-in, the bandwidth figure comes from the session's large writes, and
   the first result goes out without waiting for a tick; first picture ~1.8 s sooner on a slow link).
