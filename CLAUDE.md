@@ -19,6 +19,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 >   process model, audio rate). Read before adding a module or touching a cross-cutting path.
 > - `docs/cli.md` — build/run/test commands, the full CLI flag + env-var reference.
 >   Read before adding or changing a flag, or when a command/tunable is needed.
+> - `docs/compatibility.md` — the 1.0 compatibility promise (draft): which flags, `config.env` keys,
+>   audit/stats fields and install paths are stable, and how deprecation works. Read before renaming or
+>   removing any of them, or changing a default.
 > - `docs/oss-rdp-server-comparison.md` — the verified evidence behind the "first OSS
 >   RDP server to…" claims (and what NOT to claim). Read before repeating any of them.
 > - `docs/ironrdp-divergences.md` — macrdp's divergences in the `ironrdp-*` crates, which
