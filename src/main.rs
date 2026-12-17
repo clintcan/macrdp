@@ -205,8 +205,8 @@ struct Args {
 
     /// Desktop width in pixels. Defaults to the primary display's native width
     /// (queried via ScreenCaptureKit). Overriding to a non-native size makes
-    /// SCK scale internally; we then disable dirty-rect updates and ship a
-    /// full frame every tick, so bandwidth is higher than at native size.
+    /// SCK scale internally. Single-screen bitmap updates then compare output
+    /// pixels because the dirty rectangles are in source coordinates.
     #[arg(long)]
     width: Option<u16>,
 
