@@ -3873,8 +3873,52 @@ mod macos {
     /// dropped and logged rather than piling up.
     const AX_ACTION_QUEUE: usize = 16;
 
-    static AX_ACTIONS: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<AxAction>>> =
+    /// How long the input path waits for a queued hotkey to finish before it
+    /// goes on. The old synchronous path raised the window (or clicked
+    /// Spotlight open) before the next key was handled, so keys typed right
+    /// after the hotkey went to the new window; waiting this long keeps that
+    /// order in the usual case (a few ms), and a slow app costs the server
+    /// thread at most this.
+    const AX_ACTION_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
+
+    /// A press that waited longer than this behind a slow app is dropped
+    /// rather than run: the user has typed on, and opening Spotlight or raising
+    /// a window seconds later would take focus from what they're doing.
+    const AX_ACTION_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// A press on its way to the AX-action thread.
+    #[derive(Debug)]
+    struct QueuedAxAction {
+        action: AxAction,
+        queued: std::time::Instant,
+        /// Signalled when the action has run, for the brief wait in
+        /// [`queue_ax_action`].
+        done: std::sync::mpsc::SyncSender<()>,
+    }
+
+    static AX_ACTIONS: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<QueuedAxAction>>> =
         std::sync::OnceLock::new();
+
+    /// Whether a press that has waited `waited` should be dropped rather than
+    /// run. Pure; unit-tested.
+    fn ax_action_is_stale(waited: std::time::Duration) -> bool {
+        waited > AX_ACTION_MAX_AGE
+    }
+
+    fn run_queued_ax_action(item: QueuedAxAction) {
+        let waited = item.queued.elapsed();
+        if ax_action_is_stale(waited) {
+            warn!(
+                action = ?item.action,
+                waited_ms = waited.as_millis() as u64,
+                "hotkey: dropped a press that waited too long behind a slow app"
+            );
+            return;
+        }
+        run_ax_action(item.action);
+        // The waiter may have gone on already; never block on it.
+        let _ = item.done.try_send(());
+    }
 
     fn run_ax_action(action: AxAction) {
         match action {
@@ -3885,29 +3929,44 @@ mod macos {
         }
     }
 
-    /// Run `action` on the AX-action thread, in order with earlier presses.
-    /// Runs it here instead if that thread couldn't be started.
+    /// Run `action` on the AX-action thread, in order with earlier presses,
+    /// and wait up to [`AX_ACTION_WAIT`] for it so the keys after it keep their
+    /// order. Runs it here instead if that thread couldn't be started.
     fn queue_ax_action(action: AxAction) {
         let tx = AX_ACTIONS.get_or_init(|| {
-            spawn_ordered_worker("macrdp-hotkey-ax", AX_ACTION_QUEUE, run_ax_action)
+            spawn_ordered_worker("macrdp-hotkey-ax", AX_ACTION_QUEUE, run_queued_ax_action)
         });
         let Some(tx) = tx else {
             run_ax_action(action);
             return;
         };
-        match tx.try_send(action) {
-            Ok(()) => {}
-            Err(std::sync::mpsc::TrySendError::Full(dropped)) => warn!(
-                ?dropped,
+        let (done, finished) = std::sync::mpsc::sync_channel(1);
+        let item = QueuedAxAction {
+            action,
+            queued: std::time::Instant::now(),
+            done,
+        };
+        match tx.try_send(item) {
+            Ok(()) => {
+                if finished.recv_timeout(AX_ACTION_WAIT).is_err() {
+                    debug!(
+                        ?action,
+                        "hotkey: still running after the wait (a slow app?); going on"
+                    );
+                }
+            }
+            Err(std::sync::mpsc::TrySendError::Full(item)) => warn!(
+                dropped = ?item.action,
                 "hotkey: the AX-action thread is still busy with earlier presses (an app not \
                  answering?); dropped this one"
             ),
-            Err(std::sync::mpsc::TrySendError::Disconnected(action)) => run_ax_action(action),
+            Err(std::sync::mpsc::TrySendError::Disconnected(item)) => run_ax_action(item.action),
         }
     }
 
     /// Start a thread named `name` that runs `run` on each value sent to the
-    /// returned sender, one at a time and in order, inside an autorelease pool.
+    /// returned sender, one at a time and in order, each inside its own
+    /// autorelease pool.
     /// A panic in `run` is logged and the thread goes on. `None` if the thread
     /// couldn't be started.
     fn spawn_ordered_worker<T: Send + std::fmt::Debug + 'static>(
@@ -3921,10 +3980,13 @@ mod macos {
             .spawn(move || {
                 while let Ok(item) = rx.recv() {
                     let label = format!("{item:?}");
-                    let work = std::panic::AssertUnwindSafe(|| {
-                        objc2::rc::autoreleasepool(|_| run(item));
+                    // The pool outside the unwind catch: a pool is only drained
+                    // when its closure returns, so a panic inside it would
+                    // leak what it holds.
+                    let panicked = objc2::rc::autoreleasepool(|_| {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(item))).is_err()
                     });
-                    if std::panic::catch_unwind(work).is_err() {
+                    if panicked {
                         tracing::error!(item = %label, "worker thread: the work panicked; skipped it");
                     }
                 }
@@ -5662,6 +5724,23 @@ mod macos {
                 seen.iter().all(|(_, t)| t == "test-ordered-worker"),
                 "{seen:?}"
             );
+        }
+
+        /// A press that sat behind a slow app for more than a second is dropped:
+        /// opening Spotlight or raising a window that late would take focus
+        /// from whatever the user has typed into since.
+        #[test]
+        fn a_press_that_waited_too_long_is_dropped() {
+            use std::time::Duration;
+            assert!(!ax_action_is_stale(Duration::from_millis(5)));
+            assert!(!ax_action_is_stale(AX_ACTION_MAX_AGE));
+            assert!(ax_action_is_stale(
+                AX_ACTION_MAX_AGE + Duration::from_millis(1)
+            ));
+            assert!(ax_action_is_stale(Duration::from_secs(4)));
+            // The input path's wait stays well below the drop age, so a press
+            // it gave up waiting for still runs if it comes soon after.
+            assert!(AX_ACTION_WAIT < AX_ACTION_MAX_AGE);
         }
 
         /// A worker stuck on one item doesn't make senders wait: once its
