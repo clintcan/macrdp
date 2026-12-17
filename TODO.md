@@ -59,7 +59,7 @@ then delete; promote a parked item to *In flight* when work actually starts.
   `--relay-socket`; would retire part of divergence 15).
 - [ ] **CI flake:** `conn_test::a_bare_connect_does_not_replace_the_live_h264_context` ("Connection
   reset by peer", seen once on macOS CI): fix the port-probe race.
-- [ ] **Optional:** `picky-asn1-der` 0.5.8 (an NTLM/SPNEGO fix) when picky picks it up.
+- [x] **Optional:** `picky-asn1-der` 0.5.9 (NTLM/SPNEGO fix from 0.5.8 + decoder bounds/size-limit fixes in 0.5.9).
 
 - [ ] **LaunchAgent ProcessType: #331 and #335 merged** (Start/Restart reload an agent still loaded
   as a daemon). The mini runs main + #335 since 2026-11-30 (v0.12.0-32-gc575c0d; the controller

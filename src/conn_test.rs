@@ -2550,8 +2550,8 @@ async fn network_autodetect_reports_the_connect_time_bandwidth() -> anyhow::Resu
 fn spnego_neg_token_resp_without_neg_state_unwraps_ntlm_token() {
     use ironrdp_connector::sspi::ntlm::NtlmConfig;
     use ironrdp_connector::sspi::{
-        BufferType, CredentialUse, DataRepresentation, Negotiate, NegotiateConfig, SecurityBuffer,
-        SecurityStatus, ServerRequestFlags, Sspi,
+        BufferType, CredentialUse, DataRepresentation, ErrorKind, Negotiate, NegotiateConfig,
+        SecurityBuffer, SecurityStatus, ServerRequestFlags, Sspi,
     };
 
     fn der_wrap(tag: u8, payload: &[u8]) -> Vec<u8> {
@@ -2646,15 +2646,20 @@ fn spnego_neg_token_resp_without_neg_state_unwraps_ntlm_token() {
         .execute(&mut server)
         .and_then(|mut g| g.resolve_to_result());
 
-    // Even though fake_auth has empty fields (so NTLM auth itself will fail later),
-    // the SPNEGO decoder MUST have stripped the OCTET STRING header so NTLM never
-    // complains about an invalid NTLM signature starting with 0x04.
-    if let Err(err) = res2 {
-        assert!(
-            !err.description.contains("Read NTLM signature is invalid"),
-            "SPNEGO NegTokenResp leaked OCTET STRING header into NTLM: {err:?}"
-        );
-    }
+    // With picky-asn1-der >= 0.5.8, SPNEGO strips the OCTET STRING header so
+    // sspi::ntlm parses the NTLMSSP Type 3 header and reaches Authenticate field
+    // validation (failing on the empty NtChallengeResponse rather than an
+    // invalid NTLM signature starting with 0x04).
+    let err = res2.expect_err("empty NTLM Authenticate fields should be rejected");
+    assert_eq!(
+        err.error_type,
+        ErrorKind::InvalidToken,
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(
+        err.description, "NtChallengeResponse cannot be empty",
+        "unexpected NTLM failure (before 0.5.8 this was 'Read NTLM signature is invalid'): {err:?}"
+    );
 }
 
 // ---- regression tests for the 2026-12 IronRDP rebase ---------------------------
