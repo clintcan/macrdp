@@ -15,16 +15,14 @@ then delete; promote a parked item to *In flight* when work actually starts.
   `-usb` DMG), and a full signed build with them was checked (the USB-entitled server and the
   controller launch). Still to see: the first notarized release with it. The new certificate lasts
   13 months, not 5 years: renew in December 2027, and regenerate the profiles again then.
-- [ ] **v0.19.1: on `main`, not released.** #399 (the audio stream no longer captures full-size
-  video), #400 (relay socket: loopback no longer exempt from the login guard with the relay on, live A/B
-  on 2026-12-17: `main` took 7 of 7 relayed wrong passwords, #400 locked out after 5; relay entries freed
-  when the stream closes), #401 (health watchdog sees a stuck RDP server thread, saves a stack sample,
-  1 s Accessibility timeout, 15 s display-helper limits). Before release: run a signed build on the mini
-  in normal use (Alt+Tab with the HUD, Ctrl+Option+G, reconnects) and confirm no false watchdog restart
-  (`grep "server thread hasn't run" ~/Library/Logs/macrdp.log`).
+- [ ] **Next release: on `main`, not released.** #395 (`picky-asn1-der` 0.5.9: an NTLM/SPNEGO fix plus
+  decoder hardening for the client's token, parsed before authentication) and #398 (a `CURSOR_SCALE`
+  config key and a cursor-scale picker in the controller), both by ceozero.
 - [ ] **The 2026-12-16 mini freeze: follow-up.** Root cause likely, not proven: the server runs on the
   main thread and a synchronous call there never returned (WindowServer logged `universalaccessd`
-  failing its pings from the session's connect). #401 turns a repeat into a restart plus
+  failing its pings from the session's connect; on the mini it fails them all day, with or without a
+  session, so it is a background factor). #401 (released in v0.19.1; 10+ h on the mini with no false
+  restart) turns a repeat into a restart plus
   `~/Library/Logs/macrdp-stall-<time>.txt`. When one appears, read the main thread's stack and move
   that call off the server thread (candidates: Cmd+`, Cmd+Space, the Ctrl→Cmd front-app check, the
   switcher's front-app lookup and first-press process scan). Not caught by #401: a server future
@@ -40,26 +38,13 @@ then delete; promote a parked item to *In flight* when work actually starts.
   would signal the camera extension at connect and disconnect, and the extension adds or removes its
   device. Needs a reboot per test (a changed extension loads only after a restart).
 - [ ] **Outside PRs waiting on their authors.** wakewon: #378 (per-connection virtual displays),
-  #379 (RemoteFX Progressive, on hold), #391. ceozero (new contributor, reviewed 2026-12-16 by three
-  independent reviews, nothing malicious; fork CI not approved yet): #395 (picky-asn1-der: asked for
-  0.5.9 and a stricter test), #396 (disarm blank recovery for Windows ≥ 26100 mstsc: not mergeable as
-  written, contradicted by ~219 sessions from a build-26100 client; asked for logs), #397 (Caps Lock via
-  IOKit: changes needed, it sets the Mac's global Caps Lock and assumes US key positions), #398
-  (CURSOR_SCALE: dedupe EXTRA_FLAGS like BITRATE or the server restart-loops).
-- [ ] **No sound on some connections: fix released in v0.17.1 (#368), watch it fire live.** A
-  ScreenCaptureKit audio stream bound while the virtual display is re-moded can deliver only zeros all
-  session (captured live 2026-12-10 on v0.17.0: `waves_per_sec=0.0` while Firefox played; any connection
-  that re-modes, not only the first after a restart). `src/audio_stale.rs` rebinds a stream that is all
-  zeros while CoreAudio says something plays. The mini runs it since 2026-12-10; 4 test rounds had sound
-  (138–482 ms to the first audible samples) and the rebind wasn't needed, so it hasn't been seen firing
-  yet (no connection to the mini between the v0.17.1 install and 2026-12-13). Check:
-  `grep "delivered only silence" ~/Library/Logs/macrdp.log` and `stale_rebuilds=` on the
-  `first audible samples` lines.
+  #379 (RemoteFX Progressive, on hold), #391.
 - [ ] **Publish the two security advisories once their CVE IDs arrive** (requested for both; fixed in
   v0.16.0).
-- [ ] **Mini housekeeping.** Server and controller are on v0.19.0 (since 2026-12-16). Ten old app
-  backups in `~` (`macrdp-*-bak`, from v0.11.2 on) can go. Check that its "macrdp Microphone" driver is
-  current (the session-only option, #380, needs the new one; updating it asks for an admin password).
+- [ ] **Mini housekeeping.** Server and controller are on v0.19.1 (since 2026-12-17; v0.19.0 backups
+  `~/macrdp-0.19.0-app-bak` and `~/macrdp-0.19.0-controller-bak`). The older app backups in `~`
+  (`macrdp-*-bak`, from v0.11.2 on) can go. Check that its "macrdp Microphone" driver is current (the
+  session-only option, #380, needs the new one; updating it asks for an admin password).
   (`RUST_LOG` is back to info since 2026-12-11.)
 - [ ] **Video stays blocky after a burst of congestion** (known issue in the v0.16/v0.17 notes): the
   adaptive bitrate can stay low for a while afterwards. Investigate from the mini's logs like the audio
