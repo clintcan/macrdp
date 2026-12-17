@@ -27,10 +27,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Status
 
 Functional v0 — daily-driver usable on a trusted LAN and over the internet
-(VPN/ZeroTier). **Latest release: v0.19.1** (a stuck server thread now ends in a restart with a stack sample, 1 s Accessibility
-timeout #401; relay socket no longer exempts loopback from the login guard #400; audio stream stops capturing video
-#399; v0.19.0: controller in zh-Hans/zh-Hant/ja #377/#392, faster clickable app switcher #385–#387; v0.16.0: security
-release, GHSA-hj29-c88f-pgxc and GHSA-cq74-q9j5-33c7).
+(VPN/ZeroTier). **Latest release: v0.19.2** (picky-asn1-der 0.5.9 for the pre-auth NTLM/SPNEGO token #395; CURSOR_SCALE key +
+controller picker #398; Cmd+`/Spotlight off the server thread #405; v0.19.1: stuck server thread ends in a restart with a
+stack sample #401, relay socket no longer exempts loopback #400, audio stream stops capturing video #399; v0.16.0:
+security release, GHSA-hj29-c88f-pgxc and GHSA-cq74-q9j5-33c7).
 **Per-release detail — what shipped, what was verified live, the war stories — lives in
 `docs/release-history.md`; read it before reasoning about when/why something changed.**
 Release cuts update that file, the README Status (replace the **Latest** line and push the

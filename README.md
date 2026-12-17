@@ -18,10 +18,11 @@ This is the macOS equivalent of `xrdp`. Not a client, not a VNC bridge.
 
 v0 — daily-driver usable on a trusted LAN and over a VPN (ZeroTier, high-latency and mobile links included). Scope and limits: [Production readiness](#production-readiness).
 
-**Latest: [v0.19.1](https://github.com/clintcan/macrdp/releases/latest)** — a server stuck on a blocked call now restarts itself, a security fix for the relay socket, and less wasted work for audio capture.
+**Latest: [v0.19.2](https://github.com/clintcan/macrdp/releases/latest)** — hardened parsing of the client's login token, a cursor-size picker in the controller, and window cycling and Spotlight that can't stall the server.
 
 **Recent releases**
 
+- **v0.19.1** (2026-12-17) — a server stuck on a blocked call restarts itself, a relay-socket security fix, less wasted work for audio capture
 - **v0.19.0** (2026-12-16) — the controller in Simplified Chinese, Traditional Chinese and Japanese, and a faster app switcher with clickable icons
 - **v0.18.0** (2026-12-14) — a guided permission setup, a sharp picture on iPhone and other clients without H.264, a session-only microphone option, light and dark icons
 - **v0.17.1** (2026-12-11) — sound on every connection (a capture stream gone silent after a display resize is rebuilt), and video that recovers after congestion
