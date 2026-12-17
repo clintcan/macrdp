@@ -2960,13 +2960,6 @@ fn args_from_config(path: &Path) -> Result<Args> {
     if on("REVERSE_SCROLL", false) {
         argv.push("--reverse-scroll".into());
     }
-    if let Some(scale) = cfg.get("CURSOR_SCALE") {
-        let scale = scale.trim();
-        if !scale.is_empty() {
-            argv.push("--cursor-scale".into());
-            argv.push(scale.to_string());
-        }
-    }
     if let Some(list) = cfg.get("NO_REMAP_APPS") {
         if !list.is_empty() {
             argv.push("--no-remap-apps".into());
@@ -3209,8 +3202,16 @@ fn args_from_config(path: &Path) -> Result<Args> {
     // rather than taking the last). Unset/empty → EXTRA_FLAGS or the default (6).
     let bitrate = cfg.get("BITRATE").filter(|b| !b.is_empty());
 
-    // EXTRA_FLAGS: space-separated escape hatch, appended verbatim — except a
-    // `--bitrate <val>` pair is skipped when the dedicated BITRATE key is set.
+    // CURSOR_SCALE (pointer size multiplier), same rule as BITRATE: when set,
+    // drop any `--cursor-scale <v>` or `--cursor-scale=<v>` from EXTRA_FLAGS so
+    // clap never rejects a duplicate and crash-loops the LaunchAgent.
+    let cursor_scale = cfg
+        .get("CURSOR_SCALE")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+
+    // EXTRA_FLAGS: space-separated escape hatch, appended verbatim — except
+    // dedicated-key flags are skipped when their dedicated key is set.
     if let Some(extra) = cfg.get("EXTRA_FLAGS") {
         let mut toks = extra.split_whitespace();
         while let Some(tok) = toks.next() {
@@ -3218,12 +3219,25 @@ fn args_from_config(path: &Path) -> Result<Args> {
                 toks.next(); // consume its value so it isn't pushed either
                 continue;
             }
+            if cursor_scale.is_some() {
+                if tok == "--cursor-scale" {
+                    toks.next(); // consume its value so it isn't pushed either
+                    continue;
+                }
+                if tok.starts_with("--cursor-scale=") {
+                    continue;
+                }
+            }
             argv.push(tok.to_string());
         }
     }
     if let Some(bitrate) = bitrate {
         argv.push("--bitrate".into());
         argv.push(bitrate.clone());
+    }
+    if let Some(scale) = cursor_scale {
+        argv.push("--cursor-scale".into());
+        argv.push(scale.to_string());
     }
 
     // Re-parse through clap so every value is validated exactly as a CLI arg
@@ -5039,14 +5053,43 @@ mod config_tests {
 
     #[test]
     fn cursor_scale_config_bridge() {
+        // Unset → default (1.0).
         let p = write_temp("cs_default", "ENABLE_H264=1\n");
         assert!((args_from_config(&p).unwrap().cursor_scale - 1.0).abs() < 1e-9);
         fs::remove_file(&p).ok();
+
+        // CURSOR_SCALE alone maps to --cursor-scale.
         let p = write_temp("cs_15", "CURSOR_SCALE=1.5\n");
         assert!((args_from_config(&p).unwrap().cursor_scale - 1.5).abs() < 1e-9);
         fs::remove_file(&p).ok();
-        let p = write_temp("cs_20", "CURSOR_SCALE=2.0\n");
-        assert!((args_from_config(&p).unwrap().cursor_scale - 2.0).abs() < 1e-9);
+
+        // Empty CURSOR_SCALE is ignored and lets EXTRA_FLAGS through.
+        let p = write_temp(
+            "cs_empty",
+            "CURSOR_SCALE=\nEXTRA_FLAGS=\"--cursor-scale 1.75\"\n",
+        );
+        assert!((args_from_config(&p).unwrap().cursor_scale - 1.75).abs() < 1e-9);
+        fs::remove_file(&p).ok();
+
+        // CURSOR_SCALE wins over a stale `--cursor-scale <v>` in EXTRA_FLAGS
+        // without eating unrelated flags.
+        let p = write_temp(
+            "cs_dedup_space",
+            "EXTRA_FLAGS=\"--fps 24 --cursor-scale 1.25\"\nCURSOR_SCALE=2.0\n",
+        );
+        let a = args_from_config(&p).unwrap();
+        assert!((a.cursor_scale - 2.0).abs() < 1e-9);
+        assert_eq!(a.fps, Some(24));
+        fs::remove_file(&p).ok();
+
+        // CURSOR_SCALE also wins over `--cursor-scale=<v>` in EXTRA_FLAGS.
+        let p = write_temp(
+            "cs_dedup_eq",
+            "EXTRA_FLAGS=\"--fps 30 --cursor-scale=1.25\"\nCURSOR_SCALE=2.5\n",
+        );
+        let a = args_from_config(&p).unwrap();
+        assert!((a.cursor_scale - 2.5).abs() < 1e-9);
+        assert_eq!(a.fps, Some(30));
         fs::remove_file(&p).ok();
     }
 

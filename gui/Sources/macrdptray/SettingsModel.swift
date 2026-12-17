@@ -283,17 +283,32 @@ final class SettingsModel: ObservableObject {
 
     private static func extraFlagsFlag(_ extra: String, flag: String) -> String? {
         let toks = extra.split(separator: " ").map(String.init)
-        guard let i = toks.firstIndex(of: flag), i + 1 < toks.count else { return nil }
-        return toks[i + 1]
+        let prefix = "\(flag)="
+        for (i, tok) in toks.enumerated() {
+            if tok == flag, i + 1 < toks.count { return toks[i + 1] }
+            if tok.hasPrefix(prefix) { return String(tok.dropFirst(prefix.count)) }
+        }
+        return nil
     }
 
     private static func stripFlag(_ extra: String, flag: String) -> String {
-        var toks = extra.split(separator: " ").map(String.init)
-        if let i = toks.firstIndex(of: flag) {
-            toks.remove(at: i)
-            if i < toks.count { toks.remove(at: i) }
+        let toks = extra.split(separator: " ").map(String.init)
+        let prefix = "\(flag)="
+        var out: [String] = []
+        var i = 0
+        while i < toks.count {
+            if toks[i] == flag {
+                i += 2
+                continue
+            }
+            if toks[i].hasPrefix(prefix) {
+                i += 1
+                continue
+            }
+            out.append(toks[i])
+            i += 1
         }
-        return toks.joined(separator: " ")
+        return out.joined(separator: " ")
     }
 
     // MARK: - Ctrl->Cmd exclude list (NO_REMAP_APPS)
