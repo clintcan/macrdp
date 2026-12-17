@@ -24,8 +24,9 @@ then delete; promote a parked item to *In flight* when work actually starts.
   session, so it is a background factor). #401 (released in v0.19.1; 10+ h on the mini with no false
   restart) turns a repeat into a restart plus
   `~/Library/Logs/macrdp-stall-<time>.txt`. When one appears, read the main thread's stack and move
-  that call off the server thread (candidates: Cmd+`, Cmd+Space, the Ctrl→Cmd front-app check, the
-  switcher's front-app lookup and first-press process scan). Not caught by #401: a server future
+  that call off the server thread (Cmd+` and Cmd+Space moved to their own thread on 2026-12-18;
+  still on it: the Ctrl→Cmd front-app check, the switcher's front-app lookup and first-press process
+  scan). Not caught by #401: a server future
   waiting forever on an `await`.
 - [ ] **Pin bump to fork `ea42b9bd4`** (fork PR #13 merged 2026-12-13, divergence 35: the connect-time
   auto-detect phase becomes opt-in, the bandwidth figure comes from the session's large writes, and
