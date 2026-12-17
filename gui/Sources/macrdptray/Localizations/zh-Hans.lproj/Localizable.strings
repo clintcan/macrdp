@@ -304,3 +304,7 @@
 "“macrdp Camera” is now available in Photo Booth, Zoom and FaceTime. It shows a test pattern until a client redirects a webcam." = "现在可以在 Photo Booth、Zoom 和 FaceTime 中选择“macrdp Camera”。客户端重定向摄像头前会显示测试图案。";
 "“macrdp Microphone” is installed" = "已安装“macrdp Microphone”";
 "“macrdp Microphone” is removed" = "已移除“macrdp Microphone”";
+"%@× (custom)" = "%@×（自定义）";
+"1.0× (native size)" = "1.0×（原生大小）";
+"Cursor pointer scale" = "鼠标指针缩放";
+"Raise this (e.g. 1.5× or 2.0×) to match your client’s display scale when a client upscales a fixed desktop resolution while drawing the pointer at 1:1 device pixels." = "当客户端放大固定分辨率桌面画面却按 1:1 物理像素绘制指针导致指针过小时，可按客户端屏幕缩放倍率调大（如 1.5× 或 2.0×）。";

@@ -304,3 +304,7 @@
 "“macrdp Camera” is now available in Photo Booth, Zoom and FaceTime. It shows a test pattern until a client redirects a webcam." = "“macrdp Camera” is now available in Photo Booth, Zoom and FaceTime. It shows a test pattern until a client redirects a webcam.";
 "“macrdp Microphone” is installed" = "“macrdp Microphone” is installed";
 "“macrdp Microphone” is removed" = "“macrdp Microphone” is removed";
+"%@× (custom)" = "%@× (custom)";
+"1.0× (native size)" = "1.0× (native size)";
+"Cursor pointer scale" = "Cursor pointer scale";
+"Raise this (e.g. 1.5× or 2.0×) to match your client’s display scale when a client upscales a fixed desktop resolution while drawing the pointer at 1:1 device pixels." = "Raise this (e.g. 1.5× or 2.0×) to match your client’s display scale when a client upscales a fixed desktop resolution while drawing the pointer at 1:1 device pixels.";

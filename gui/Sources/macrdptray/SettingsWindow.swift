@@ -445,6 +445,20 @@ private struct InputTab: View {
                 Toggle(L("Reverse scroll direction"), isOn: model.boolBinding("REVERSE_SCROLL"))
                 Text(L("For a Mac with natural scrolling on, if remote scrolling comes out backwards."))
                     .font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Picker(L("Cursor pointer scale"), selection: Binding(
+                    get: { model.cursorScale },
+                    set: { model.setCursorScale($0) })) {
+                    ForEach(SettingsModel.cursorScalePresets, id: \.0) { tag, label in
+                        Text(label).tag(tag)
+                    }
+                    if !SettingsModel.cursorScalePresets.contains(where: { $0.0 == model.cursorScale }) {
+                        Text(L("%@× (custom)", model.cursorScale)).tag(model.cursorScale)
+                    }
+                }
+                Text(L("Raise this (e.g. 1.5× or 2.0×) to match your client’s display scale when a client upscales a fixed desktop resolution while drawing the pointer at 1:1 device pixels."))
+                    .font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Section(L("App switching")) {
                 Toggle(L("Option+Tab switches apps"), isOn: model.boolBinding("ALT_TAB_SWITCH"))

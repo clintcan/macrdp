@@ -304,3 +304,7 @@
 "“macrdp Camera” is now available in Photo Booth, Zoom and FaceTime. It shows a test pattern until a client redirects a webcam." = "Photo Booth、Zoom、FaceTime で「macrdp Camera」を選択できます。クライアントからカメラがリダイレクトされるまでテストパターンが表示されます。";
 "“macrdp Microphone” is installed" = "「macrdp Microphone」をインストールしました";
 "“macrdp Microphone” is removed" = "「macrdp Microphone」を削除しました";
+"%@× (custom)" = "%@×（カスタム）";
+"1.0× (native size)" = "1.0×（ネイティブサイズ）";
+"Cursor pointer scale" = "カーソルポインタの拡大率";
+"Raise this (e.g. 1.5× or 2.0×) to match your client’s display scale when a client upscales a fixed desktop resolution while drawing the pointer at 1:1 device pixels." = "クライアントが固定解像度のデスクトップを拡大表示しつつポインタを 1:1 ピクセルで描画して小さく見える場合、クライアントの表示倍率に合わせて上げてください（例：1.5× や 2.0×）。";

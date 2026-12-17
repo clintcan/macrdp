@@ -108,6 +108,11 @@ packaging side, see [../packaging/README.md](../packaging/README.md).
                           scroll events too, and a local tool that un-reverses
                           the physical wheel (LinearMouse etc.) doesn't see
                           them. Off by default. macOS-only.
+--cursor-scale MULT       Pointer size multiplier (default 1.0 = native macOS
+                          size, hotspot-exact). Raise (e.g. 1.5 or 2.0) when a
+                          client upscales a fixed desktop resolution while
+                          drawing the pointer at 1:1 device pixels. Config key:
+                          CURSOR_SCALE. macOS-only.
 --enable-mac-pointer-moves  Send the Mac pointer position to the client when the
                           pointer moves on the Mac (a local mouse or trackpad,
                           an app that warps it), not by the client's input.
