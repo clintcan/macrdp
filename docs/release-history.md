@@ -4,6 +4,21 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v0.19.1 — a stuck server restarts itself, and a relay security fix
+
+A fix release.
+
+- **A stuck server now restarts itself (#401).** The RDP server runs on macrdp's main thread, and the health watchdog only checked the worker threads, so a call on the main thread that never returned froze every session and every new connection while the watchdog stayed silent (a Mac mini froze for two hours on 2026-12-16; the likely cause, not proven). A heartbeat beside the server now lets the watchdog see that: the process restarts within about a minute and first saves a stack sample to `~/Library/Logs/macrdp-stall-<time>.txt`. Accessibility calls now wait at most 1 s for an app (macOS's default is 6 s), and the display helpers at most 15 s.
+- **Security: the relay socket no longer exempts loopback from the login guard (#400).** With `--relay-socket` on and macrdp listening only on loopback, a relayed connection that named 127.0.0.1 as its client (as HAProxy does for connections from a local tunnel) skipped the rate limit and the lockout, leaving only the relay-wide cap of 20 refused logons an hour. Loopback is now exempt only when the relay socket is off. Relayed connections rejected before they were served also no longer fill the relay's tracking table, which could close the relay to everyone until a restart.
+- **Less wasted work for audio (#399).** The audio capture stream also captured full-size video that macrdp threw away (about 39 frames a second for the whole session); it now asks for a tiny picture once a second.
+- **Docs (#402):** the architecture notes describe the server's main-thread model; the Japanese lock warning states its condition like the other languages.
+
+**Verified before release**
+
+- fmt, clippy (stable and nightly) and all 661 tests; CI green on Linux and macOS for every PR.
+- #400 live A/B through a test relay: v0.19.0 accepted 7 of 7 wrong passwords from a relayed 127.0.0.1, v0.19.1 locked out after 5. #399 live on a MacBook and the mini: about 1 dropped frame a second instead of ~39, sound fine.
+- #401 ran for over 10 hours on the mini that froze (Alt+Tab with the switcher, Ctrl+Option+G, reconnects) with no false restart. Not verified: the watchdog firing on a truly stuck thread.
+
 ## v0.19.0 — the controller in Chinese and Japanese, and a faster app switcher
 
 A feature release.
