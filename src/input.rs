@@ -2322,14 +2322,14 @@ mod macos {
             // Opt+` / Opt+Shift+` as an alternative within-app window-cycle
             // trigger (opt-in via --alt-backtick-switch), mirroring Cmd+`/Cmd+Shift+`.
             // No release-session bookkeeping needed here (unlike Opt+Tab above) —
-            // ax_cycle_windows_of_front acts immediately on each press.
+            // each press is one window step, run on the AX-action thread.
             if super::ALT_BACKTICK_SWITCH.load(std::sync::atomic::Ordering::Relaxed)
                 && opt
                 && !cmd
                 && !ctrl
                 && vk == VK_GRAVE
             {
-                ax_cycle_windows_of_front(shift);
+                queue_ax_action(AxAction::CycleWindows { reverse: shift });
                 return true;
             }
 
@@ -2340,7 +2340,7 @@ mod macos {
                 && !shift
                 && vk == VK_SPACE
             {
-                invoke_spotlight();
+                queue_ax_action(AxAction::Spotlight);
                 return true;
             }
 
@@ -2408,7 +2408,7 @@ mod macos {
                     true
                 }
                 (false, VK_SPACE) => {
-                    invoke_spotlight();
+                    queue_ax_action(AxAction::Spotlight);
                     true
                 }
                 (true, VK_3) => {
@@ -2433,11 +2433,11 @@ mod macos {
                 // default in some Windows versions, so it may need to
                 // be re-bound on the client side to reach us.
                 (false, VK_GRAVE) => {
-                    ax_cycle_windows_of_front(false);
+                    queue_ax_action(AxAction::CycleWindows { reverse: false });
                     true
                 }
                 (true, VK_GRAVE) => {
-                    ax_cycle_windows_of_front(true);
+                    queue_ax_action(AxAction::CycleWindows { reverse: true });
                     true
                 }
                 _ => false,
@@ -3852,6 +3852,91 @@ mod macos {
     static ACTIVATION_THREAD: std::sync::Once = std::sync::Once::new();
     static ACTIVATION_THREAD_RUNNING: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
+
+    /// A hotkey whose work is Accessibility calls into other apps, run on its
+    /// own thread rather than here: the input handler runs on the thread that
+    /// serves RDP (`main` polls the whole server with `block_on`), so a busy or
+    /// hung app held up every session and every new connection for as long as
+    /// its AX calls took (up to 1 s each since #401, and Cmd+` makes several).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum AxAction {
+        /// Cmd+` / Cmd+Shift+` (or Option with `--alt-backtick-switch`).
+        CycleWindows { reverse: bool },
+        /// Cmd+Space (or Option+Space with `--alt-space-spotlight`).
+        Spotlight,
+    }
+
+    /// Presses waiting for the AX-action thread at most. Unlike the switcher's
+    /// activation (only the newest matters), every press counts here: three
+    /// quick Cmd+` presses step three windows, so they queue in order. More
+    /// than this means the thread is stuck on an app; further presses are
+    /// dropped and logged rather than piling up.
+    const AX_ACTION_QUEUE: usize = 16;
+
+    static AX_ACTIONS: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<AxAction>>> =
+        std::sync::OnceLock::new();
+
+    fn run_ax_action(action: AxAction) {
+        match action {
+            AxAction::CycleWindows { reverse } => {
+                ax_cycle_windows_of_front(reverse);
+            }
+            AxAction::Spotlight => invoke_spotlight(),
+        }
+    }
+
+    /// Run `action` on the AX-action thread, in order with earlier presses.
+    /// Runs it here instead if that thread couldn't be started.
+    fn queue_ax_action(action: AxAction) {
+        let tx = AX_ACTIONS.get_or_init(|| {
+            spawn_ordered_worker("macrdp-hotkey-ax", AX_ACTION_QUEUE, run_ax_action)
+        });
+        let Some(tx) = tx else {
+            run_ax_action(action);
+            return;
+        };
+        match tx.try_send(action) {
+            Ok(()) => {}
+            Err(std::sync::mpsc::TrySendError::Full(dropped)) => warn!(
+                ?dropped,
+                "hotkey: the AX-action thread is still busy with earlier presses (an app not \
+                 answering?); dropped this one"
+            ),
+            Err(std::sync::mpsc::TrySendError::Disconnected(action)) => run_ax_action(action),
+        }
+    }
+
+    /// Start a thread named `name` that runs `run` on each value sent to the
+    /// returned sender, one at a time and in order, inside an autorelease pool.
+    /// A panic in `run` is logged and the thread goes on. `None` if the thread
+    /// couldn't be started.
+    fn spawn_ordered_worker<T: Send + std::fmt::Debug + 'static>(
+        name: &str,
+        capacity: usize,
+        run: fn(T),
+    ) -> Option<std::sync::mpsc::SyncSender<T>> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<T>(capacity);
+        let spawned = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                while let Ok(item) = rx.recv() {
+                    let label = format!("{item:?}");
+                    let work = std::panic::AssertUnwindSafe(|| {
+                        objc2::rc::autoreleasepool(|_| run(item));
+                    });
+                    if std::panic::catch_unwind(work).is_err() {
+                        tracing::error!(item = %label, "worker thread: the work panicked; skipped it");
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => Some(tx),
+            Err(e) => {
+                warn!(error = %e, thread = name, "couldn't start a worker thread; running its work inline");
+                None
+            }
+        }
+    }
 
     /// Activate a switcher target on the activation thread, not here. Every AX
     /// call is a round trip into the target app, so an app that is busy (or
@@ -5545,6 +5630,70 @@ mod macos {
         /// CYCLE_SESSION / MRU_BUNDLES are process-global; tests that touch
         /// them hold this so they don't interleave.
         static SESSION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        /// The AX-action worker runs every queued press, in order, on its own
+        /// thread, and goes on after one panics: three quick Cmd+` presses
+        /// must step three windows, and one bad press mustn't stop the rest.
+        #[test]
+        fn ordered_worker_runs_every_item_in_order_and_survives_a_panic() {
+            static SEEN: std::sync::Mutex<Vec<(u32, String)>> = std::sync::Mutex::new(Vec::new());
+            fn record(n: u32) {
+                if n == 3 {
+                    panic!("a press that fails");
+                }
+                let name = std::thread::current().name().unwrap_or("").to_string();
+                SEEN.lock().unwrap().push((n, name));
+            }
+            let tx = spawn_ordered_worker("test-ordered-worker", 16, record).expect("thread");
+            for n in 1..=5 {
+                tx.try_send(n).unwrap();
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while SEEN.lock().unwrap().len() < 4 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let seen = SEEN.lock().unwrap().clone();
+            assert_eq!(
+                seen.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+                vec![1, 2, 4, 5],
+                "every press but the panicking one, in order"
+            );
+            assert!(
+                seen.iter().all(|(_, t)| t == "test-ordered-worker"),
+                "{seen:?}"
+            );
+        }
+
+        /// A worker stuck on one item doesn't make senders wait: once its
+        /// queue is full, a send is refused at once (the caller logs and drops
+        /// it), so the input path never blocks on a hung app.
+        #[test]
+        fn a_full_ordered_worker_refuses_instead_of_blocking() {
+            static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            fn wait_at_gate(_: u32) {
+                drop(GATE.lock().unwrap());
+            }
+            let hold = GATE.lock().unwrap();
+            let tx = spawn_ordered_worker("test-full-worker", 2, wait_at_gate).expect("thread");
+            // The first item is taken by the worker (stuck at the gate); two
+            // more fill the queue; the next is refused without waiting.
+            tx.try_send(1).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut refused = None;
+            for n in 2..10 {
+                match tx.try_send(n) {
+                    Ok(()) => {}
+                    Err(std::sync::mpsc::TrySendError::Full(v)) => {
+                        refused = Some(v);
+                        break;
+                    }
+                    Err(e) => panic!("{e:?}"),
+                }
+                assert!(std::time::Instant::now() < deadline);
+            }
+            assert!(matches!(refused, Some(3..=4)), "{refused:?}");
+            drop(hold);
+        }
 
         /// The activation queue keeps only the newest request, and a waiting
         /// taker wakes up for a put from another thread.
