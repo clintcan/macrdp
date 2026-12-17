@@ -4,6 +4,20 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v0.19.2 — login-token parsing, a cursor-size picker, and hotkeys off the server thread
+
+A fix release.
+
+- **Hardened parsing of the client's login token (#395, thanks @ceozero).** `picky-asn1-der` 0.5.9 decodes the NTLM/SPNEGO token a client sends during sign-in, before it is authenticated. 0.5.8 fixes a decoding bug that made sign-in fail with "Read NTLM signature is invalid" for a client whose SPNEGO reply leaves out an optional field; 0.5.9 keeps reads inside their enclosing structure, enforces its size limit when skipping values, and wipes its buffers.
+- **Cursor size from the controller (#398, thanks @ceozero).** Settings › Advanced has a **Cursor pointer scale** picker, saved as the new `CURSOR_SCALE` config key (the `--cursor-scale` flag): enlarge the forwarded pointer when a client upscales the desktop but draws the pointer at 1:1. A `--cursor-scale` left in Extra flags is ignored when the key is set, so the two can't clash and stop the server from starting.
+- **Window cycling and Spotlight can't stall the server (#405).** Cmd+` (window cycling) and Cmd+Space (Spotlight), and their Option variants, make Accessibility calls into other apps. They ran on the thread that serves every session, so a slow app held everything up; they now run on their own thread, in order, with the keys typed right after them still landing in the new window or Spotlight. A press stuck behind a slow app for over a second is dropped rather than taking focus late.
+- **Docs (#404):** the audio silence rebuild (v0.17.1) seen working live.
+
+**Verified before release**
+
+- fmt, clippy (stable and nightly) and all 666 tests, the controller's 25 Swift tests and the translation check; CI green for every PR.
+- #405 live on a Mac mini (Windows App for macOS, Option+` and Option+Space): every window stepped, the right app after a click and after Alt+Tab, first letters in Spotlight, nothing dropped or logged. #395's test pins the exact post-fix error. #398 checked by its author; the picker hasn't been tried live by us.
+
 ## v0.19.1 — a stuck server restarts itself, and a relay security fix
 
 A fix release.
