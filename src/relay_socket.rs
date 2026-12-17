@@ -38,7 +38,7 @@ use tokio::sync::{mpsc, Semaphore};
 use tracing::{info, warn};
 
 use crate::proxy_v2;
-use crate::relay_limit::RelayLimit;
+use crate::relay_limit::{Admission, RelayLimit};
 
 /// File name of the socket, next to config.env.
 pub const SOCKET_NAME: &str = "relay.sock";
@@ -56,7 +56,14 @@ const MAX_QUEUED: usize = 16;
 /// A connection from either source.
 pub enum Conn {
     Tcp(TcpStream),
-    Relay(UnixStream),
+    Relay(RelayedStream),
+}
+
+/// A relayed connection's stream, holding its place in the [`RelayLimit`]
+/// until the server drops it.
+pub struct RelayedStream {
+    pub stream: UnixStream,
+    admission: Admission,
 }
 
 impl AsyncRead for Conn {
@@ -67,7 +74,7 @@ impl AsyncRead for Conn {
     ) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Conn::Tcp(s) => Pin::new(s).poll_read(cx, buf),
-            Conn::Relay(s) => Pin::new(s).poll_read(cx, buf),
+            Conn::Relay(s) => Pin::new(&mut s.stream).poll_read(cx, buf),
         }
     }
 }
@@ -80,21 +87,21 @@ impl AsyncWrite for Conn {
     ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
             Conn::Tcp(s) => Pin::new(s).poll_write(cx, buf),
-            Conn::Relay(s) => Pin::new(s).poll_write(cx, buf),
+            Conn::Relay(s) => Pin::new(&mut s.stream).poll_write(cx, buf),
         }
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Conn::Tcp(s) => Pin::new(s).poll_flush(cx),
-            Conn::Relay(s) => Pin::new(s).poll_flush(cx),
+            Conn::Relay(s) => Pin::new(&mut s.stream).poll_flush(cx),
         }
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Conn::Tcp(s) => Pin::new(s).poll_shutdown(cx),
-            Conn::Relay(s) => Pin::new(s).poll_shutdown(cx),
+            Conn::Relay(s) => Pin::new(&mut s.stream).poll_shutdown(cx),
         }
     }
 }
@@ -102,7 +109,7 @@ impl AsyncWrite for Conn {
 /// macrdp's TCP listener plus the relay socket, served as one source.
 pub struct RelaySource {
     tcp: TcpConnectionSource,
-    relayed: mpsc::Receiver<(UnixStream, SocketAddr)>,
+    relayed: mpsc::Receiver<RelayedStream>,
 }
 
 impl RelaySource {
@@ -137,8 +144,9 @@ impl ConnectionSource for RelaySource {
     async fn accept(&mut self) -> io::Result<Option<IncomingConnection<Conn>>> {
         tokio::select! {
             accepted = self.tcp.accept() => Ok(accepted?.map(|incoming| incoming.map_stream(Conn::Tcp))),
-            Some((stream, client)) = self.relayed.recv() => {
-                Ok(Some(IncomingConnection::new(Conn::Relay(stream), TransportTls::Managed, Some(client))))
+            Some(relayed) = self.relayed.recv() => {
+                let client = relayed.admission.client();
+                Ok(Some(IncomingConnection::new(Conn::Relay(relayed), TransportTls::Managed, Some(client))))
             }
         }
     }
@@ -147,11 +155,7 @@ impl ConnectionSource for RelaySource {
 /// Accepts on the relay socket and hands each connection whose peer is
 /// allowed and whose PROXY header is valid to the server, attributed to the
 /// header's client.
-async fn listen(
-    listener: UnixListener,
-    tx: mpsc::Sender<(UnixStream, SocketAddr)>,
-    limit: Arc<RelayLimit>,
-) {
+async fn listen(listener: UnixListener, tx: mpsc::Sender<RelayedStream>, limit: Arc<RelayLimit>) {
     let pending = Arc::new(Semaphore::new(MAX_PENDING_HEADERS));
     loop {
         let stream = match listener.accept().await {
@@ -178,11 +182,13 @@ async fn listen(
             match tokio::time::timeout(HEADER_TIMEOUT, read_header(&mut stream)).await {
                 Ok(Ok(client)) => {
                     // Closed here (and logged by the limit) when refused.
-                    if !limit.admit(client) {
+                    let Some(admission) = limit.admit(client) else {
                         return;
-                    }
-                    if tx.try_send((stream, client)).is_err() {
-                        limit.withdraw(client);
+                    };
+                    let relayed = RelayedStream { stream, admission };
+                    // Dropping a connection that can't be queued releases
+                    // its admission too.
+                    if tx.try_send(relayed).is_err() {
                         warn!(%client, "relay socket: too many relayed connections waiting; closed one");
                     }
                 }
@@ -277,12 +283,12 @@ mod tests {
 
         let incoming = next(&mut source).await.expect("the relayed connection");
         assert_eq!(incoming.peer, Some(client));
-        let Conn::Relay(mut stream) = incoming.stream else {
+        let Conn::Relay(mut relayed) = incoming.stream else {
             panic!("expected the relayed stream");
         };
         // The RDP bytes after the header are left for the server.
         let mut buf = [0u8; 5];
-        stream.read_exact(&mut buf).await.unwrap();
+        relayed.stream.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"\x03\x00rdp");
     }
 

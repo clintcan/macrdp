@@ -15,10 +15,20 @@ then delete; promote a parked item to *In flight* when work actually starts.
   `-usb` DMG), and a full signed build with them was checked (the USB-entitled server and the
   controller launch). Still to see: the first notarized release with it. The new certificate lasts
   13 months, not 5 years: renew in December 2027, and regenerate the profiles again then.
-- [ ] **v0.17.2: on `main`, not released.** #373 (a sharp picture for small clients without H.264,
-  e.g. the iPhone Windows App) and #380 (an option to list "macrdp Microphone" only during a session,
-  the mic half of #374). Add rophy's connect-time auto-detect change when its pin bump lands (below),
-  then release.
+- [ ] **v0.19.1: on `main`, not released.** #399 (the audio stream no longer captures full-size
+  video), #400 (relay socket: loopback no longer exempt from the login guard with the relay on, live A/B
+  on 2026-12-17: `main` took 7 of 7 relayed wrong passwords, #400 locked out after 5; relay entries freed
+  when the stream closes), #401 (health watchdog sees a stuck RDP server thread, saves a stack sample,
+  1 s Accessibility timeout, 15 s display-helper limits). Before release: run a signed build on the mini
+  in normal use (Alt+Tab with the HUD, Ctrl+Option+G, reconnects) and confirm no false watchdog restart
+  (`grep "server thread hasn't run" ~/Library/Logs/macrdp.log`).
+- [ ] **The 2026-12-16 mini freeze: follow-up.** Root cause likely, not proven: the server runs on the
+  main thread and a synchronous call there never returned (WindowServer logged `universalaccessd`
+  failing its pings from the session's connect). #401 turns a repeat into a restart plus
+  `~/Library/Logs/macrdp-stall-<time>.txt`. When one appears, read the main thread's stack and move
+  that call off the server thread (candidates: Cmd+`, Cmd+Space, the Ctrl→Cmd front-app check, the
+  switcher's front-app lookup and first-press process scan). Not caught by #401: a server future
+  waiting forever on an `await`.
 - [ ] **Pin bump to fork `ea42b9bd4`** (fork PR #13 merged 2026-12-13, divergence 35: the connect-time
   auto-detect phase becomes opt-in, the bandwidth figure comes from the session's large writes, and
   the first result goes out without waiting for a tick; first picture ~1.8 s sooner on a slow link).
@@ -29,12 +39,13 @@ then delete; promote a parked item to *In flight* when work actually starts.
 - [ ] **#374, camera half:** list "macrdp Camera" only during a session (the mic half is #380). macrdp
   would signal the camera extension at connect and disconnect, and the extension adds or removes its
   device. Needs a reboot per test (a changed extension loads only after a restart).
-- [ ] **wakewon's draft PRs #375–#379** (reviewed 2026-12-13, no malicious code or prompt injection
-  found): #375 (adaptive icons) CI passed, asked whether it's ready to merge; #376 (permissions),
-  #377 (translations: asked for one `.lproj` file per language) and #379 (RemoteFX Progressive,
-  overlaps #373) have comments; #378 (per-connection virtual displays) has changes requested for a
-  privacy regression (the remote session's windows land on the Mac's visible screen on disconnect,
-  and reconnects un-blank it).
+- [ ] **Outside PRs waiting on their authors.** wakewon: #378 (per-connection virtual displays),
+  #379 (RemoteFX Progressive, on hold), #391. ceozero (new contributor, reviewed 2026-12-16 by three
+  independent reviews, nothing malicious; fork CI not approved yet): #395 (picky-asn1-der: asked for
+  0.5.9 and a stricter test), #396 (disarm blank recovery for Windows ≥ 26100 mstsc: not mergeable as
+  written, contradicted by ~219 sessions from a build-26100 client; asked for logs), #397 (Caps Lock via
+  IOKit: changes needed, it sets the Mac's global Caps Lock and assumes US key positions), #398
+  (CURSOR_SCALE: dedupe EXTRA_FLAGS like BITRATE or the server restart-loops).
 - [ ] **No sound on some connections: fix released in v0.17.1 (#368), watch it fire live.** A
   ScreenCaptureKit audio stream bound while the virtual display is re-moded can deliver only zeros all
   session (captured live 2026-12-10 on v0.17.0: `waves_per_sec=0.0` while Firefox played; any connection
@@ -46,9 +57,10 @@ then delete; promote a parked item to *In flight* when work actually starts.
   `first audible samples` lines.
 - [ ] **Publish the two security advisories once their CVE IDs arrive** (requested for both; fixed in
   v0.16.0).
-- [ ] **Mini housekeeping.** The menu-bar controller there is v0.15.0 (update to v0.17.x for the
-  relay switch and, after v0.17.2, the microphone option; the mic driver needs updating too); old app
-  backups in `~` can go. (`RUST_LOG` is back to info since 2026-12-11.)
+- [ ] **Mini housekeeping.** Server and controller are on v0.19.0 (since 2026-12-16). Ten old app
+  backups in `~` (`macrdp-*-bak`, from v0.11.2 on) can go. Check that its "macrdp Microphone" driver is
+  current (the session-only option, #380, needs the new one; updating it asks for an admin password).
+  (`RUST_LOG` is back to info since 2026-12-11.)
 - [ ] **Video stays blocky after a burst of congestion** (known issue in the v0.16/v0.17 notes): the
   adaptive bitrate can stay low for a while afterwards. Investigate from the mini's logs like the audio
   bug; on an all-wired setup a fixed bitrate avoids it.
@@ -59,7 +71,6 @@ then delete; promote a parked item to *In flight* when work actually starts.
   `--relay-socket`; would retire part of divergence 15).
 - [ ] **CI flake:** `conn_test::a_bare_connect_does_not_replace_the_live_h264_context` ("Connection
   reset by peer", seen once on macOS CI): fix the port-probe race.
-- [x] **Optional:** `picky-asn1-der` 0.5.9 (NTLM/SPNEGO fix from 0.5.8 + decoder bounds/size-limit fixes in 0.5.9).
 
 - [ ] **LaunchAgent ProcessType: #331 and #335 merged** (Start/Restart reload an agent still loaded
   as a daemon). The mini runs main + #335 since 2026-11-30 (v0.12.0-32-gc575c0d; the controller

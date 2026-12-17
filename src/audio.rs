@@ -390,15 +390,24 @@ async fn capture_loop(
     use anyhow::{anyhow, Context};
     use rubato::Resampler;
     use screencapturekit::async_api::AsyncSCStream;
-    use screencapturekit::prelude::{SCStreamConfiguration, SCStreamOutputType};
+    use screencapturekit::prelude::{CMTime, SCStreamConfiguration, SCStreamOutputType};
 
     crate::AUDIO_STREAM_BUILDS.fetch_add(1, Ordering::Relaxed);
     let mut filter = audio_filter(target_display_id).await?;
 
+    // An SCStream always captures video too. This stream only reads audio, so
+    // without a size and frame interval SCK captured the whole display at its
+    // refresh rate and dropped every frame ("stream output NOT found. Dropping
+    // frame", ~40 a second seen on a Mac mini): wasted WindowServer and GPU
+    // work for the whole session. A 2x2 picture once a second costs nothing.
+    let min_frame_interval = CMTime::new(1, 1);
     let config = SCStreamConfiguration::new()
         .with_captures_audio(true)
         .with_sample_rate(SCK_SAMPLE_RATE as i32)
-        .with_channel_count(CHANNELS as i32);
+        .with_channel_count(CHANNELS as i32)
+        .with_width(2)
+        .with_height(2)
+        .with_minimum_frame_interval(&min_frame_interval);
 
     // SCK only delivers 8/16/24/48 kHz. We capture at 48 and resample to the
     // advertised SAMPLE_RATE (44.1 kHz) so the client plays at its native rate

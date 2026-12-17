@@ -652,8 +652,10 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
 Auth hardening (env-only, **on by default**). macrdp rate-limits and briefly
 (escalating) locks out source IPs that hammer the port with connection attempts,
 in front of the existing NLA/CredSSP gate, and writes a per-connection audit line.
-**Loopback (`127.0.0.1`/`::1`) is always exempt** — these only bite when `--bind`
-exposes the server to other hosts, and you can't lock yourself out locally. The
+**Loopback (`127.0.0.1`/`::1`) is exempt while macrdp listens only on loopback** (the
+default `--bind`) **and `--relay-socket` is off**, so you can't lock yourself out locally.
+Bound to another address, or with the relay socket on, a loopback address may stand for
+a remote client (a local tunnel, or a relay naming 127.0.0.1), so it counts like any other. The
 defaults are conservative; tune or disable via env (settable through `config.env`
 — see the matching keys there — or the LaunchAgent plist `EnvironmentVariables`):
 ```
@@ -666,7 +668,7 @@ MACRDP_GUARD_FAILFAST_SECS=3      # audit label only: an unauthenticated connect
 MACRDP_GUARD_COOLDOWN_BASE_SECS=30  # first lockout length (doubles per extra failure)
 MACRDP_GUARD_COOLDOWN_MAX_SECS=900  # lockout escalation cap (15 min)
 MACRDP_GUARD_MAX_PENDING=3        # connections per address waiting for a login verdict at once (0 = no cap)
-MACRDP_GUARD_EXEMPT_LOOPBACK=     # loopback bypasses the guard; default: only when BIND is loopback
+MACRDP_GUARD_EXEMPT_LOOPBACK=     # loopback bypasses the guard; default: only when BIND is loopback and --relay-socket is off
 ```
 A connection that authenticates gives its rate-limit attempt back when it ends, so
 only connections that never authenticate count toward `GUARD_RL_MAX`: a user who
@@ -729,8 +731,19 @@ MACRDP_HEALTHCHECK_FAILURES=2        # consecutive misses before the process exi
 The mechanism: a dedicated OS thread (not a tokio task, so it keeps ticking even
 when the runtime it watches is wedged) submits a trivial probe onto the runtime
 each interval and waits `TIMEOUT_SECS` for it to run; a deadlocked runtime never
-runs it. A bounce logs `health-check watchdog: tokio runtime wedged …` before
-exiting.
+runs it. That probe only covers the worker threads: the RDP server itself (accept
+loop, client loops, input handler, capture) runs on the **main thread**, so a call
+there that never returns stopped every session while the probe kept passing (the
+likely cause of a two-hour freeze on 2026-12-16; no stack sample was taken then).
+A heartbeat beside the server future now stamps the time every second, and a stamp
+older than `TIMEOUT_SECS` (at least 30 s) counts as a miss too (`the RDP server
+thread hasn't run for this long`). It shows the thread is running, not that the
+server makes progress: a server waiting forever on something that never comes isn't
+caught. Long but legitimate work on that thread counts too: with several displays
+whose re-mode helpers each run into their 15 s limit, a reconnect can trip it. Before exiting, the watchdog
+saves a 3-second stack sample to `~/Library/Logs/macrdp-stall-<unix time>.txt`
+(the newest 5 are kept), which shows the call that was stuck. A bounce logs
+`health-check watchdog: wedged across consecutive checks …` before exiting.
 
 Startup password failures (#266). The server reads and checks the account
 password before any other setup (sleep blocker, virtual display, helpers). If
