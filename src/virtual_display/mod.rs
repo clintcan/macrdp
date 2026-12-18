@@ -606,15 +606,45 @@ mod macos {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        use std::sync::atomic::Ordering;
+        if vd.mirrors_display() != 0 {
+            // Warn once until it works: the per-second check would repeat it.
+            if !STILL_MIRRORED_WARNED.swap(true, Ordering::SeqCst) {
+                tracing::warn!(
+                    display_id,
+                    master,
+                    "the virtual display is mirroring another display (the lid was \
+                     probably opened), and it was still mirroring a second after \
+                     asking macOS to stop; it can't be captured until it stops"
+                );
+            }
+            return Ok(false);
+        }
+        STILL_MIRRORED_WARNED.store(false, Ordering::SeqCst);
+        UNMIRROR_RESYNC.store(true, Ordering::SeqCst);
+        let b = vd.bounds();
         tracing::warn!(
-            display_id = display_id,
+            display_id,
             master,
-            still_mirrored = vd.mirrors_display() != 0,
+            origin_pts = ?(b.origin.x, b.origin.y),
+            size_pts = ?(b.size.width, b.size.height),
             "the virtual display was mirroring another display (the lid was \
              probably opened); un-mirrored it so it can be captured"
         );
         Ok(true)
     }
+
+    /// Set by [`unmirror_display`] once a mirror is broken, and taken by
+    /// [`VirtualDisplay::unmirror`] (at the next capture start or resize) to
+    /// re-read the display and re-apply the session's mode, which a mirror
+    /// may have replaced with its master's. Covers the per-second check's
+    /// un-mirrors too, which have no `VirtualDisplay` to update.
+    static UNMIRROR_RESYNC: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    /// Whether the still-mirrored warning was logged since the last success.
+    static STILL_MIRRORED_WARNED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
 
     /// The display the virtual display was mirroring when
     /// [`VirtualDisplay::unmirror`] broke the mirror (0: none pending).
@@ -1330,11 +1360,18 @@ mod macos {
         /// App-scoped, so it reverts if macrdp exits. A no-op when the display
         /// mirrors nothing, or is itself the master (SCK lists the master).
         pub fn unmirror(&mut self) -> Result<bool> {
-            let unmirrored = unmirror_display(self.display_id)?;
-            if unmirrored {
-                self.refresh_bounds();
+            unmirror_display(self.display_id)?;
+            // Also true when the per-second check un-mirrored it mid-session.
+            if !UNMIRROR_RESYNC.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Ok(false);
             }
-            Ok(unmirrored)
+            // As refresh_id does on an id change: while mirrored the display
+            // may have run at its master's mode, so read it again and let the
+            // next sync re-apply the session's mode.
+            self.refresh_bounds();
+            self.record_scale(self.size_pts.0 as u32, false);
+            self.mode_px = (0, 0);
+            Ok(true)
         }
 
         /// Replaces the display with a fresh one of the same pixel size, HiDPI
