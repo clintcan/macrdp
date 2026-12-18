@@ -3241,7 +3241,7 @@ fn args_from_config_with_notes(path: &Path) -> Result<(Args, Vec<String>)> {
         argv.push(scale.to_string());
     }
 
-    let mut notes = cfg.notes(DEPRECATED_CONFIG_KEYS);
+    let mut notes = cfg.notes(CONFIG_KEYS, DEPRECATED_CONFIG_KEYS);
     notes.extend(deprecated_flag_notes(&argv, DEPRECATED_FLAGS));
 
     // Re-parse through clap so every value is validated exactly as a CLI arg
@@ -3250,6 +3250,112 @@ fn args_from_config_with_notes(path: &Path) -> Result<(Args, Vec<String>)> {
         .with_context(|| format!("config file {} produced invalid settings", path.display()))?;
     Ok((args, notes))
 }
+
+/// Every `config.env` key the loader can read. A key is read only in some
+/// configurations (`VD_WIDTH` only with a virtual display, `CAPTURE_PRIMARY`
+/// only without `PRIMARY_MODE`), so "unknown" means "not in this list", not
+/// "not looked up this time". A test keeps it equal to the keys the loader
+/// reads; add a new key here when the loader starts reading it.
+const CONFIG_KEYS: &[&str] = &[
+    "ADAPTIVE_BITRATE",
+    "ALT_BACKTICK_SWITCH",
+    "ALT_Q_QUIT",
+    "ALT_SPACE_SPOTLIGHT",
+    "ALT_TAB_SWITCH",
+    "APP_SWITCHER_HUD",
+    "AUDIT_FILE",
+    "AUDIT_LOG",
+    "AUTO_RECONNECT",
+    "AUTO_UNLOCK",
+    "BIND",
+    "BITRATE",
+    "BLANK_RECOVERY",
+    "BLANK_RECOVERY_ARM_MS",
+    "BLANK_RECOVERY_ESTABLISHED_MAX_WAIT_MS",
+    "BLANK_RECOVERY_ESTABLISHED_MIN_QOE",
+    "BLANK_RECOVERY_ESTABLISHED_REPORTS",
+    "BLANK_RECOVERY_ESTABLISHED_WALL_REPORTS",
+    "BLANK_RECOVERY_HEAL_CONFIRM_MS",
+    "BLANK_RECOVERY_MAX_ATTEMPTS",
+    "BLANK_RECOVERY_MAX_CONSECUTIVE_DROPS",
+    "BLANK_RECOVERY_MAX_RTT_MS",
+    "BLANK_RECOVERY_MAX_WAIT_MS",
+    "BLANK_RECOVERY_MIN_QOE",
+    "BLANK_RECOVERY_MIN_RENDER_REPORTS",
+    "BLANK_RECOVERY_MIN_WALL_REPORTS",
+    "BLANK_RECOVERY_POST_ATTEMPT_WINDOW_MS",
+    "BLANK_RECOVERY_POST_ATTEMPT_ZEROS",
+    "BLANK_RECOVERY_REACTIVATE",
+    "BLANK_RECOVERY_RETRY_MS",
+    "CAMERA_DUMP",
+    "CAPTURE_NV12",
+    "CAPTURE_PRIMARY",
+    "CONN_GUARD",
+    "CURSOR_SCALE",
+    "DETACH_RESTART_ON_STUCK",
+    "ENABLE_AAC",
+    "ENABLE_CAMERA_REDIRECTION",
+    "ENABLE_DRIVE_REDIRECTION",
+    "ENABLE_H264",
+    "ENABLE_LOSSY_AUDIO",
+    "ENABLE_MAC_POINTER_MOVES",
+    "ENABLE_MICROPHONE_REDIRECTION",
+    "ENABLE_SMARTCARD_REDIRECTION",
+    "ENABLE_UDP_MULTITRANSPORT",
+    "ENABLE_USB_REDIRECTION",
+    "EXTRA_FLAGS",
+    "GUARD_COOLDOWN_BASE_SECS",
+    "GUARD_COOLDOWN_MAX_SECS",
+    "GUARD_EXEMPT_LOOPBACK",
+    "GUARD_FAILFAST_SECS",
+    "GUARD_FAIL_THRESHOLD",
+    "GUARD_MAX_PENDING",
+    "GUARD_RL_MAX",
+    "GUARD_RL_WINDOW_SECS",
+    "H264_MAX_UNACKED_FRAMES",
+    "HEALTHCHECK_FAILURES",
+    "HEALTHCHECK_INTERVAL_SECS",
+    "HEALTHCHECK_TIMEOUT_SECS",
+    "HEALTH_CHECK",
+    "HIDPI",
+    "KEYBOARD_LAYOUT",
+    "LOCK_ON_DISCONNECT",
+    "LOCK_ON_DISCONNECT_DELAY_MS",
+    "LOG_DIR",
+    "LOSSLESS_TEXT",
+    "MACRDP_AUDIT_JSON",
+    "MACRDP_AUDIT_LOG_MAX_BYTES",
+    "MACRDP_AUDIT_LOG_MAX_FILES",
+    "MAIN_DISPLAY_WHILE_CONNECTED",
+    "MAP_CTRL_TO_CMD",
+    "MAX_CLIENT_SIZE",
+    "MIC_DUMP",
+    "MULTI_MONITOR",
+    "MULTI_MONITOR_MAX",
+    "NETWORK_AUTODETECT",
+    "NO_REMAP_APPS",
+    "PASSWORD_FILE",
+    "PRIMARY_MODE",
+    "RELAY_FAILURE_WINDOW_SECS",
+    "RELAY_MAX_FAILURES",
+    "RELAY_SOCKET",
+    "RESTORE_WINDOWS_ON_DISCONNECT",
+    "REVERSE_SCROLL",
+    "RICH_CLIPBOARD",
+    "STATS_ENDPOINT",
+    "TLS_CERT",
+    "TLS_KEY",
+    "UDP_MIGRATE_EGFX",
+    "UNMINIMIZE",
+    "USB_PREFETCH_DEPTH",
+    "USB_STREAM_STALL_MS",
+    "USERNAME",
+    "USE_KEYCHAIN",
+    "VD_HEIGHT",
+    "VD_HIDPI",
+    "VD_WIDTH",
+    "VIRTUAL_DISPLAY",
+];
 
 /// Deprecated `config.env` keys and what to use instead (docs/compatibility.md,
 /// "How something is deprecated"). A deprecated key keeps working; startup
@@ -3261,13 +3367,11 @@ const DEPRECATED_CONFIG_KEYS: &[(&str, &str)] = &[];
 /// what to use instead; same rules as [`DEPRECATED_CONFIG_KEYS`].
 const DEPRECATED_FLAGS: &[(&str, &str)] = &[];
 
-/// A parsed `config.env` that records which keys were looked up, so keys
-/// nothing reads can be reported instead of silently dropped.
+/// A parsed `config.env`.
 struct ConfigFile {
     values: std::collections::HashMap<String, String>,
     /// In file order, for stable warnings.
     order: Vec<String>,
-    read: std::cell::RefCell<std::collections::HashSet<String>>,
 }
 
 impl ConfigFile {
@@ -3296,27 +3400,20 @@ impl ConfigFile {
             }
             values.insert(key, val);
         }
-        Self {
-            values,
-            order,
-            read: Default::default(),
-        }
+        Self { values, order }
     }
 
     fn get(&self, key: &str) -> Option<&String> {
-        self.read.borrow_mut().insert(key.to_owned());
         self.values.get(key)
     }
 
-    /// Warnings for keys nothing looked up and for deprecated keys present.
-    /// Call after every lookup has been made.
-    fn notes(&self, deprecated: &[(&str, &str)]) -> Vec<String> {
-        let read = self.read.borrow();
+    /// Warnings for keys not in `known` and for deprecated keys present.
+    fn notes(&self, known: &[&str], deprecated: &[(&str, &str)]) -> Vec<String> {
         let mut notes = Vec::new();
         for key in &self.order {
             if let Some((_, instead)) = deprecated.iter().find(|(k, _)| k == key) {
                 notes.push(format!("config.env key {key} is deprecated; use {instead}"));
-            } else if !read.contains(key) {
+            } else if !known.contains(&key.as_str()) {
                 notes.push(format!(
                     "config.env key {key} is not one this version of macrdp reads; it has no \
                      effect (a typo, a removed key, or one from a newer release?)"
@@ -5238,7 +5335,7 @@ mod config_tests {
     fn unknown_and_deprecated_keys_are_reported() {
         let cfg = ConfigFile::parse("BIND=0.0.0.0:3390\nBITRAT=8\nOLD_KEY=1\n");
         assert_eq!(cfg.get("BIND").map(String::as_str), Some("0.0.0.0:3390"));
-        let notes = cfg.notes(&[("OLD_KEY", "NEW_KEY")]);
+        let notes = cfg.notes(&["BIND"], &[("OLD_KEY", "NEW_KEY")]);
         assert_eq!(notes.len(), 2, "{notes:?}");
         assert!(notes[0].contains("BITRAT") && notes[0].contains("not one this version"));
         assert!(notes[1].contains("OLD_KEY is deprecated; use NEW_KEY"));
@@ -5261,6 +5358,76 @@ mod config_tests {
         assert!(notes[0].contains("--old-flag") && notes[1].contains("--gone"));
         // `--other` isn't `--o`'s `=` form.
         assert!(deprecated_flag_notes(&argv, &[("--o", "--x")]).is_empty());
+    }
+
+    /// A key read only in some configurations isn't "unknown" in the others
+    /// (seen on the Mac mini: `CAPTURE_PRIMARY` with `PRIMARY_MODE` set).
+    #[test]
+    fn keys_read_only_in_other_configurations_are_not_unknown() {
+        let p = write_temp(
+            "conditional_keys",
+            "VIRTUAL_DISPLAY=0\nVD_WIDTH=1920\nVD_HEIGHT=1080\nVD_HIDPI=1\n\
+             PRIMARY_MODE=shield\nCAPTURE_PRIMARY=1\nFORK_WORKERS=1\n",
+        );
+        let (_, notes) = args_from_config_with_notes(&p).unwrap();
+        fs::remove_file(&p).ok();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("FORK_WORKERS"));
+    }
+
+    /// `CONFIG_KEYS` is exactly the set of keys the loader reads (through
+    /// `cfg.get`, `on`, `get`, or the environment bridge table), so a new key
+    /// can't be reported as unknown and a removed one can't linger.
+    #[test]
+    fn config_keys_list_matches_the_loader() {
+        let source = include_str!("main.rs");
+        let begin = source
+            .find("fn args_from_config_with_notes(")
+            .expect("loader");
+        let loader = &source[begin..];
+        let loader = &loader[..loader.find("\n}\n").expect("loader end")];
+        let mut found = std::collections::BTreeSet::new();
+        let key_at = |rest: &str| -> Option<String> {
+            let rest = rest.trim_start().strip_prefix('"')?;
+            let key = &rest[..rest.find('"')?];
+            (!key.is_empty()
+                && key.starts_with(|c: char| c.is_ascii_uppercase())
+                && key
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+            .then(|| key.to_string())
+        };
+        for opener in ["on(", "get("] {
+            for (i, _) in loader.match_indices(opener) {
+                // Not the tail of a longer name (`target(`); `.get(` is fine.
+                let before = loader[..i].chars().last();
+                if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    continue;
+                }
+                if let Some(k) = key_at(&loader[i + opener.len()..]) {
+                    found.insert(k);
+                }
+            }
+        }
+        // The environment bridge: ("KEY", "MACRDP_…"), however rustfmt wraps it.
+        for (i, _) in loader.match_indices('(') {
+            let rest = &loader[i + 1..];
+            if let Some(k) = key_at(rest) {
+                let after = rest.trim_start()[k.len() + 2..].trim_start();
+                if after
+                    .strip_prefix(',')
+                    .is_some_and(|a| a.trim_start().starts_with("\"MACRDP_"))
+                {
+                    found.insert(k);
+                }
+            }
+        }
+        let listed: std::collections::BTreeSet<String> =
+            CONFIG_KEYS.iter().map(|k| k.to_string()).collect();
+        assert_eq!(
+            listed, found,
+            "CONFIG_KEYS differs from the keys the loader reads"
+        );
     }
 
     /// Every key `packaging/config.env.example` documents (commented or not)
