@@ -2317,6 +2317,10 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
     // Run when a connection ends within the connect debounce, before its
     // guard was installed. None: nothing to undo.
     on_flap: Option<fn()>,
+    // Run off-thread after the last client disconnects, once the overlay is
+    // restored: puts the virtual display back at its configured size when the
+    // Mac's own screen mirrors it. None: nothing to do.
+    on_idle: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     tokio::spawn(async move {
         use std::sync::atomic::Ordering;
@@ -2515,6 +2519,13 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                         drop(ovr);
                         installed_at = None;
                         info!(label, "last RDP client disconnected");
+                        if let Some(on_idle) = on_idle.clone() {
+                            let task_work = overlay_work.clone();
+                            std::thread::spawn(move || {
+                                let _lease = task_work;
+                                on_idle();
+                            });
+                        }
 
                         // #168: on --detach-primary, macOS 26.x can't re-enable
                         // the physical panel in-process — only process exit
@@ -3984,6 +3995,7 @@ async fn async_main() -> Result<()> {
         Some(VdHidpiArg::On) => virtual_display::HidpiPolicy::On,
         Some(VdHidpiArg::Auto) => virtual_display::HidpiPolicy::Auto(client_scale_factor.clone()),
     };
+    let mut vd_configured: Option<(u16, u16)> = None;
     let virtual_display: Option<Arc<std::sync::Mutex<virtual_display::VirtualDisplay>>> =
         if args.virtual_display {
             let w = args
@@ -4001,6 +4013,7 @@ async fn async_main() -> Result<()> {
             // A HiDPI panel's shape stays that of the configured size.
             virtual_display::set_panel_size_px(u32::from(w), u32::from(h));
             let configured = (w, h);
+            vd_configured = Some(configured);
             let (w, h) = match remembered {
                 Some((rw, rh)) if (rw, rh) != (w, h) => {
                     info!(
@@ -4061,6 +4074,34 @@ async fn async_main() -> Result<()> {
         } else {
             None
         };
+    // (headless modes) After the last client leaves, put the virtual display
+    // back at its configured size when the Mac's own screen mirrors it, so
+    // that screen (and its lock screen) isn't left at the last client's size.
+    let vd_idle_restore: Option<Arc<dyn Fn() + Send + Sync>> = match (
+        virtual_display.clone(),
+        vd_configured,
+    ) {
+        (Some(vd), Some((w, h))) => {
+            let ui_scale = if vd_hidpi.capable() { 2 } else { 1 };
+            Some(Arc::new(move || {
+                let mut vd = vd.lock().unwrap_or_else(|e| e.into_inner());
+                match vd.restore_idle_size(u32::from(w), u32::from(h), ui_scale) {
+                    Ok(true) => info!(
+                        width = w,
+                        height = h,
+                        ui_scale,
+                        "virtual display back at its configured size while no client is connected"
+                    ),
+                    Ok(false) => {}
+                    Err(e) => warn!(
+                        error = format!("{e:#}"),
+                        "couldn't put the virtual display back at its configured size"
+                    ),
+                }
+            }))
+        }
+        _ => None,
+    };
 
     // --detach-primary / --capture-primary are lazy: the headless
     // mechanism is only engaged once a client actually connects. A
@@ -4102,6 +4143,7 @@ async fn async_main() -> Result<()> {
             Arc::clone(&password),
             auto_unlock,
             None,
+            vd_idle_restore.clone(),
         );
     } else if args.capture_primary {
         let vd_id = virtual_display
@@ -4122,6 +4164,7 @@ async fn async_main() -> Result<()> {
             Arc::clone(&password),
             auto_unlock,
             None,
+            vd_idle_restore.clone(),
         );
     } else if args.shield_primary {
         let vd_id = virtual_display
@@ -4142,6 +4185,7 @@ async fn async_main() -> Result<()> {
             Arc::clone(&password),
             auto_unlock,
             None,
+            vd_idle_restore.clone(),
         );
     } else if args.virtual_display
         && (args.restore_windows_on_disconnect || args.main_display_while_connected)
@@ -4177,6 +4221,7 @@ async fn async_main() -> Result<()> {
                 Arc::clone(&password),
                 false,
                 Some(main_display::restore),
+                None,
             );
         } else {
             spawn_primary_overlay_watcher(
@@ -4190,6 +4235,7 @@ async fn async_main() -> Result<()> {
                 None,
                 Arc::clone(&password),
                 false,
+                None,
                 None,
             );
         }
