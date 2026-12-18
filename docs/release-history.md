@@ -16,7 +16,7 @@ A fix release.
 **Verified before release**
 
 - fmt, clippy (stable and nightly) and all 666 tests, the controller's 25 Swift tests and the translation check; CI green for every PR.
-- #405 live on a Mac mini (Windows App for macOS, Option+` and Option+Space): every window stepped, the right app after a click and after Alt+Tab, first letters in Spotlight, nothing dropped or logged. #395's test pins the exact post-fix error. #398 checked by its author; the picker hasn't been tried live by us.
+- #405 ran on a Mac mini for hours in normal use with no dropped presses, errors or watchdog warnings, and its worker is unit-tested (order, panics, a full queue, stale presses). **Correction (2026-12-18):** the live Option+` / Option+Space check reported here didn't exercise it: the trial's `config.env` had inline comments after `ALT_BACKTICK_SWITCH=1` and `ALT_SPACE_SPOTLIGHT=1`, which this version still read as part of the value, so both hotkeys were off (fixed in 0.19.3). #395's test pins the exact post-fix error. #398 checked by its author; the picker hasn't been tried live by us.
 
 ## v0.19.1 — a stuck server restarts itself, and a relay security fix
 
