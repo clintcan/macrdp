@@ -819,17 +819,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func readConfig() -> [String: String] {
         guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return [:] }
-        var d: [String: String] = [:]
-        for raw in text.split(separator: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("#") { continue }
-            guard let eq = line.firstIndex(of: "=") else { continue }
-            let k = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
-            var v = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
-            v = v.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            d[k] = v
-        }
-        return d
+        return parseConfigText(text)
     }
 
     func writeConfig(key: String, value: String) {

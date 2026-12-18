@@ -139,8 +139,8 @@ jobs:
       - name: Check translation tables and controller lookups
         run: python3 scripts/check-translations.py
 
-      - name: Test controller language selection and fallback
-        run: swift test --package-path gui --filter LanguageTests
+      - name: Test controller language selection and config parsing
+        run: swift test --package-path gui --filter 'LanguageTests|ConfigTextTests'
 
       # Full suite including the macOS-gated pure-logic tests (resolve_dest,
       # keyboard-layout parsing, h264 NAL conversion, aac, etc.). These are
