@@ -2318,6 +2318,33 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
     // guard was installed. None: nothing to undo.
     on_flap: Option<fn()>,
 ) {
+    // While a client is connected, keep the virtual display out of a mirror
+    // set. Opening a MacBook's lid mid-session can make it a hardware mirror
+    // of the built-in panel, which turns the remote picture black (seen live
+    // 2026-12-17); un-mirroring brings it back. Capture start does the same
+    // for a new connection; this covers a lid opened during one.
+    {
+        let count = tracker.count.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+            loop {
+                tick.tick().await;
+                if count.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                    continue;
+                }
+                let id = virtual_display::current_id(vd_id);
+                match tokio::task::spawn_blocking(move || virtual_display::unmirror_display(id))
+                    .await
+                {
+                    Ok(Err(e)) => {
+                        warn!(label, error = ?e, "un-mirroring the virtual display failed")
+                    }
+                    Err(e) => warn!(label, error = ?e, "the un-mirror check panicked"),
+                    Ok(Ok(_)) => {}
+                }
+            }
+        });
+    }
     tokio::spawn(async move {
         use std::sync::atomic::Ordering;
         use std::time::{Duration, Instant};
@@ -2515,6 +2542,13 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                         drop(ovr);
                         installed_at = None;
                         info!(label, "last RDP client disconnected");
+                        // If a connection un-mirrored the virtual display
+                        // (it had become a mirror of the built-in panel when
+                        // the lid opened), mirror it back so the panel is main
+                        // again: macOS draws the lock screen on the main
+                        // display, and the lock below must land where it can
+                        // be seen.
+                        virtual_display::restore_unmirrored(vd_id);
 
                         // #168: on --detach-primary, macOS 26.x can't re-enable
                         // the physical panel in-process — only process exit
