@@ -111,11 +111,13 @@ notice.
 
 What the promise above needs that 0.19 doesn't do yet:
 
-- [ ] **Warn about unknown `config.env` keys at startup.** Today an unknown key, a typo or
-  a key from a newer release is ignored silently, so a stale binary quietly drops a new
-  setting. A warning naming the key makes both visible.
-- [ ] **A way to deprecate a key or flag:** a list of deprecated names with their
-  replacements, read at startup to log the warning described above, with a test.
+- [x] **Warn about unknown `config.env` keys at startup** (0.19.3). A key nothing reads
+  (a typo, a removed key, or one from a newer release) is logged as a warning naming it,
+  instead of being dropped silently. Inline comments (`KEY=1  # note`) are now comments,
+  as in a shell; before, they became part of the value.
+- [x] **A way to deprecate a key or flag** (0.19.3): `DEPRECATED_CONFIG_KEYS` and
+  `DEPRECATED_FLAGS` in `src/main.rs`, each entry naming the replacement; startup logs a
+  warning for each one in use. Both lists are empty so far.
 - [ ] **Review the covered lists against the code** at the 1.0 release (the flags in
   `macrdp --help`, the keys in `config.env.example`, the audit and stats fields), so the
   promise starts from what 1.0 actually ships.

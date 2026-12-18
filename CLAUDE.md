@@ -47,8 +47,9 @@ publishing.** The v0.11.2 DMG shipped without the camera extension (#319).
 
 - **`/Applications/macrdp.app` is not `target/release/macrdp`.** Restarting the LaunchAgent
   re-launches the *installed* bundle; it never rebuilds. And a quiet startup proves
-  nothing, because `config.env` silently ignores unknown keys, so a stale binary just
-  drops a new setting. Rebuild, verify and watch the log using the steps in `docs/cli.md`
+  nothing: a stale binary doesn't know a new setting. Since 0.19.3 it at least logs
+  `config.env key X is not one this version of macrdp reads` at startup; older binaries
+  drop it silently. Rebuild, verify and watch the log using the steps in `docs/cli.md`
   ("Deploying a change to the installed bundle").
 - **Synthetic-input bugs: ask the user what they *saw*.** The log often records only a
   pass/fail outcome. Five different auto-unlock failures logged identically; "the field

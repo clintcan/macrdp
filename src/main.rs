@@ -2838,32 +2838,21 @@ fn parse_max_client_size(spec: &str) -> Result<(u16, u16), String> {
 /// identity to approve once — instead of going through an unsigned wrapper
 /// script that BTM re-flags on every rebuild. Mirrors the old
 /// `packaging/macrdp-launch` translation exactly (same keys, same defaults).
+#[cfg(test)]
 fn args_from_config(path: &Path) -> Result<Args> {
+    args_from_config_with_notes(path).map(|(args, _)| args)
+}
+
+/// [`args_from_config`], plus what's worth warning about in the file: keys
+/// macrdp doesn't read (a typo, a removed key, or one from a newer release
+/// that this binary would otherwise drop silently) and deprecated keys and
+/// flags. Logging isn't set up yet when the config is read, so the caller logs
+/// these afterwards.
+fn args_from_config_with_notes(path: &Path) -> Result<(Args, Vec<String>)> {
     let text = fs::read_to_string(path)
         .with_context(|| format!("reading config file {}", path.display()))?;
 
-    let mut cfg: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        // Tolerate a leading `export ` (the file used to be shell-sourced).
-        let line = line.strip_prefix("export ").unwrap_or(line);
-        let Some((key, val)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim().to_string();
-        let mut val = val.trim();
-        // Strip one layer of matching surrounding quotes.
-        for q in ['"', '\''] {
-            if val.len() >= 2 && val.starts_with(q) && val.ends_with(q) {
-                val = &val[1..val.len() - 1];
-                break;
-            }
-        }
-        cfg.insert(key, val.to_string());
-    }
+    let cfg = ConfigFile::parse(&text);
 
     let on = |key: &str, default: bool| cfg.get(key).map(|v| v == "1").unwrap_or(default);
     let get =
@@ -3195,6 +3184,11 @@ fn args_from_config(path: &Path) -> Result<Args> {
         // --multi-monitor: the most monitors a mid-session layout may have
         // (CaptureDisplay::monitor_count).
         ("MULTI_MONITOR_MAX", "MACRDP_MULTI_MONITOR_MAX"),
+        // The audit-file switches, documented in config.env.example under
+        // their environment names. Before 0.19.3 they had no effect there.
+        ("MACRDP_AUDIT_JSON", "MACRDP_AUDIT_JSON"),
+        ("MACRDP_AUDIT_LOG_MAX_BYTES", "MACRDP_AUDIT_LOG_MAX_BYTES"),
+        ("MACRDP_AUDIT_LOG_MAX_FILES", "MACRDP_AUDIT_LOG_MAX_FILES"),
     ] {
         if let Some(val) = cfg.get(cfg_key) {
             if !val.is_empty() {
@@ -3247,10 +3241,130 @@ fn args_from_config(path: &Path) -> Result<Args> {
         argv.push(scale.to_string());
     }
 
+    let mut notes = cfg.notes(DEPRECATED_CONFIG_KEYS);
+    notes.extend(deprecated_flag_notes(&argv, DEPRECATED_FLAGS));
+
     // Re-parse through clap so every value is validated exactly as a CLI arg
     // would be (SocketAddr, numeric ranges, mutually-exclusive checks).
-    Args::try_parse_from(&argv)
-        .with_context(|| format!("config file {} produced invalid settings", path.display()))
+    let args = Args::try_parse_from(&argv)
+        .with_context(|| format!("config file {} produced invalid settings", path.display()))?;
+    Ok((args, notes))
+}
+
+/// Deprecated `config.env` keys and what to use instead (docs/compatibility.md,
+/// "How something is deprecated"). A deprecated key keeps working; startup
+/// logs a warning naming the replacement. Remove an entry only together with
+/// the key, in a major release.
+const DEPRECATED_CONFIG_KEYS: &[(&str, &str)] = &[];
+
+/// Deprecated command-line flags (also when given through `EXTRA_FLAGS`) and
+/// what to use instead; same rules as [`DEPRECATED_CONFIG_KEYS`].
+const DEPRECATED_FLAGS: &[(&str, &str)] = &[];
+
+/// A parsed `config.env` that records which keys were looked up, so keys
+/// nothing reads can be reported instead of silently dropped.
+struct ConfigFile {
+    values: std::collections::HashMap<String, String>,
+    /// In file order, for stable warnings.
+    order: Vec<String>,
+    read: std::cell::RefCell<std::collections::HashSet<String>>,
+}
+
+impl ConfigFile {
+    /// Parse `key=value` lines: blank lines and `#` lines are skipped, a
+    /// leading `export ` is allowed (the file used to be shell-sourced), one
+    /// layer of matching quotes is removed, and, as in a shell, `#` after
+    /// whitespace starts a comment unless it is inside the quotes. Before
+    /// 0.19.3 such a comment became part of the value, so `KEY=1  # note` read
+    /// as something other than 1 and an on/off key silently stayed off.
+    fn parse(text: &str) -> Self {
+        let mut values = std::collections::HashMap::new();
+        let mut order = Vec::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            let Some((key, val)) = line.split_once('=') else {
+                continue;
+            };
+            let key = key.trim().to_string();
+            let val = config_value(val.trim());
+            if !values.contains_key(&key) {
+                order.push(key.clone());
+            }
+            values.insert(key, val);
+        }
+        Self {
+            values,
+            order,
+            read: Default::default(),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&String> {
+        self.read.borrow_mut().insert(key.to_owned());
+        self.values.get(key)
+    }
+
+    /// Warnings for keys nothing looked up and for deprecated keys present.
+    /// Call after every lookup has been made.
+    fn notes(&self, deprecated: &[(&str, &str)]) -> Vec<String> {
+        let read = self.read.borrow();
+        let mut notes = Vec::new();
+        for key in &self.order {
+            if let Some((_, instead)) = deprecated.iter().find(|(k, _)| k == key) {
+                notes.push(format!("config.env key {key} is deprecated; use {instead}"));
+            } else if !read.contains(key) {
+                notes.push(format!(
+                    "config.env key {key} is not one this version of macrdp reads; it has no \
+                     effect (a typo, a removed key, or one from a newer release?)"
+                ));
+            }
+        }
+        notes
+    }
+}
+
+/// One `config.env` value: surrounding quotes removed, and a trailing
+/// `# comment` (after whitespace, outside the quotes) dropped. Pure;
+/// unit-tested.
+fn config_value(raw: &str) -> String {
+    for q in ['"', '\''] {
+        if let Some(rest) = raw.strip_prefix(q) {
+            if let Some(end) = rest.find(q) {
+                let after = rest[end + q.len_utf8()..].trim_start();
+                if after.is_empty() || after.starts_with('#') {
+                    return rest[..end].to_string();
+                }
+            }
+            // An unmatched or mid-value quote: keep the value as written.
+            return raw.to_string();
+        }
+    }
+    let mut prev_space = false;
+    for (i, c) in raw.char_indices() {
+        if c == '#' && prev_space {
+            return raw[..i].trim_end().to_string();
+        }
+        prev_space = c.is_whitespace();
+    }
+    raw.to_string()
+}
+
+/// Warnings for deprecated flags in `argv` (`--flag` or `--flag=value`).
+fn deprecated_flag_notes(argv: &[String], deprecated: &[(&str, &str)]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (flag, instead) in deprecated {
+        let used = argv
+            .iter()
+            .any(|a| a == flag || a.strip_prefix(flag).is_some_and(|r| r.starts_with('=')));
+        if used {
+            notes.push(format!("flag {flag} is deprecated; use {instead}"));
+        }
+    }
+    notes
 }
 
 /// Log a startup credential failure once and write the auth-status file the
@@ -3317,9 +3431,15 @@ async fn async_main() -> Result<()> {
         .or_else(|| default_cert_dir().ok());
     // If launched with `--config <file>` (the LaunchAgent path), the file is the
     // sole source of truth — rebuild Args from it.
+    let mut config_notes = Vec::new();
     if let Some(cfg_path) = args.config.clone() {
-        args = args_from_config(&cfg_path)?;
+        (args, config_notes) = args_from_config_with_notes(&cfg_path)?;
     }
+    // Deprecated flags given directly on the command line.
+    config_notes.extend(deprecated_flag_notes(
+        &std::env::args().collect::<Vec<_>>(),
+        DEPRECATED_FLAGS,
+    ));
 
     // Research spike (Phase-1b USB-redirection go/no-go): run the UserHCI probe
     // and exit before any server/auth/capture setup. Requires the signed+
@@ -3358,6 +3478,9 @@ async fn async_main() -> Result<()> {
         }
     });
     logging::init(filter, args.log_dir.as_deref(), audit_file.as_deref());
+    for note in &config_notes {
+        warn!("{note}");
+    }
     info!(version = version::version(), "macrdp starting");
     for w in &log_notices {
         warn!("{w}");
@@ -5079,6 +5202,103 @@ mod config_tests {
         let p = write_temp("rs0", "REVERSE_SCROLL=0\n");
         assert!(!args_from_config(&p).unwrap().reverse_scroll);
         fs::remove_file(&p).ok();
+    }
+
+    #[test]
+    fn config_value_drops_trailing_comments_like_a_shell() {
+        assert_eq!(config_value("1"), "1");
+        assert_eq!(config_value("1  # was 0"), "1");
+        assert_eq!(config_value("1\t# note"), "1");
+        // `#` not after whitespace is part of the value.
+        assert_eq!(config_value("a#b"), "a#b");
+        assert_eq!(config_value("\"--fps 24\""), "--fps 24");
+        assert_eq!(config_value("\"--fps 24\"  # flags"), "--fps 24");
+        assert_eq!(config_value("'/tmp/a #b'"), "/tmp/a #b");
+        assert_eq!(config_value("'it''s'"), "'it''s'");
+        assert_eq!(config_value("\"unterminated"), "\"unterminated");
+        assert_eq!(config_value(""), "");
+    }
+
+    /// The line the 2026-12-17 trial used: before inline comments were
+    /// handled, it read as "1  # TEMP …" and the setting silently stayed off.
+    #[test]
+    fn an_on_key_with_a_trailing_comment_is_on() {
+        let p = write_temp(
+            "inline_comment",
+            "ALT_BACKTICK_SWITCH=1  # TEMP #405 trial (was 0)\nALT_SPACE_SPOTLIGHT=1 # note\n",
+        );
+        let (a, notes) = args_from_config_with_notes(&p).unwrap();
+        assert!(a.alt_backtick_switch);
+        assert!(a.alt_space_spotlight);
+        assert!(notes.is_empty(), "{notes:?}");
+        fs::remove_file(&p).ok();
+    }
+
+    #[test]
+    fn unknown_and_deprecated_keys_are_reported() {
+        let cfg = ConfigFile::parse("BIND=0.0.0.0:3390\nBITRAT=8\nOLD_KEY=1\n");
+        assert_eq!(cfg.get("BIND").map(String::as_str), Some("0.0.0.0:3390"));
+        let notes = cfg.notes(&[("OLD_KEY", "NEW_KEY")]);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("BITRAT") && notes[0].contains("not one this version"));
+        assert!(notes[1].contains("OLD_KEY is deprecated; use NEW_KEY"));
+    }
+
+    #[test]
+    fn deprecated_flags_are_found_in_both_forms() {
+        let argv: Vec<String> = ["macrdp", "--old-flag", "--other=1", "--gone=2"]
+            .map(String::from)
+            .to_vec();
+        let notes = deprecated_flag_notes(
+            &argv,
+            &[
+                ("--old-flag", "--new-flag"),
+                ("--gone", "--here"),
+                ("--absent", "--x"),
+            ],
+        );
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("--old-flag") && notes[1].contains("--gone"));
+        // `--other` isn't `--o`'s `=` form.
+        assert!(deprecated_flag_notes(&argv, &[("--o", "--x")]).is_empty());
+    }
+
+    /// Every key `packaging/config.env.example` documents (commented or not)
+    /// is one the config loader reads: otherwise setting it silently does
+    /// nothing, as `MACRDP_AUDIT_JSON` did before 0.19.3. Checked against the
+    /// loader's source rather than by running it, because loading sets
+    /// process environment variables that other tests read.
+    #[test]
+    fn every_key_in_the_example_config_is_read() {
+        let example = include_str!("../packaging/config.env.example");
+        let source = include_str!("main.rs");
+        let begin = source
+            .find("fn args_from_config_with_notes(")
+            .expect("loader");
+        let loader = &source[begin..];
+        let loader = &loader[..loader.find("\n}\n").expect("loader end")];
+        let mut missing = Vec::new();
+        let mut count = 0;
+        for line in example.lines() {
+            let l = line.trim_start_matches('#').trim();
+            let Some((key, _)) = l.split_once('=') else {
+                continue;
+            };
+            if key.is_empty()
+                || !key
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            {
+                continue;
+            }
+            count += 1;
+            if !loader.contains(&format!("\"{key}\"")) {
+                missing.push(key.to_string());
+            }
+        }
+        assert!(count > 40, "found only {count} keys");
+        missing.dedup();
+        assert!(missing.is_empty(), "documented but never read: {missing:?}");
     }
 
     #[test]
