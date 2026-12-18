@@ -69,7 +69,7 @@ Short version: **production-ready for single-user use on a LAN or VPN** — soak
 
 **Know before relying on it:** single session/single user; no printer redirection (multi-monitor is experimental); DRM video and password-manager windows capture black (macOS policy, not fixable); synthetic input can't reach the login window/secure fields (same); reconnecting *mstsc* can briefly show a blank screen (client quirk — the server now auto-heals it in ~4 s by reactivating the RDP core in place, no user action); the UDP paths are opt-in and newer than the TCP core; it's a solo v0 on a fork of [IronRDP], no SLA. **Never expose any RDP server on a raw public IP — reach it over a VPN or RD Gateway.**
 
-Details and the path to closing the gaps: [docs/production-readiness-roadmap.md](docs/production-readiness-roadmap.md).
+Details and the path to closing the gaps: [docs/production-readiness-roadmap.md](docs/production-readiness-roadmap.md). What stays stable from 1.0 on (settings, the audit and stats outputs, install paths) and how a setting is deprecated: [docs/compatibility.md](docs/compatibility.md) (draft).
 
 ## Quick start
 

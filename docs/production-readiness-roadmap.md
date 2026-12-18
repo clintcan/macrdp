@@ -220,6 +220,9 @@ weeks, once these hold:
 2. **A written compatibility promise** — which CLI flags, `config.env` keys and
    audit-log fields (already versioned by `schema_version`) are stable, and how a
    deprecation works: warned about in one release, removed only in a later major one.
+   **Drafted (2026-12-18): [compatibility.md](compatibility.md).** It needs two things
+   macrdp doesn't do yet (a startup warning for unknown `config.env` keys, and a way to
+   deprecate a key or flag), listed there under "Before 1.0".
 3. **A copy on the client no longer aborts a file paste in progress** — the one
    paste problem a typical user hits.
 
