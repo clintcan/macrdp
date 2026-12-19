@@ -49,10 +49,11 @@ final class DisplayPolicyTests: XCTestCase {
         let peer = Darwin.accept(listener, nil, nil)
         guard peer >= 0 else { return XCTFail("accept failed") }
         defer { Darwin.close(peer) }
-        var one: Int32 = 1
-        guard fcntl(peer, F_SETFL, O_NONBLOCK) == 0,
-              setsockopt(peer, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size)) == 0,
-              inputReady(peer) else { return XCTFail("no request or EOF") }
+        // Probe connections have already closed before accept. Read EOF
+        // directly without configuring write options on a closed peer.
+        guard fcntl(peer, F_SETFL, O_NONBLOCK) == 0 else {
+            return XCTFail("nonblocking accept failed: \(errno)")
+        }
         body(peer)
     }
 
@@ -110,11 +111,17 @@ final class DisplayPolicyTests: XCTestCase {
                     done.fulfill()
                 }
                 withConnection(listener) { peer in
+                    guard inputReady(peer) else { return XCTFail("no menu request") }
                     var request: UInt8 = 0
                     XCTAssertEqual(Darwin.read(peer, &request, 1), 1)
                     XCTAssertEqual(request, UInt8(ascii: "R"))
                     switch reply {
                     case .byte(var byte):
+                        var one: Int32 = 1
+                        guard setsockopt(peer, SOL_SOCKET, SO_NOSIGPIPE, &one,
+                                         socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+                            return XCTFail("cannot set SO_NOSIGPIPE: \(errno)")
+                        }
                         XCTAssertEqual(Darwin.write(peer, &byte, 1), 1)
                     case .eof:
                         break
