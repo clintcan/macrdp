@@ -15,18 +15,50 @@ mod private_api;
 #[cfg(target_os = "macos")]
 pub use macos::{
     activate_without_windows, arrange_displays, arrange_displays_for_session,
-    is_hidpi_virtual_display, online_display, online_display_ids, right_edge_excluding,
-    run_arrange_helper, run_select_mode_helper, screen_is_locked, shield_keeps_physical_main,
-    take_detach_reenable_failed, CapturedPrimary, DetachedPrimary, PrimaryOverride,
-    ShieldedPrimary, VirtualDisplay, ARRANGE_ARG, FOR_SESSION_ARG, SELECT_MODE_ARG,
+    is_hidpi_virtual_display, online_display, online_display_ids, restore_unmirrored,
+    right_edge_excluding, run_arrange_helper, run_select_mode_helper, screen_is_locked,
+    shield_keeps_physical_main, take_detach_reenable_failed, unmirrored_ago, CapturedPrimary,
+    DetachedPrimary, PrimaryOverride, ShieldedPrimary, VirtualDisplay, ARRANGE_ARG,
+    FOR_SESSION_ARG, SELECT_MODE_ARG,
 };
 
 #[cfg(not(target_os = "macos"))]
 pub use stub::{
     arrange_displays, arrange_displays_for_session, is_hidpi_virtual_display, online_display_ids,
-    right_edge_excluding, screen_is_locked, take_detach_reenable_failed, CapturedPrimary,
-    DetachedPrimary, PrimaryOverride, ShieldedPrimary, VirtualDisplay,
+    restore_unmirrored, right_edge_excluding, screen_is_locked, take_detach_reenable_failed,
+    unmirrored_ago, CapturedPrimary, DetachedPrimary, PrimaryOverride, ShieldedPrimary,
+    VirtualDisplay,
 };
+
+/// What [`VirtualDisplay::unmirror`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unmirror {
+    /// The virtual display mirrors nothing.
+    NotMirrored,
+    /// It mirrored another display, and no longer does.
+    Done,
+    /// It mirrors another display, and macOS hasn't stopped it when asked.
+    StillMirrored,
+}
+
+/// Whether the virtual display `vd` should be made a mirror of `master` again,
+/// the display it mirrored before a connection un-mirrored it. `master_mirrors`
+/// is what `master` mirrors now (0: nothing). `Err` says why not.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn can_remirror(
+    vd: u32,
+    master: u32,
+    master_mirrors: u32,
+    online: &[u32],
+) -> std::result::Result<(), &'static str> {
+    if !online.contains(&master) || !online.contains(&vd) {
+        return Err("a display is offline");
+    }
+    if master_mirrors == vd {
+        return Err("that display mirrors the virtual display now");
+    }
+    Ok(())
+}
 
 /// When the virtual display runs HiDPI (`--virtual-display-hidpi`).
 #[derive(Clone, Debug)]
@@ -377,6 +409,7 @@ pub fn wake_displays_and_wait(timeout: std::time::Duration) {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use super::Unmirror;
     use std::time::Duration;
 
     use anyhow::{anyhow, Context, Result};
@@ -568,6 +601,146 @@ mod macos {
                 out.status,
                 String::from_utf8_lossy(&out.stderr).trim()
             )),
+        }
+    }
+
+    /// Stops `display_id` (the virtual display) mirroring another display.
+    /// Opening a MacBook's lid can make the virtual display a hardware mirror
+    /// of the built-in panel, and ScreenCaptureKit lists only a mirror set's
+    /// master, so a mirrored virtual display can't be captured. App-scoped,
+    /// so it reverts if macrdp exits; [`restore_unmirrored`] puts it back
+    /// when the last client leaves. Called through [`VirtualDisplay::unmirror`],
+    /// which keeps the display's recorded state in step.
+    fn unmirror_display(display_id: u32) -> Result<Unmirror> {
+        use std::sync::atomic::Ordering;
+        let vd = CGDisplay::new(display_id);
+        let master = vd.mirrors_display();
+        if master == 0 {
+            return Ok(Unmirror::NotMirrored);
+        }
+        let config = vd
+            .begin_configuration()
+            .map_err(|e| anyhow!("CGBeginDisplayConfiguration (unmirror vd): CGError {e}"))?;
+        // kCGNullDirectDisplay as the master = mirror nothing.
+        if let Err(e) = vd.configure_display_mirror_of_display(&config, &CGDisplay::new(0)) {
+            vd.cancel_configuration(&config).ok();
+            return Err(anyhow!(
+                "CGConfigureDisplayMirrorOfDisplay(unmirror vd {display_id}): CGError {e}"
+            ));
+        }
+        vd.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
+            .map_err(|e| anyhow!("CGCompleteDisplayConfiguration (unmirror vd): CGError {e}"))?;
+        *unmirrored() = Some((master, std::time::Instant::now()));
+        // The transaction is queued, not applied; wait for it to show.
+        for _ in 0..20 {
+            if vd.mirrors_display() == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if vd.mirrors_display() != 0 {
+            // Warn once until it works: the mid-session check would repeat it.
+            if !STILL_MIRRORED_WARNED.swap(true, Ordering::SeqCst) {
+                tracing::warn!(
+                    display_id,
+                    master,
+                    "the virtual display is mirroring another display (the lid was \
+                     probably opened), and it was still mirroring a second after \
+                     asking macOS to stop; it can't be captured until it stops"
+                );
+            }
+            return Ok(Unmirror::StillMirrored);
+        }
+        STILL_MIRRORED_WARNED.store(false, Ordering::SeqCst);
+        let b = vd.bounds();
+        tracing::warn!(
+            display_id,
+            master,
+            origin_pts = ?(b.origin.x, b.origin.y),
+            size_pts = ?(b.size.width, b.size.height),
+            "the virtual display was mirroring another display (the lid was \
+             probably opened); un-mirrored it so it can be captured"
+        );
+        Ok(Unmirror::Done)
+    }
+
+    /// Whether the still-mirrored warning was logged since the last success.
+    static STILL_MIRRORED_WARNED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    /// The display the virtual display was mirroring when [`unmirror_display`]
+    /// broke the mirror, and when. [`restore_unmirrored`] puts the mirror back
+    /// when the last client leaves.
+    static UNMIRRORED: std::sync::Mutex<Option<(u32, std::time::Instant)>> =
+        std::sync::Mutex::new(None);
+
+    fn unmirrored() -> std::sync::MutexGuard<'static, Option<(u32, std::time::Instant)>> {
+        UNMIRRORED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How long ago the mirror [`restore_unmirrored`] would put back was
+    /// broken; `None` when there is none.
+    pub fn unmirrored_ago() -> Option<Duration> {
+        (*unmirrored()).map(|(_, at)| at.elapsed())
+    }
+
+    /// Puts back a mirror [`VirtualDisplay::unmirror`] broke, so the display
+    /// the virtual display was mirroring (the built-in panel) is main again.
+    /// macOS draws the lock screen on the main display, and while the virtual
+    /// display was main after an un-mirror, a lock after disconnect put the
+    /// password prompt where nobody could see it (seen live 2026-12-17). Run
+    /// on the last client's disconnect, before any lock. Skipped (and
+    /// forgotten) when that display has gone offline, e.g. the lid closed
+    /// (macOS mirrors again by itself when it comes back), and when it mirrors
+    /// the virtual display now: one direction only, and that one is the
+    /// shield's (see `remirror_onto_vd`). Returns whether a mirror was restored.
+    pub fn restore_unmirrored(vd_id: u32) -> bool {
+        let Some((master, _)) = unmirrored().take() else {
+            return false;
+        };
+        let vd_id = super::current_id(vd_id);
+        if let Err(why) = super::can_remirror(
+            vd_id,
+            master,
+            CGDisplay::new(master).mirrors_display(),
+            &online_display_ids(),
+        ) {
+            tracing::info!(
+                master,
+                display_id = vd_id,
+                "not re-mirroring the virtual display: {why}"
+            );
+            return false;
+        }
+        let vd = CGDisplay::new(vd_id);
+        let restore = || -> Result<()> {
+            let config = vd
+                .begin_configuration()
+                .map_err(|e| anyhow!("CGBeginDisplayConfiguration (re-mirror vd): CGError {e}"))?;
+            if let Err(e) = vd.configure_display_mirror_of_display(&config, &CGDisplay::new(master))
+            {
+                vd.cancel_configuration(&config).ok();
+                return Err(anyhow!(
+                    "CGConfigureDisplayMirrorOfDisplay(vd {vd_id} of {master}): CGError {e}"
+                ));
+            }
+            vd.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
+                .map_err(|e| anyhow!("CGCompleteDisplayConfiguration (re-mirror vd): CGError {e}"))
+        };
+        match restore() {
+            Ok(()) => {
+                tracing::info!(
+                    master,
+                    display_id = vd_id,
+                    "re-mirrored the virtual display onto the display it was mirroring, \
+                     so that display is main again (and shows the lock screen)"
+                );
+                true
+            }
+            Err(e) => {
+                tracing::warn!(error = ?e, "re-mirroring the virtual display failed");
+                false
+            }
         }
     }
 
@@ -817,6 +990,10 @@ mod macos {
         /// separately from `size_pts × ui_scale` because an odd pixel count
         /// can't be halved exactly.
         mode_px: (u32, u32),
+        /// The last [`unmirror`](Self::unmirror) left it mirrored.
+        still_mirrored: bool,
+        /// Un-mirrored, and capture hasn't picked that up yet.
+        unmirrored: bool,
     }
 
     /// How long a reading that matches the pre-resize bounds is treated as
@@ -1017,6 +1194,8 @@ mod macos {
                 hidpi,
                 ui_scale,
                 mode_px: (width, height),
+                still_mirrored: false,
+                unmirrored: false,
             };
             let (mode_w, quiet) = vd.fit_small_one_to_one(mode_w, mode_h);
             vd.record_scale(mode_w, quiet);
@@ -1212,6 +1391,42 @@ mod macos {
                 self.recreate()?;
             }
             Ok(self.display_id != before)
+        }
+
+        /// Breaks a mirror in which macOS made this display a copy of another
+        /// one; returns whether it did. Opening a MacBook's lid while the
+        /// virtual display is the only screen brings the built-in panel back
+        /// as the mirror master with the virtual display mirroring it (seen
+        /// live 2026-12-16), and ScreenCaptureKit then lists only the master,
+        /// so every connection failed at display setup until a restart.
+        /// App-scoped, so it reverts if macrdp exits. A no-op when the display
+        /// mirrors nothing, or is itself the master (SCK lists the master).
+        ///
+        /// The mid-session check (`mirror_watch.rs`) calls this too; capture
+        /// learns of its un-mirrors from [`take_unmirrored`](Self::take_unmirrored).
+        pub fn unmirror(&mut self) -> Result<Unmirror> {
+            let outcome = match unmirror_display(self.display_id)? {
+                // macOS stopped the mirror after an attempt that looked refused.
+                Unmirror::NotMirrored if self.still_mirrored => Unmirror::Done,
+                other => other,
+            };
+            self.still_mirrored = outcome == Unmirror::StillMirrored;
+            if outcome == Unmirror::Done {
+                // As refresh_id does on an id change: while mirrored the
+                // display may have run at its master's mode, so read it again
+                // and let the next sync re-apply the session's mode.
+                self.refresh_bounds();
+                self.record_scale(self.size_pts.0 as u32, false);
+                self.mode_px = (0, 0);
+                self.unmirrored = true;
+            }
+            Ok(outcome)
+        }
+
+        /// Whether the display was un-mirrored since the last call, so the
+        /// capture side re-reads its size and placement.
+        pub fn take_unmirrored(&mut self) -> bool {
+            std::mem::take(&mut self.unmirrored)
         }
 
         /// Replaces the display with a fresh one of the same pixel size, HiDPI
@@ -2256,6 +2471,15 @@ mod macos {
                          separate display until the next connect or process exit"
                     );
                 } else {
+                    // The mirror now goes panel -> vd, so a lid opened during
+                    // the session must not also make the vd mirror the panel
+                    // (`restore_unmirrored`). Forgotten here rather than read
+                    // back there: this transaction may not show yet.
+                    let mut unmirrored = unmirrored();
+                    if unmirrored.is_some_and(|(master, _)| panels.contains(&master)) {
+                        *unmirrored = None;
+                    }
+                    drop(unmirrored);
                     tracing::info!(
                         remirrored_count = panels.len(),
                         "restored the vd→physical mirror"
@@ -2857,6 +3081,14 @@ mod stub {
         false
     }
 
+    pub fn restore_unmirrored(_vd_id: u32) -> bool {
+        false
+    }
+
+    pub fn unmirrored_ago() -> Option<std::time::Duration> {
+        None
+    }
+
     pub fn arrange_displays_for_session(_origins: &[(u32, i32, i32)]) -> Result<()> {
         Ok(())
     }
@@ -2919,6 +3151,12 @@ mod stub {
         }
         pub fn ensure_live(&mut self) -> Result<bool> {
             Err(anyhow!("virtual display is macOS-only"))
+        }
+        pub fn unmirror(&mut self) -> Result<super::Unmirror> {
+            Ok(super::Unmirror::NotMirrored)
+        }
+        pub fn take_unmirrored(&mut self) -> bool {
+            false
         }
         pub fn recreate(&mut self) -> Result<()> {
             Err(anyhow!("virtual display is macOS-only"))
@@ -3493,5 +3731,26 @@ mod tests {
         assert_eq!(current_id(90_017), 90_023);
         assert_eq!(current_id(90_021), 90_023);
         assert_eq!(current_id(90_023), 90_023);
+    }
+
+    #[test]
+    fn the_mirror_is_put_back_when_both_displays_are_there() {
+        assert_eq!(can_remirror(22, 1, 0, &[1, 22]), Ok(()));
+        // The panel mirroring some third display doesn't settle ours.
+        assert_eq!(can_remirror(22, 1, 5, &[1, 5, 22]), Ok(()));
+    }
+
+    #[test]
+    fn the_mirror_is_not_put_back_onto_an_offline_display() {
+        assert!(can_remirror(22, 1, 0, &[22]).is_err());
+        assert!(can_remirror(22, 1, 0, &[1]).is_err());
+        assert!(can_remirror(22, 1, 0, &[]).is_err());
+    }
+
+    /// --shield-primary already made the panel mirror the virtual display;
+    /// mirroring back the other way would undo it.
+    #[test]
+    fn the_mirror_is_not_put_back_against_the_shields() {
+        assert!(can_remirror(22, 1, 22, &[1, 22]).is_err());
     }
 }

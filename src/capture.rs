@@ -609,8 +609,8 @@ pub struct CaptureDisplay {
     /// A headless mode (--detach-primary / --capture-primary /
     /// --shield-primary) is on: the virtual display is the only visible one,
     /// so it is re-anchored as main and windows are gathered after a re-mode.
-    /// Not implied by `session_tracker`, which plain --virtual-display also
-    /// has with --restore-windows-on-disconnect.
+    /// Not implied by `session_tracker`, which every --virtual-display
+    /// session has.
     pub headless: bool,
     /// EGFX/H.264 frame sink (macOS-only, off with `--no-h264`). When
     /// `Some`, every captured SCK frame is submitted to the H.264 encoder; once
@@ -1397,14 +1397,25 @@ impl CaptureDisplay {
     /// was still there (seen live 2026-11-24).
     fn resolve_virtual_display(&mut self, vd: &mut crate::virtual_display::VirtualDisplay) {
         let before = vd.display_id();
-        match vd.ensure_live() {
-            Ok(false) => {}
-            Ok(true) => {
+        let resolved = vd.ensure_live().map(|moved| {
+            if moved {
                 tracing::info!(
                     old = before,
                     new = vd.display_id(),
                     "virtual display id changed; capturing the new one"
                 );
+            }
+            // A mirrored vd is online but invisible to ScreenCaptureKit.
+            if let Err(e) = vd.unmirror() {
+                tracing::warn!(error = ?e, "un-mirroring the virtual display failed");
+            }
+            // Also true when mirror_watch un-mirrored it since the last look.
+            let unmirrored = vd.take_unmirrored();
+            moved || unmirrored
+        });
+        match resolved {
+            Ok(false) => {}
+            Ok(true) => {
                 self.screen_size_pts = vd.size_pts();
                 // A re-registered display lands where WindowServer puts it; keep it main.
                 #[cfg(target_os = "macos")]

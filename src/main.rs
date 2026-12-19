@@ -43,6 +43,7 @@ mod local_socket;
 mod lock_activity;
 mod logging;
 mod main_display;
+mod mirror_watch;
 mod monitor_layout;
 mod multi_monitor;
 mod multitransport;
@@ -2515,6 +2516,14 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                         drop(ovr);
                         installed_at = None;
                         info!(label, "last RDP client disconnected");
+                        // If the virtual display was un-mirrored (it had
+                        // become a mirror of the built-in panel when the lid
+                        // opened), mirror it back so the panel is main again:
+                        // macOS draws the lock screen on the main display, and
+                        // the lock below must land where it can be seen. After
+                        // the drop, which may have set a mirror of its own.
+                        // Without an overlay, mirror_watch does this.
+                        virtual_display::restore_unmirrored(vd_id);
 
                         // #168: on --detach-primary, macOS 26.x can't re-enable
                         // the physical panel in-process — only process exit
@@ -4062,6 +4071,10 @@ async fn async_main() -> Result<()> {
             None
         };
 
+    if let Some(vd) = &virtual_display {
+        mirror_watch::spawn(Arc::clone(vd), session_tracker.clone());
+    }
+
     // --detach-primary / --capture-primary are lazy: the headless
     // mechanism is only engaged once a client actually connects. A
     // session-transition watcher installs the corresponding RAII
@@ -4546,12 +4559,9 @@ async fn async_main() -> Result<()> {
         cursor_scale: args.cursor_scale,
         // Only attach the tracker when the watchdog needs it. Saves
         // a useless atomic increment/decrement per session otherwise.
-        // Headless modes, and plain --virtual-display with
-        // --restore-windows-on-disconnect, count sessions for their watcher.
-        session_tracker: (headless
-            || (args.virtual_display
-                && (args.restore_windows_on_disconnect || args.main_display_while_connected)))
-            .then(|| session_tracker.clone()),
+        // Every --virtual-display mode counts sessions: for its overlay or
+        // windows watcher if it has one, and for mirror_watch.
+        session_tracker: args.virtual_display.then(|| session_tracker.clone()),
         headless,
         #[cfg(target_os = "macos")]
         gfx: gfx.clone(),
