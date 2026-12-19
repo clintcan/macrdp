@@ -75,9 +75,14 @@ then delete; promote a parked item to *In flight* when work actually starts.
 - [ ] **Video stays blocky after a burst of congestion** (known issue in the v0.16/v0.17 notes): the
   adaptive bitrate can stay low for a while afterwards. Investigate from the mini's logs like the audio
   bug; on an all-wired setup a fixed bitrate avoids it. A live resize now restarts the controller at
-  the configured bitrate (2026-12-18), which also addresses a likely cause of mstsc's protocol errors
-  when its window moves between monitors (known-quirks, the 0xd06 note); the congestion case itself
-  is still open.
+  the configured bitrate (#411). That did not stop mstsc's protocol errors when its window moves
+  between monitors: the low bitrate was a symptom (known-quirks, the 0xd06 note).
+- [ ] **mstsc 0xd06 after moving between monitors: is it the lossless text refinement?** Since
+  2026-12-18 20:14 UTC the mini runs with `LOSSLESS_TEXT=0` (backup `config.env.before-lossless-test`;
+  remove the line to restore). Keep moving the mstsc window between monitors for a few days; if no
+  decoder failure or reset appears, find what in the refinement breaks after a resize (`src/refine.rs`,
+  the refine integration in `src/h264.rs`), fix it, and turn it back on. A controller switch for
+  `LOSSLESS_TEXT` is missing too.
 - [ ] **A library target (`src/lib.rs`) so other programs can embed macrdp** (capture, encoding,
   input, the auth guard), with the binary as one user of it. Not started.
 - [ ] **IronRDP:** #2663 (the RDPEUDP final ACK) awaits review. Upstream candidate: the public
