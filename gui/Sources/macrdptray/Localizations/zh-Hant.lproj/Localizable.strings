@@ -308,3 +308,8 @@
 "1.0× (native size)" = "1.0×（原生大小）";
 "Cursor pointer scale" = "滑鼠指標縮放";
 "Raise this (e.g. 1.5× or 2.0×) to match your client’s display scale when a client upscales a fixed desktop resolution while drawing the pointer at 1:1 device pixels." = "當用戶端放大固定解析度桌面畫面卻以 1:1 實體像素繪製指標導致指標過小時，可配合用戶端顯示縮放倍率調高（例如 1.5× 或 2.0×）。";
+"The password in the password file is wrong" = "密碼檔案中的密碼不正確";
+"The password file can't be read" = "無法讀取密碼檔案";
+"The server reads the password from %@ (PASSWORD_FILE). RDP clients sign in with your Mac account." = "伺服器從 %@ (PASSWORD_FILE) 讀取密碼。RDP 用戶端使用你的 Mac 帳號登入。";
+"PASSWORD_FILE and USE_KEYCHAIN=1 are both set, so the server won't start. Set USE_KEYCHAIN=0 in config.env to use the file." = "PASSWORD_FILE 和 USE_KEYCHAIN=1 同時設定，伺服器不會啟動。要使用該檔案，請在 config.env 中設定 USE_KEYCHAIN=0。";
+"The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "伺服器不從鑰匙圈讀取密碼 (USE_KEYCHAIN=0)。";

@@ -308,3 +308,8 @@
 "1.0× (native size)" = "1.0×（ネイティブサイズ）";
 "Cursor pointer scale" = "カーソルポインタの拡大率";
 "Raise this (e.g. 1.5× or 2.0×) to match your client’s display scale when a client upscales a fixed desktop resolution while drawing the pointer at 1:1 device pixels." = "クライアントが固定解像度のデスクトップを拡大表示しつつポインタを 1:1 ピクセルで描画して小さく見える場合、クライアントの表示倍率に合わせて上げてください（例：1.5× や 2.0×）。";
+"The password in the password file is wrong" = "パスワードファイルのパスワードが正しくありません";
+"The password file can't be read" = "パスワードファイルを読み込めません";
+"The server reads the password from %@ (PASSWORD_FILE). RDP clients sign in with your Mac account." = "サーバーはパスワードを %@ (PASSWORD_FILE) から読み込みます。RDP クライアントは Mac のアカウントでログインします。";
+"PASSWORD_FILE and USE_KEYCHAIN=1 are both set, so the server won't start. Set USE_KEYCHAIN=0 in config.env to use the file." = "PASSWORD_FILE と USE_KEYCHAIN=1 が両方設定されているため、サーバーは起動しません。ファイルを使うには config.env で USE_KEYCHAIN=0 にしてください。";
+"The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "サーバーはキーチェーンからパスワードを読み込みません (USE_KEYCHAIN=0)。";

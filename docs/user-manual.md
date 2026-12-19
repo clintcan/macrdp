@@ -132,7 +132,7 @@ Click the menu-bar icon for the controller's menu:
 | **Language** | Changes the controller language immediately, even during a remote session. |
 | **Setup Guide…** | Reopens the [guide](#first-start) to manage permissions. |
 | **Start** / **Stop** / **Restart** | Starts or stops the server. The first Start sets everything up. |
-| **Re-enter Password…** | Shown if the stored password no longer works (for example after you changed it). |
+| **Re-enter Password…** | Shown if the stored password no longer works (for example after you changed it). With a password file (`PASSWORD_FILE`) the menu says so instead: fix the file and the server reads it again. |
 | **Quit Controller** | Closes the controller; the server keeps running. |
 
 Choose **Language** from the menu bar or use the globe in the settings sidebar.
@@ -162,6 +162,8 @@ bitrate, frame rate and network delay.
 - **Report connection quality to the client**: lets Windows clients show the real connection
   quality instead of warning "Your network might be slow". Leave it on.
 - **Change Account Password…**: update the stored password after you change your Mac password.
+  With `PASSWORD_FILE` in `config.env` the server reads the password from that file instead,
+  and this section shows the file rather than the button.
 - **Set Up Remote Desktop preset**: one click for the typical unattended setup (a virtual display,
   the Mac's own screen switched off while connected, H.264 video, the app switcher). Review the
   result, then Apply.

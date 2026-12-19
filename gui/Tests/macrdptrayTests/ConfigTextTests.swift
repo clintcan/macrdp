@@ -92,4 +92,22 @@ final class ConfigTextTests: XCTestCase {
         XCTAssertEqual(m.draft["EXTRA_FLAGS"], "--fps 24")
         XCTAssertEqual(m.bitrateMbps, "8")
     }
+
+    /// The server's rule (src/main.rs): PASSWORD_FILE replaces the Keychain,
+    /// USE_KEYCHAIN then defaults off, both on is a startup error, and the
+    /// Keychain item is under USERNAME (else this user).
+    func testPasswordSourceMatchesTheServer() {
+        func src(_ cfg: [String: String]) -> PasswordSource { configPasswordSource(cfg, user: "me") }
+        XCTAssertEqual(src([:]), .keychain(account: "me"))
+        XCTAssertEqual(src(["USERNAME": "alice"]), .keychain(account: "alice"))
+        XCTAssertEqual(src(["USERNAME": ""]), .keychain(account: "me"))
+        XCTAssertEqual(src(["USE_KEYCHAIN": "maybe"]), .keychain(account: "me"))
+        XCTAssertEqual(src(["PASSWORD_FILE": "/p/pw"]), .file(path: "/p/pw"))
+        XCTAssertEqual(src(["PASSWORD_FILE": "/p/pw", "USE_KEYCHAIN": "no"]), .file(path: "/p/pw"))
+        XCTAssertEqual(src(["PASSWORD_FILE": "/p/pw", "USE_KEYCHAIN": "1"]), .conflict)
+        XCTAssertEqual(src(["PASSWORD_FILE": "", "USE_KEYCHAIN": "1"]), .keychain(account: "me"))
+        XCTAssertEqual(src(["USE_KEYCHAIN": "0"]), .other)
+        // As read from a file, quotes and a trailing comment removed.
+        XCTAssertEqual(src(parseConfigText("PASSWORD_FILE=\"/p/pw\"  # mine\n")), .file(path: "/p/pw"))
+    }
 }

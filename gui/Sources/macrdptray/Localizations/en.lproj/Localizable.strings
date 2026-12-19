@@ -308,3 +308,8 @@
 "1.0× (native size)" = "1.0× (native size)";
 "Cursor pointer scale" = "Cursor pointer scale";
 "Raise this (e.g. 1.5× or 2.0×) to match your client’s display scale when a client upscales a fixed desktop resolution while drawing the pointer at 1:1 device pixels." = "Raise this (e.g. 1.5× or 2.0×) to match your client’s display scale when a client upscales a fixed desktop resolution while drawing the pointer at 1:1 device pixels.";
+"The password in the password file is wrong" = "The password in the password file is wrong";
+"The password file can't be read" = "The password file can't be read";
+"The server reads the password from %@ (PASSWORD_FILE). RDP clients sign in with your Mac account." = "The server reads the password from %@ (PASSWORD_FILE). RDP clients sign in with your Mac account.";
+"PASSWORD_FILE and USE_KEYCHAIN=1 are both set, so the server won't start. Set USE_KEYCHAIN=0 in config.env to use the file." = "PASSWORD_FILE and USE_KEYCHAIN=1 are both set, so the server won't start. Set USE_KEYCHAIN=0 in config.env to use the file.";
+"The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0).";

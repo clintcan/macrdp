@@ -286,12 +286,24 @@ private struct ConnectionTab: View {
                     .font(.caption).foregroundColor(.secondary)
             }
             Section(L("Account")) {
-                Button(model.controller.hasKeychainPassword()
-                    ? L("Change Account Password…") : L("Set Account Password…")) {
-                    model.controller.setPassword()
+                switch configPasswordSource(model.draft, user: NSUserName()) {
+                case .keychain:
+                    Button(model.controller.hasKeychainPassword()
+                        ? L("Change Account Password…") : L("Set Account Password…")) {
+                        model.controller.setPassword()
+                    }
+                    Text(L("Your password is stored in the login Keychain. RDP clients sign in with your Mac account."))
+                        .font(.caption).foregroundColor(.secondary)
+                case .file(let path):
+                    Text(L("The server reads the password from %@ (PASSWORD_FILE). RDP clients sign in with your Mac account.", path))
+                        .font(.caption).foregroundColor(.secondary)
+                case .conflict:
+                    Text(L("PASSWORD_FILE and USE_KEYCHAIN=1 are both set, so the server won't start. Set USE_KEYCHAIN=0 in config.env to use the file."))
+                        .font(.caption).foregroundColor(.secondary)
+                case .other:
+                    Text(L("The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)."))
+                        .font(.caption).foregroundColor(.secondary)
                 }
-                Text(L("Your password is stored in the login Keychain. RDP clients sign in with your Mac account."))
-                    .font(.caption).foregroundColor(.secondary)
             }
             Section(L("Quick setup")) {
                 Button(L("Set Up Remote Desktop preset")) { model.applyRemoteDesktopPreset() }
