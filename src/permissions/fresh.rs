@@ -15,14 +15,18 @@ pub const PROBE_ARG: &str = "--permission-probe";
 const BASE: i32 = 80;
 
 fn encode(access: Access) -> i32 {
-    BASE | i32::from(access.screen) | (i32::from(access.accessibility) << 1)
+    let input = (i32::from(access.accessibility) << 1) | (i32::from(access.input_restricted) << 2);
+    BASE | i32::from(access.screen) | input
 }
 
 fn decode(code: Option<i32>) -> io::Result<Access> {
     match code {
-        Some(value) if (BASE..=BASE + 3).contains(&value) => Ok(Access {
+        // 80–83 retain their old meanings. 84–85 indicate restricted input.
+        // A grant and a restriction cannot both be true.
+        Some(value) if (BASE..=BASE + 5).contains(&value) => Ok(Access {
             screen: value & 1 != 0,
             accessibility: value & 2 != 0,
+            input_restricted: value & 4 != 0,
         }),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -75,20 +79,22 @@ mod tests {
 
     #[test]
     fn only_deliberate_exit_codes_report_permissions() {
-        for (code, screen, accessibility) in [
-            (80, false, false),
-            (81, true, false),
-            (82, false, true),
-            (83, true, true),
+        for (code, screen, accessibility, restricted) in [
+            (80, false, false, false),
+            (81, true, false, false),
+            (82, false, true, false),
+            (83, true, true, false),
+            (84, false, false, true),
+            (85, true, false, true),
         ] {
             let access = decode(Some(code)).unwrap();
             assert_eq!(
-                (access.screen, access.accessibility),
-                (screen, accessibility)
+                (access.screen, access.accessibility, access.input_restricted),
+                (screen, accessibility, restricted)
             );
             assert_eq!(encode(access), code);
         }
-        for code in [None, Some(0), Some(1), Some(79), Some(84), Some(101)] {
+        for code in [None, Some(0), Some(1), Some(79), Some(86), Some(101)] {
             assert_eq!(decode(code).unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
     }

@@ -1,4 +1,4 @@
-//! macrdp owns the Screen Recording and Accessibility grants.
+//! macrdp owns the screen capture and remote input grants.
 //! Publish the server's observations before requesting anything. The tray
 //! can ask this process to recheck or request ONE grant without a restart.
 //! No screen contents, credentials or user-supplied paths cross this interface.
@@ -68,7 +68,28 @@ impl Request {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 struct Access {
     screen: bool,
+    // Older controllers use this field alone to decide whether input is ready.
     accessibility: bool,
+    #[serde(default, rename = "inputRestricted")]
+    input_restricted: bool,
+}
+
+impl Access {
+    // Starting with macOS 27.3, per-app AX trust can coexist with a denial
+    // of global CGEventPost. We send keyboard and mouse events at the HID tap.
+    fn preflight(
+        screen: bool,
+        ax_trusted: bool,
+        macos: (isize, isize),
+        can_post: impl FnOnce() -> bool,
+    ) -> Self {
+        let input_restricted = ax_trusted && macos >= (27, 3) && !can_post();
+        Self {
+            screen,
+            accessibility: ax_trusted && !input_restricted,
+            input_restricted,
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -85,14 +106,17 @@ impl Reminders {
         if grants.screen {
             self.screen = None;
         }
-        if grants.accessibility {
+        // A scoped grant already satisfies AX. Repeating its prompt cannot
+        // change the scope the user selected in System Settings.
+        let needs_ax = !grants.accessibility && !grants.input_restricted;
+        if !needs_ax {
             self.accessibility = None;
         }
         let target = match action {
             None if !grants.screen => Action::Screen,
-            None if !grants.accessibility => Action::Accessibility,
+            None if needs_ax => Action::Accessibility,
             Some(Action::Screen) if !grants.screen => Action::Screen,
-            Some(Action::Accessibility) if !grants.accessibility => Action::Accessibility,
+            Some(Action::Accessibility) if needs_ax => Action::Accessibility,
             _ => return None,
         };
         let last = match target {
@@ -174,7 +198,8 @@ impl Status {
         self.fresh_check_failed = fresh.is_none();
         self.grants = fresh.unwrap_or(active);
         // ScreenCaptureKit can still require a relaunch when preflight
-        // becomes true mid-session. AX can take effect in the live process.
+        // becomes true mid-session. AX can take effect immediately while
+        // event posting still reflects the live process's cached denial.
         self.screen_restart_needed = self.grants.screen && (!initial.screen || !active.screen);
         self.accessibility_restart_needed = self.grants.accessibility && !active.accessibility;
         self.restart_needed = self.screen_restart_needed || self.accessibility_restart_needed;
@@ -186,6 +211,15 @@ impl Status {
     fn startup(&mut self, now: u64) -> Option<Action> {
         self.checked_at = now;
         self.reminders.update(self.grants, None, now)
+    }
+
+    fn can_apply(&self) -> bool {
+        self.restart_needed
+            && !self.capture_retry_pending
+            && !self.fresh_check_failed
+            && self.grants.screen
+            && self.grants.accessibility
+            && self.idle_apply
     }
 
     /// Give manual requests an acknowledgement only after the post-request
@@ -355,10 +389,21 @@ pub fn screen_allowed() -> bool {
 
 #[cfg(target_os = "macos")]
 fn probe() -> Access {
-    Access {
-        screen: screen::preflight(),
-        accessibility: crate::input::accessibility_access(false),
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGPreflightPostEventAccess() -> bool;
     }
+
+    let version = objc2::rc::autoreleasepool(|_| {
+        objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion()
+    });
+    Access::preflight(
+        screen::preflight(),
+        crate::input::accessibility_access(false),
+        (version.majorVersion, version.minorVersion),
+        // SAFETY: Public since macOS 10.15. No arguments, no prompt, no events.
+        || unsafe { CGPreflightPostEventAccess() },
+    )
 }
 
 fn timestamp() -> u64 {
@@ -394,9 +439,11 @@ pub fn start(
         tracing::warn!("Screen Recording missing. The RDP listener can still start. Authenticated clients will be disconnected with ERRINFO_SERVER_INSUFFICIENT_PRIVILEGES before desktop capture. Grant Screen Recording to macrdp.app in System Settings (Setup Guide).");
     }
     if initial.accessibility {
-        tracing::info!("Accessibility permission already granted");
+        tracing::info!("Remote keyboard and mouse permission already granted");
+    } else if initial.input_restricted {
+        tracing::warn!("Global input is restricted despite AX trust. Review macrdp.app in Privacy & Security → System & App Protection Override.");
     } else {
-        tracing::warn!("Accessibility permission NOT granted. Open Setup Guide in macrdp Controller to enable keyboard and mouse input.");
+        tracing::warn!("Remote keyboard and mouse permission missing. Open Setup Guide in macrdp Controller to review access for macrdp.app.");
     }
 
     // Keep requests off the RDP runtime. A system dialog can remain open
@@ -473,15 +520,7 @@ fn monitor(
                 {
                     status.capture_rejected();
                 }
-                if apply
-                    && worker.is_none()
-                    && status.restart_needed
-                    && !status.capture_retry_pending
-                    && !status.fresh_check_failed
-                    && status.grants.screen
-                    && status.grants.accessibility
-                    && status.idle_apply
-                {
+                if apply && worker.is_none() && status.can_apply() {
                     activity.when_idle(&tracker, || {
                         tracing::info!("Applying verified permissions on an idle desktop; launchd will restart macrdp");
                         shutdown();
@@ -531,11 +570,7 @@ mod tests {
 
     #[test]
     fn capture_rejection_overrides_a_stale_preflight_without_prompting() {
-        let granted = Access {
-            screen: true,
-            accessibility: true,
-        };
-        let mut status = Status::new(granted, Reminders::default());
+        let mut status = Status::new(BOTH, Reminders::default());
         status.capture_rejected();
         assert!(!status.grants.screen);
         assert!(status.grants.accessibility);
@@ -546,7 +581,60 @@ mod tests {
     const BOTH: Access = Access {
         screen: true,
         accessibility: true,
+        input_restricted: false,
     };
+
+    #[test]
+    fn check_event_posting_only_for_trusted_clients_on_macos_27_3_or_later() {
+        let unexpected = || -> bool { panic!("unexpected post-event preflight") };
+        for version in [(13, 0), (26, 6), (27, 0), (27, 2)] {
+            let access = Access::preflight(false, true, version, unexpected);
+            assert!(access.accessibility && !access.input_restricted);
+        }
+        for version in [(27, 3), (27, 10), (28, 0)] {
+            let denied = Access::preflight(true, false, version, unexpected);
+            assert!(!denied.accessibility && !denied.input_restricted);
+            let limited = Access::preflight(true, true, version, || false);
+            assert!(!limited.accessibility && limited.input_restricted);
+            let allowed = Access::preflight(true, true, version, || true);
+            assert!(allowed.accessibility && !allowed.input_restricted);
+        }
+    }
+
+    #[test]
+    fn restricted_input_neither_repeats_ax_prompts_nor_applies_a_partial_grant() {
+        let limited = Access::preflight(true, true, (27, 3), || false);
+        let mut status = Status::new(limited, Reminders::default());
+        status.idle_apply = true;
+        assert_eq!(status.startup(1), None);
+        let request = Request {
+            pid: status.pid,
+            id: UUID.into(),
+            action: Action::Accessibility,
+        };
+        assert!(status.accept(request, false, 2).is_none());
+        assert_eq!(status.request_id, UUID);
+        let mut fields = serde_json::to_value(&status).unwrap();
+        assert_eq!(fields["accessibility"], false);
+        assert_eq!(fields["inputRestricted"], true);
+        fields.as_object_mut().unwrap().remove("inputRestricted");
+        let legacy: Status = serde_json::from_value(fields).unwrap();
+        assert!(!legacy.grants.input_restricted);
+
+        // A fresh denial wins even when screen access needs a restart and
+        // the live process still reports the previous, wider input grant.
+        status.refresh(Access::default(), BOTH, Some(limited), 3);
+        assert!(status.restart_needed && !status.accessibility_restart_needed);
+        assert!(status.grants.input_restricted && !status.can_apply());
+        // A newly granted permission can remain cached as denied until relaunch.
+        status.refresh(limited, limited, Some(BOTH), 4);
+        assert!(status.accessibility_restart_needed && status.can_apply());
+        assert!(!status.grants.input_restricted);
+        status.refresh(limited, limited, None, 5);
+        assert!(status.fresh_check_failed && !status.can_apply());
+        status.refresh(limited, BOTH, Some(BOTH), 6);
+        assert!(!status.restart_needed && !status.can_apply());
+    }
 
     #[test]
     fn cached_denial_is_not_the_same_as_missing_access() {
@@ -608,7 +696,7 @@ mod tests {
         let both = Access::default();
         let screen = Access {
             screen: true,
-            accessibility: false,
+            ..Access::default()
         };
         let mut reminders = Reminders::default();
         let day = AUTOMATIC_INTERVAL;
@@ -625,12 +713,8 @@ mod tests {
             Some(Action::Accessibility)
         );
         assert_eq!(reminders.update(screen, None, day + 20), None);
-        let allowed = Access {
-            screen: true,
-            accessibility: true,
-        };
         assert_eq!(
-            reminders.update(allowed, Some(Action::Accessibility), day + 30),
+            reminders.update(BOTH, Some(Action::Accessibility), day + 30),
             None
         );
         assert_eq!(reminders.accessibility, None);
@@ -705,11 +789,7 @@ mod tests {
         assert!(inbox.take(&dir).is_none());
         write(&UUID.to_uppercase(), pid);
         assert!(inbox.take(&dir).is_none());
-        let allowed = Access {
-            screen: true,
-            accessibility: true,
-        };
-        status.refresh(initial, initial, Some(allowed), 20);
+        status.refresh(initial, initial, Some(BOTH), 20);
         assert_eq!(status.accept(request, false, 20), None);
         publish(&dir, &status).unwrap();
         let dest = dir.join(STATUS);
