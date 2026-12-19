@@ -235,6 +235,27 @@ mod tests {
     }
 
     #[test]
+    fn sparse_change_in_large_native_rect_uses_only_its_local_tiles() {
+        let (w, h) = (256, 160);
+        let stride = 256 * 4 + 20;
+        let prev = vec![0; stride * 160];
+        let mut cur = prev.clone();
+        // More than 4096 pixels, with a tile origin distinct from the desktop's.
+        let r = native_rect(13.0, 9.0, 128.0, 96.0, w, h).unwrap();
+        let hints = [r];
+        let dirty = Some(hints.as_slice());
+        // Sentinels just outside the hint catch scans past its right or bottom edge.
+        cur[9 * stride + 141 * 4] = 1;
+        cur[105 * stride + 13 * 4] = 2;
+        assert!(damage(Some(&prev), &cur, stride, w, h, dirty).is_empty());
+
+        // Change the bottom-right pixel of the hint, in its last 32x32 tile.
+        cur[104 * stride + 140 * 4] = 3;
+        let tile = native_rect(109.0, 73.0, 32.0, 32.0, w, h).unwrap();
+        assert_eq!(damage(Some(&prev), &cur, stride, w, h, dirty), [tile]);
+    }
+
+    #[test]
     fn dense_native_damage_stays_together_but_excess_hints_use_the_full_diff() {
         let (w, h) = (256, 128);
         let stride = 256 * 4;

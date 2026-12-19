@@ -2761,12 +2761,8 @@ pub(crate) mod macos {
             let queued = self.pending.len();
             self.pending
                 .retain(|update| !matches!(update, DisplayUpdate::Bitmap(_)));
-            tracing::debug!(
-                dropped_bitmap_updates = queued - self.pending.len(),
-                "EGFX ready — replacing the queued legacy picture"
-            );
             self.held_frame = true;
-            self.send_held_frame();
+            self.send_held_frame(Some(queued - self.pending.len()));
         }
     }
 
@@ -2808,7 +2804,8 @@ pub(crate) mod macos {
         /// for the EGFX negotiation (`held_frame`): submit it to EGFX if EGFX
         /// is ready now, keep holding it while the hold lasts, or send it as a
         /// full legacy picture once the hold ends without EGFX.
-        fn send_held_frame(&mut self) {
+        /// A late promotion also reports how many unsent strips it replaced.
+        fn send_held_frame(&mut self, dropped_bitmap_updates: Option<usize>) {
             let (Some(gfx), Some(pb)) = (self.gfx.as_ref(), self.last_frame.as_ref()) else {
                 self.held_frame = false;
                 return;
@@ -2821,7 +2818,16 @@ pub(crate) mod macos {
                     self.legacy.reset(&self.stream);
                     self.first_egfx_frame_sent = true;
                     self.flush_remaining = self.flush_frames;
-                    tracing::debug!("EGFX ready — submitted the frame held during the negotiation");
+                    if let Some(dropped_bitmap_updates) = dropped_bitmap_updates {
+                        tracing::info!(
+                            dropped_bitmap_updates,
+                            "EGFX ready — re-sent the pre-EGFX frame over H.264"
+                        );
+                    } else {
+                        tracing::debug!(
+                            "EGFX ready — submitted the frame held during the negotiation"
+                        );
+                    }
                 }
                 Ok(false) if gfx.hold_legacy(self.started_at) || gfx.pipeline_ready() => {}
                 Ok(false) => {
@@ -2935,7 +2941,7 @@ pub(crate) mod macos {
                     letterbox,
                 ));
             if scaled {
-                tracing::debug!(
+                tracing::info!(
                     requested_w = width,
                     requested_h = height,
                     native_w,
@@ -3649,7 +3655,7 @@ pub(crate) mod macos {
                         Ok(sample) => sample,
                         Err(_) => {
                             if self.held_frame {
-                                self.send_held_frame();
+                                self.send_held_frame(None);
                                 continue;
                             }
                             if self.flush_remaining > 0 {
@@ -3699,7 +3705,7 @@ pub(crate) mod macos {
                 if let Some(status) = sample.frame_status() {
                     if !status.has_content() {
                         if self.held_frame {
-                            self.send_held_frame();
+                            self.send_held_frame(None);
                         }
                         continue;
                     }

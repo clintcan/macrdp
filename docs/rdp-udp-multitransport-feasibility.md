@@ -230,10 +230,10 @@ reliable-only multitransport.
    cause is structural: the EGFX channel rides **one reliable, *ordered* RDPEUDP
    stream**, which has the *same head-of-line blocking as TCP* — a single lost video
    segment stalls every byte behind it until it's retransmitted. Compounding it in
-   this test: (a) the client requested **1920×1080 on a 1512×982 Mac**, which forces
-   **full frames every tick, no damage rects** (the `configured size != native …
-   full frames every tick` warning) — a huge data volume that hits 5% loss
-   constantly; and (b) the H.264 encoder is throttled to `max_in_flight=2`, and its
+   this test: (a) the client requested **1920×1080 on a 1512×982 Mac**, and the
+   high volume of video traffic meant frequent losses at 5%. The current legacy
+   bitmap path compares scaled output pixels, but this run used EGFX. (b) The
+   H.264 encoder is throttled to `max_in_flight=2`, and its
    credit is released by the client's **frame-acknowledge** PDUs *riding the same
    reliable tunnel inbound* — which HOL-block under the same loss, starving the
    encoder to a stop (observed: a flood of bare client ACKs, slow 48-byte inbound

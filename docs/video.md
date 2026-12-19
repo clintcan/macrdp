@@ -37,6 +37,25 @@ How it behaves:
 - **Flush frames (`--flush-frames`, default `4`).** ScreenCaptureKit only delivers a frame when the screen changes, so after the last keystroke before a pause there are no further frames to push it through mstsc's ~2-frame AVC420 presentation buffer — it would strand there until the next change or periodic keyframe (the classic "typing follows the keyframe" lag). After each change the server re-submits the last frame this many times as cheap skip-P-frames, draining the buffer so the change appears within a couple of frame intervals (~33 ms at 60fps), then goes quiet. mstsc needs ≥2; raise if a slight trailing lag remains, or set `0` to disable.
 - **Lossless text (default on; `--no-lossless-text` / `LOSSLESS_TEXT=0` turns it off).** AVC420 keeps a quarter of the chroma, so colored text is blurred. Each H.264 frame therefore updates only the 32-pixel tiles that changed (AVC420 region rectangles, found by comparing each captured frame with the one before), plus the tiles the client still shows from H.264. 200 ms after the last H.264 frame, when every H.264 frame has gone out and been acknowledged, those tiles that look like text or UI (few distinct colors; more allowed when the picture is scaled) are sent again with ClearCodec (MS-RDPEGFX 2.2.4.1, lossless), in ZGFX-compressed frames of about 64 KB, one per client acknowledgement. Later H.264 frames leave those tiles alone until they change again, so text stays exact; a periodic keyframe also updates only the changed tiles. A forced keyframe (first frame, new surface, resume after minimize, blank recovery, the resync hotkey) repaints the whole surface, and its tiles are refined again. A frame that changes no tile on the client is not encoded. A ClearCodec frame goes only when every H.264 frame sent was acknowledged, so it does not add to a queue on a slow link. The cost is a burst of data after each change (when all text rows of a 1280x720 test page, 1280x228 pixels, changed: about 220 KB more on the wire than without it) and the frame compare. Not done with `--capture-nv12` (the picture is 4:2:0 already), with several monitors, or while EGFX is on the lossy UDP tunnel; those keep whole-frame updates.
 
+### Checking the final bitmap update
+
+Use a release build with `--no-h264` and confirm `video codec: legacy bitmap path`
+in the server log. Connect with mstsc or FreeRDP and repeat each run on a
+bandwidth-limited link:
+
+| Capture | Additional server flags |
+|---|---|
+| Native mirror | `--no-client-resolution` |
+| Scaled mirror | `--width 1200 --height 590` (pick a size different from the Mac's logical and backing sizes) |
+| Virtual display, split first paint | `--virtual-display --no-client-resolution --width 1920 --height 1080` |
+
+Check the entire first paint, including the bottom strip. Quickly scroll a page of
+numbered lines, stop, type one final character and let the desktop go idle. Check
+that both the character and the last visible lines match the source without moving
+the pointer or forcing a refresh. Repeat the scaled case in Windows App on iOS
+at 1200 × 590 and 1×. Record the client, actual session size and any regions that
+only catch up after another repaint.
+
 ### Known limitations
 
 - **Reconnecting `mstsc` to a still-running macrdp can show a black screen** (with a live cursor). This is an mstsc-specific quirk: it retains EGFX surfaces for the lifetime of its process and mis-composites on reconnect. It is *not* a server bug — FreeRDP reconnects cleanly over the same stream. **The server now self-heals it in place** (default, with H.264): on a detected blank it sends a bare core RDP Deactivation–Reactivation that preserves the EGFX channel/surface, and mstsc re-maps its retained surface and presents again in ~1–2 s with no disconnect (see the blank-recovery notes in [known-quirks.md](known-quirks.md)). If the automatic recovery ever fails to heal, **close + reopen the mstsc window** — quitting the client clears its surface cache, so the desktop renders every time (no Windows reboot needed). (A server-side fresh-surface-id workaround, and an earlier fork-a-fresh-worker-process-per-connection model, were both tried before the in-place reactivation superseded them.)
