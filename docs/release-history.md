@@ -4,6 +4,28 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v0.19.3 — config.env read the same way everywhere, and a likely fix for mstsc drops after moving between monitors
+
+A fix release.
+
+- **A likely fix for mstsc dropping the session after its window moves between monitors (#419).** About 40 s after the move, mstsc failed to decode a graphics message (`GfxEventDecodingW2S1PduFailed`, 0x80070057), restarted its graphics pipeline, and a later move ended the session ("protocol error", 0xd06). The cause found: the lossless text refinement (v0.14.0) restarted its ClearCodec sequence number at 0 on every display reset, and every resize sends one, while the protocol counts it for the whole session; so the first refinement after a resize, sent once the screen went still, carried a number mstsc didn't expect. FreeRDP accepts any number after a reset, which hid it. The count now runs for the session and moves on only when a refinement is actually sent. On a Mac mini, 13 resizes, four with long pauses afterwards, passed cleanly; before, about 1 in 9 resizes was followed by a drop, so more use will confirm it. If you turned lossless text off for this (`LOSSLESS_TEXT=0`), you can turn it back on.
+- **One way to read config.env, in the server and the controller (#410, #412, #414, #416, #417).** Several ways the file could be silently misread, or stop the server from starting:
+  - A flag given both by a setting and in Extra flags (`--bind`, `--width` with a virtual display, `--enable-aac`, `--bitrate=10`) **stopped the server from starting**, and launchd restarted it in a loop. The last value now wins (`BITRATE` and `CURSOR_SCALE` still win over Extra flags).
+  - On/off settings were on only for `1`, so `ENABLE_H264=true` turned H.264 off. Now `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off` work, in any case, for every setting and for the switches passed on as environment variables (`BLANK_RECOVERY=off` used to leave blank recovery on).
+  - A comment after a value (`KEY=1  # note`) became part of the value; a byte-order mark at the start of the file hid the first setting; a lone `\r` line ending merged two lines. All are read now.
+  - Startup warns about a setting macrdp doesn't read (a typo, a removed key, or one from a newer release) and about a value it doesn't understand, instead of ignoring them silently. The audit-log settings (`MACRDP_AUDIT_JSON`, `MACRDP_AUDIT_LOG_MAX_BYTES`, `MACRDP_AUDIT_LOG_MAX_FILES`) in config.env now take effect; before they had none there.
+  - The controller showed settings off that the server had on, after a line with Windows line endings (seen on a Mac mini: Adaptive bitrate and Lossy UDP audio), and it now reads values exactly as the server does: on/off spellings, the primary-screen mode, any non-loopback listen address as "network", `--bitrate=N` in Extra flags. A setting listed twice is changed where the server reads it, so a toggle no longer snaps back.
+  - With a password file (`PASSWORD_FILE`) the controller reported a wrong Keychain password and its "Re-enter Password…" saved into the Keychain the server wasn't reading. It now follows the server's password source and `USERNAME`. A password file saved with extra or Windows line endings, or a byte-order mark, also works now.
+- **The adaptive bitrate restarts after a live resize (#411)**, at the configured rate as on a new connection, instead of carrying a congestion estimate made for the old picture size (seen as low as 0.5 Mbit/s on a LAN). It was first thought to cause the mstsc drops above; it doesn't (#418).
+- **Docs:** a draft compatibility promise for 1.0 (#408), the upstream IronRDP watch list (#407), and the 0xd06 history (#418).
+
+**Changed behaviour** (per the compatibility draft): an on/off value other than `0`/`1` now means what it says, or the default with a startup warning, instead of off; an empty value (`KEY=`) means the default instead of off; a flag repeated in `EXTRA_FLAGS` or on the command line takes the last value instead of failing.
+
+**Verified before release**
+
+- fmt, clippy (stable and nightly), all 683 tests, the controller's 34 Swift tests and the translation check; CI green for every PR. Each config and sequence fix is mutation-checked (its test fails with the fix reverted).
+- #419 live on a Mac mini with Windows 11 mstsc (lossless text on, a 1920×1080 and a 1366×768 monitor): 13 resizes, four of them followed by 1-8 minutes still, with no decode failure or drop. #410's startup warnings seen live on the same Mac (a leftover `FORK_WORKERS`), and the controller's line-ending bug reproduced from its `config.env`. The controller fixes are covered by unit tests; the new controller hasn't been run on the mini yet.
+
 ## v0.19.2 — login-token parsing, a cursor-size picker, and hotkeys off the server thread
 
 A fix release.
