@@ -230,6 +230,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let pid = st.pid, let path = parkedDisplaySocket(pid: pid) {
                 let release = item(L("Disconnect Virtual Display"), #selector(disconnectDisplay(_:)))
                 release.representedObject = path
+                release.tag = pid
                 release.toolTip = L("Remaining windows may appear on the Mac.")
                 menu.addItem(release)
             }
@@ -265,16 +266,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         func timestamp(_ url: URL) -> Date {
             (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
         }
-        return entries.filter {
+        guard pid > 0 else { return nil }
+        let candidates = entries.filter {
             let name = $0.lastPathComponent
-            return name.hasPrefix("park-\(pid)-") && name.hasSuffix(".sock")
-        }.max { timestamp($0) < timestamp($1) }
+            let prefix = "park-\(pid)-"
+            guard name.hasPrefix(prefix), name.hasSuffix(".sock") else { return false }
+            let nonce = name.dropFirst(prefix.count).dropLast(5)
+            return (1...16).contains(nonce.count) && nonce.allSatisfy(\.isHexDigit)
+        }.sorted { timestamp($0) > timestamp($1) }
+        // Old servers publish nothing. A stale file alone is insufficient.
+        // An empty connection is a probe and never sends the release byte.
+        return candidates.first { withDisplayOffer($0.path, pid: pid) { _ in true } }
     }
 
     @objc func disconnectDisplay(_ sender: NSMenuItem) {
         guard let path = sender.representedObject as? String else { return }
+        let pid = sender.tag
         DispatchQueue.global(qos: .userInitiated).async {
-            let confirmed = AppController.requestDisplayRelease(path)
+            let confirmed = AppController.requestDisplayRelease(path, pid: pid)
             DispatchQueue.main.async {
                 guard confirmed else {
                     self.alert(style: .warning, L("Could not confirm virtual display disconnection"),
@@ -289,7 +298,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    nonisolated private static func requestDisplayRelease(_ path: String) -> Bool {
+    nonisolated private static func withDisplayOffer(_ path: String, pid: Int,
+                                                    use: (Int32) -> Bool) -> Bool {
+        guard pid > 0, !path.utf8.contains(0),
+              let info = try? FileManager.default.attributesOfItem(atPath: path),
+              info[.type] as? FileAttributeType == .typeSocket else { return false }
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
@@ -307,11 +320,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        var request = UInt8(ascii: "R")
-        guard connected == 0, Darwin.write(fd, &request, 1) == 1 else { return false }
-        var response = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-        var result: UInt8 = 0
-        return Darwin.poll(&response, 1, 5000) > 0 && Darwin.read(fd, &result, 1) == 1 && result == UInt8(ascii: "Y")
+        var peer: pid_t = 0
+        var length = socklen_t(MemoryLayout<pid_t>.size)
+        guard connected == 0, getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &length) == 0,
+              Int(peer) == pid else { return false }
+        return use(fd)
+    }
+
+    nonisolated static func requestDisplayRelease(_ path: String, pid: Int,
+                                                 timeoutMilliseconds: Int32 = 5000) -> Bool {
+        withDisplayOffer(path, pid: pid) { fd in
+            var request = UInt8(ascii: "R")
+            guard Darwin.write(fd, &request, 1) == 1 else { return false }
+            var response = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            var result: UInt8 = 0
+            let timeout = min(5000, max(0, timeoutMilliseconds))
+            return Darwin.poll(&response, 1, timeout) > 0
+                && Darwin.read(fd, &result, 1) == 1 && result == UInt8(ascii: "Y")
+        }
     }
 
     // MARK: - Actions
