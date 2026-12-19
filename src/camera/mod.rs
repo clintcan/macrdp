@@ -53,10 +53,7 @@ const FORMAT_H264: u8 = 0x01;
 /// Deliberately NOT `#[cfg(target_os = "macos")]`: the raw-stream dump lives in the
 /// cross-platform `on_media_type`, so gating this on macOS breaks the Linux stub build.
 pub(crate) fn camera_dump_enabled() -> bool {
-    matches!(
-        std::env::var("MACRDP_CAMERA_DUMP").as_deref(),
-        Ok("1") | Ok("true")
-    )
+    crate::config_bool::env("MACRDP_CAMERA_DUMP", false)
 }
 
 /// Stable UID of the "macrdp Camera" virtual device — MUST match the `deviceID`

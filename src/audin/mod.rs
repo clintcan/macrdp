@@ -68,13 +68,10 @@ impl AudinServerFactory for MacAudin {
     }
 }
 
-/// `MACRDP_MIC_DUMP=1` (or `true`) — the same rule as `MACRDP_CAMERA_DUMP`, so
-/// `MACRDP_MIC_DUMP=0` means off rather than on.
+/// `MACRDP_MIC_DUMP` on (`1`, `true`, `yes`, `on`; see `config_bool`), the
+/// same rule as `MACRDP_CAMERA_DUMP`.
 pub(crate) fn mic_dump_enabled() -> bool {
-    matches!(
-        std::env::var("MACRDP_MIC_DUMP").as_deref(),
-        Ok("1") | Ok("true")
-    )
+    crate::config_bool::env("MACRDP_MIC_DUMP", false)
 }
 
 #[cfg(test)]

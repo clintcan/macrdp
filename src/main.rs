@@ -23,6 +23,7 @@ mod capture_multi;
 mod clipboard;
 mod clipboard_rich;
 mod command;
+mod config_bool;
 mod conn_hooks;
 #[cfg(test)]
 mod conn_test;
@@ -194,7 +195,12 @@ fn primary_screen_geometry() -> ((f64, f64), (f64, f64)) {
 #[command(
     name = "macrdp",
     about = "Native RDP server for macOS",
-    version = version::version()
+    version = version::version(),
+    // A flag given twice takes the last value instead of failing. The config
+    // loader always passes --bind (and --width/--height with a virtual
+    // display), so the same flag in EXTRA_FLAGS used to stop the server from
+    // starting, and launchd restarted it in a loop.
+    args_override_self = true
 )]
 struct Args {
     /// Address to bind. Defaults to loopback only — pass `0.0.0.0:3390`
@@ -1180,7 +1186,9 @@ const MAX_PASSWORD_FILE_BYTES: usize = 4096;
 /// user that runs macrdp and must give no access to group or others (mode
 /// 0600 or 0400), as ssh requires for private keys, and on macOS must have no
 /// access control list; otherwise it is refused.
-/// One trailing `\n` (or `\r\n`) is stripped; an empty password is an error.
+/// Trailing line endings (`\n`, `\r\n`, `\r`, any number) and a UTF-8
+/// byte-order mark at the start are stripped, as editors add them; an empty
+/// password is an error.
 /// The bytes are read into one buffer of a fixed size that is never
 /// reallocated, so no unzeroized copy of the password is left on the heap.
 fn read_password_file(path: &Path) -> Result<Zeroizing<String>> {
@@ -1249,11 +1257,12 @@ fn read_password_file(path: &Path) -> Result<Zeroizing<String>> {
             ));
         }
     };
-    if s.ends_with('\n') {
+    while s.ends_with(['\n', '\r']) {
         s.pop();
-        if s.ends_with('\r') {
-            s.pop();
-        }
+    }
+    if s.starts_with('\u{feff}') {
+        // In place: no copy of the password is made.
+        s.remove(0);
     }
     if s.is_empty() {
         return Err(anyhow!("password file {} is empty", path.display()));
@@ -2854,7 +2863,27 @@ fn args_from_config_with_notes(path: &Path) -> Result<(Args, Vec<String>)> {
 
     let cfg = ConfigFile::parse(&text);
 
-    let on = |key: &str, default: bool| cfg.get(key).map(|v| v == "1").unwrap_or(default);
+    // Values worth a warning, collected while the keys are read.
+    let value_notes = std::cell::RefCell::new(Vec::<String>::new());
+    let note = |n: String| {
+        let mut notes = value_notes.borrow_mut();
+        if !notes.contains(&n) {
+            notes.push(n);
+        }
+    };
+    // An on/off key: 1/true/yes/on or 0/false/no/off (any case). Empty means
+    // not set; anything else is warned about and also means not set. Before
+    // 0.19.3 only `1` was on, so `ENABLE_H264=true` turned H.264 off.
+    let on = |key: &str, default: bool| match cfg.get(key).map(|v| v.trim()) {
+        None | Some("") => default,
+        Some(v) => config_bool::parse(v).unwrap_or_else(|| {
+            note(format!(
+                "config.env key {key}={v} is neither on nor off (use 1/0, true/false, \
+                 yes/no or on/off); using the default"
+            ));
+            default
+        }),
+    };
     let get =
         |key: &str, default: &str| cfg.get(key).cloned().unwrap_or_else(|| default.to_string());
 
@@ -3003,8 +3032,12 @@ fn args_from_config_with_notes(path: &Path) -> Result<(Args, Vec<String>)> {
         } else if on("VD_HIDPI", false) {
             argv.push("--virtual-display-hidpi".into());
         }
-        // Back-compat: old configs set CAPTURE_PRIMARY=1 with no PRIMARY_MODE.
-        let mut primary_mode = get("PRIMARY_MODE", "none");
+        // Back-compat: old configs set CAPTURE_PRIMARY=1 with no PRIMARY_MODE
+        // (or with PRIMARY_MODE=none, as the example config has it).
+        let mut primary_mode = get("PRIMARY_MODE", "none").trim().to_ascii_lowercase();
+        if primary_mode.is_empty() {
+            primary_mode = "none".to_string();
+        }
         if primary_mode == "none" && on("CAPTURE_PRIMARY", false) {
             primary_mode = "capture".to_string();
         }
@@ -3012,7 +3045,11 @@ fn args_from_config_with_notes(path: &Path) -> Result<(Args, Vec<String>)> {
             "detach" => argv.push("--detach-primary".into()),
             "capture" => argv.push("--capture-primary".into()),
             "shield" => argv.push("--shield-primary".into()),
-            _ => {}
+            "none" => {}
+            other => note(format!(
+                "config.env key PRIMARY_MODE={other} is not one of none, detach, \
+                 capture or shield; no primary-screen mode is used"
+            )),
         }
     }
     if let Some(layout) = cfg.get("KEYBOARD_LAYOUT") {
@@ -3190,10 +3227,21 @@ fn args_from_config_with_notes(path: &Path) -> Result<(Args, Vec<String>)> {
         ("MACRDP_AUDIT_LOG_MAX_BYTES", "MACRDP_AUDIT_LOG_MAX_BYTES"),
         ("MACRDP_AUDIT_LOG_MAX_FILES", "MACRDP_AUDIT_LOG_MAX_FILES"),
     ] {
-        if let Some(val) = cfg.get(cfg_key) {
-            if !val.is_empty() {
-                std::env::set_var(env_var, val);
+        let Some(val) = cfg.get(cfg_key).filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        // On/off keys are passed on as 1 or 0, so every reader sees the same
+        // spellings as the keys above; an unrecognised value is left unset.
+        if BRIDGED_ON_OFF_KEYS.contains(&cfg_key) {
+            match config_bool::parse(val) {
+                Some(b) => std::env::set_var(env_var, if b { "1" } else { "0" }),
+                None => note(format!(
+                    "config.env key {cfg_key}={val} is neither on nor off (use 1/0, \
+                     true/false, yes/no or on/off); using the default"
+                )),
             }
+        } else {
+            std::env::set_var(env_var, val);
         }
     }
 
@@ -3243,6 +3291,7 @@ fn args_from_config_with_notes(path: &Path) -> Result<(Args, Vec<String>)> {
 
     let mut notes = cfg.notes(CONFIG_KEYS, DEPRECATED_CONFIG_KEYS);
     notes.extend(deprecated_flag_notes(&argv, DEPRECATED_FLAGS));
+    notes.extend(value_notes.into_inner());
 
     // Re-parse through clap so every value is validated exactly as a CLI arg
     // would be (SocketAddr, numeric ranges, mutually-exclusive checks).
@@ -3250,6 +3299,21 @@ fn args_from_config_with_notes(path: &Path) -> Result<(Args, Vec<String>)> {
         .with_context(|| format!("config file {} produced invalid settings", path.display()))?;
     Ok((args, notes))
 }
+
+/// Bridged `config.env` keys that are on/off switches (see
+/// `args_from_config_with_notes`).
+const BRIDGED_ON_OFF_KEYS: &[&str] = &[
+    "AUTO_RECONNECT",
+    "BLANK_RECOVERY",
+    "BLANK_RECOVERY_REACTIVATE",
+    "CAMERA_DUMP",
+    "CONN_GUARD",
+    "DETACH_RESTART_ON_STUCK",
+    "GUARD_EXEMPT_LOOPBACK",
+    "HEALTH_CHECK",
+    "MACRDP_AUDIT_JSON",
+    "MIC_DUMP",
+];
 
 /// Every `config.env` key the loader can read. A key is read only in some
 /// configurations (`VD_WIDTH` only with a virtual display, `CAPTURE_PRIMARY`
@@ -3381,10 +3445,15 @@ impl ConfigFile {
     /// whitespace starts a comment unless it is inside the quotes. Before
     /// 0.19.3 such a comment became part of the value, so `KEY=1  # note` read
     /// as something other than 1 and an on/off key silently stayed off.
+    ///
+    /// Lines may end in `\n`, `\r\n` or `\r`, and a UTF-8 byte-order mark at
+    /// the start is ignored (some Windows editors write one; it used to hide
+    /// the first key).
     fn parse(text: &str) -> Self {
         let mut values = std::collections::HashMap::new();
         let mut order = Vec::new();
-        for line in text.lines() {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        for line in text.split(['\n', '\r']) {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -4780,10 +4849,7 @@ async fn async_main() -> Result<()> {
     // on (standard RDP server behavior); MACRDP_AUTO_RECONNECT=0 disables. The
     // server verifies the cookie a client returns, replaces it after every
     // connection and hourly, and invalidates it when a session is taken over.
-    let auto_reconnect = !matches!(
-        std::env::var("MACRDP_AUTO_RECONNECT").as_deref(),
-        Ok("0") | Ok("false") | Ok("FALSE")
-    );
+    let auto_reconnect = config_bool::env("MACRDP_AUTO_RECONNECT", true);
     let auto_reconnect_cookie = auto_reconnect.then(|| {
         let mut random_bits = [0u8; 16];
         match getrandom::getrandom(&mut random_bits) {
@@ -5717,13 +5783,23 @@ mod config_tests {
     }
 
     #[test]
-    fn password_file_reads_and_strips_one_newline() {
+    fn password_file_reads_and_strips_line_endings() {
         let p = write_pw("pwf4", "s3cret\r\n");
         assert_eq!(read_password_file(&p).unwrap().as_str(), "s3cret");
         fs::remove_file(&p).ok();
 
-        let p = write_pw("pwf5", "two\n\n");
-        assert_eq!(read_password_file(&p).unwrap().as_str(), "two\n");
+        // Any number and kind of line endings, and a byte-order mark, as
+        // editors write them; the rest of the password is kept as is.
+        for (i, body) in ["two\n\n", "two\r", "\u{feff}two\r\n", "two"]
+            .iter()
+            .enumerate()
+        {
+            let p = write_pw(&format!("pwf5-{i}"), body);
+            assert_eq!(read_password_file(&p).unwrap().as_str(), "two", "{body:?}");
+            fs::remove_file(&p).ok();
+        }
+        let p = write_pw("pwf7", " sp ace\t\n");
+        assert_eq!(read_password_file(&p).unwrap().as_str(), " sp ace\t");
         fs::remove_file(&p).ok();
 
         let p = write_pw("pwf6", "\n");
@@ -5731,6 +5807,126 @@ mod config_tests {
         fs::remove_file(&p).ok();
 
         assert!(read_password_file(Path::new("/nonexistent/macrdp-pw")).is_err());
+    }
+
+    /// A flag set both by a key and in EXTRA_FLAGS takes the last value
+    /// instead of failing (the server used to refuse to start and launchd
+    /// restarted it in a loop).
+    #[test]
+    fn a_flag_given_twice_takes_the_last_value() {
+        let path = write_temp(
+            "dupflags",
+            "BIND=127.0.0.1:3390\nBITRATE=8\nENABLE_AAC=1\n\
+             EXTRA_FLAGS=\"--bind 0.0.0.0:3391 --bitrate=10 --enable-aac\"\n",
+        );
+        let args = args_from_config(&path).unwrap();
+        fs::remove_file(&path).ok();
+        assert_eq!(
+            args.bind.to_string(),
+            "0.0.0.0:3391",
+            "EXTRA_FLAGS comes later"
+        );
+        assert_eq!(args.bitrate, 8, "the BITRATE key is passed last");
+        assert!(args.enable_aac);
+
+        // A list flag still collects every value.
+        let args =
+            Args::try_parse_from(["macrdp", "--no-remap-apps", "a,b", "--no-remap-apps", "c"])
+                .unwrap();
+        assert_eq!(args.no_remap_apps, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_byte_order_mark_and_any_line_ending_are_read() {
+        let path = write_temp(
+            "bom",
+            "\u{feff}BIND=0.0.0.0:3390\rENABLE_AAC=1\r\nHIDPI=1\n",
+        );
+        let (args, notes) = args_from_config_with_notes(&path).unwrap();
+        fs::remove_file(&path).ok();
+        assert_eq!(args.bind.to_string(), "0.0.0.0:3390");
+        assert!(args.enable_aac);
+        assert!(args.hidpi);
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn on_off_keys_take_every_common_spelling() {
+        let path = write_temp(
+            "onoff",
+            "ENABLE_H264=true\nENABLE_AAC=Yes\nHIDPI=on\nRICH_CLIPBOARD=off\n\
+             NETWORK_AUTODETECT=\nLOSSLESS_TEXT=2\n",
+        );
+        let (args, notes) = args_from_config_with_notes(&path).unwrap();
+        fs::remove_file(&path).ok();
+        assert!(args.enable_h264, "true is on (it used to turn H.264 off)");
+        assert!(args.enable_aac);
+        assert!(args.hidpi);
+        assert!(args.no_rich_clipboard, "off is off");
+        assert!(!args.no_network_autodetect, "empty means the default");
+        assert!(!args.no_lossless_text, "an unknown value means the default");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("LOSSLESS_TEXT=2"), "{notes:?}");
+    }
+
+    #[test]
+    fn primary_mode_is_read_the_same_whatever_its_case() {
+        let mode = |body: &str| {
+            let path = write_temp("pmode", &format!("VIRTUAL_DISPLAY=1\n{body}"));
+            let (args, notes) = args_from_config_with_notes(&path).unwrap();
+            fs::remove_file(&path).ok();
+            let m = if args.capture_primary {
+                "capture"
+            } else if args.shield_primary {
+                "shield"
+            } else if args.detach_primary {
+                "detach"
+            } else {
+                "none"
+            };
+            (m, notes)
+        };
+        assert_eq!(mode("PRIMARY_MODE=Shield\n").0, "shield");
+        assert_eq!(mode("PRIMARY_MODE= detach\n").0, "detach");
+        // The old key still applies when the mode is none, empty or absent.
+        assert_eq!(mode("PRIMARY_MODE=none\nCAPTURE_PRIMARY=1\n").0, "capture");
+        assert_eq!(mode("PRIMARY_MODE=\nCAPTURE_PRIMARY=1\n").0, "capture");
+        assert_eq!(mode("CAPTURE_PRIMARY=1\n").0, "capture");
+        assert_eq!(mode("PRIMARY_MODE=shield\nCAPTURE_PRIMARY=1\n").0, "shield");
+        let (m, notes) = mode("PRIMARY_MODE=sheild\n");
+        assert_eq!(m, "none");
+        assert!(
+            notes.iter().any(|n| n.contains("PRIMARY_MODE=sheild")),
+            "{notes:?}"
+        );
+    }
+
+    /// Bridged on/off keys reach their readers as 1 or 0. (Only runtime code
+    /// reads MACRDP_DETACH_RESTART_ON_STUCK, so setting it here is safe.)
+    #[test]
+    fn bridged_on_off_keys_are_passed_on_as_1_or_0() {
+        const VAR: &str = "MACRDP_DETACH_RESTART_ON_STUCK";
+        std::env::remove_var(VAR);
+        let path = write_temp("bridge1", "DETACH_RESTART_ON_STUCK=maybe\n");
+        let (_, notes) = args_from_config_with_notes(&path).unwrap();
+        fs::remove_file(&path).ok();
+        assert!(
+            std::env::var(VAR).is_err(),
+            "an unknown value is not passed on"
+        );
+        assert!(notes
+            .iter()
+            .any(|n| n.contains("DETACH_RESTART_ON_STUCK=maybe")));
+
+        let path = write_temp("bridge2", "DETACH_RESTART_ON_STUCK=Off\n");
+        args_from_config_with_notes(&path).unwrap();
+        fs::remove_file(&path).ok();
+        assert_eq!(std::env::var(VAR).as_deref(), Ok("0"));
+        std::env::remove_var(VAR);
+
+        for key in BRIDGED_ON_OFF_KEYS {
+            assert!(CONFIG_KEYS.contains(key), "{key} is not a known key");
+        }
     }
 
     #[test]

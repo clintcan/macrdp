@@ -2252,10 +2252,7 @@ impl Gfx {
         // remap was live-verified never to heal mstsc; ≥2 re-enables
         // remap-first). max_consecutive_drops caps the cross-connection
         // drop → reconnect → blank → drop loop on a truly-stuck client.
-        let blank_recovery_enabled = match std::env::var("MACRDP_BLANK_RECOVERY") {
-            Ok(v) => !(v == "0" || v.eq_ignore_ascii_case("false")),
-            Err(_) => true,
-        };
+        let blank_recovery_enabled = crate::config_bool::env("MACRDP_BLANK_RECOVERY", true);
         // These two RTT knobs allow an explicit 0 (= "disable"), unlike env_u32
         // whose zero-filter falls back to the default.
         let env_u32_zero_ok = |name: &str, default: u32| -> u32 {
@@ -2272,10 +2269,7 @@ impl Gfx {
         // remap-first (never healed) and the drop (kills the session): it
         // re-maps the client's retained surface with no disconnect. Set
         // `MACRDP_BLANK_RECOVERY_REACTIVATE=0` to fall back to the drop path.
-        let blank_reactivate = std::env::var("MACRDP_BLANK_RECOVERY_REACTIVATE")
-            .ok()
-            .map(|s| !matches!(s.trim(), "0" | "false" | "off" | "no"))
-            .unwrap_or(true);
+        let blank_reactivate = crate::config_bool::env("MACRDP_BLANK_RECOVERY_REACTIVATE", true);
         let blank_params = BlankRecoveryParams {
             min_qoe_reports: u64::from(env_u32("MACRDP_BLANK_RECOVERY_MIN_QOE", 24)),
             min_render_reports: u64::from(env_u32("MACRDP_BLANK_RECOVERY_MIN_RENDER_REPORTS", 3)),
