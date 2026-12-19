@@ -93,9 +93,11 @@ brew install --cask macrdp
 
 Open **macrdpController** in Applications and click **Start Server** in the
 [setup guide](docs/user-manual.md#first-start). The controller stores your Mac password
-in Keychain and sets the server to start at login. Use **Open Settings** to enable Screen
-Recording and Accessibility for **macrdp.app**. Leave the controller running. It requests a restart
-when both grants are confirmed and the server needs to apply them. You can reopen **Setup Guide…** from the display icon in the menu bar.
+in Keychain and sets the server to start at login. Enable **Screen Recording** and
+[keyboard and mouse control](docs/user-manual.md#keyboard-and-mouse-control) for **macrdp.app**.
+On macOS 27.3 or later, click **Set Up…** and use **+** in **System & App Protection Override**
+to add the server. Leave the controller running so it can restart the server when idle if needed.
+Reopen **Setup Guide…** from the display icon in the menu bar.
 
 After `brew upgrade`, restart the server with `launchctl kickstart -k gui/$UID/com.clintcan.macrdp`.
 The cask ships the signed app with the USB redirection entitlement and a stable signing
@@ -114,7 +116,10 @@ codesign -s - --force target/release/macrdp   # ad-hoc sign: TCC grants hold for
 Enter your Mac password at the terminal. macrdp checks it against your local account
 with PAM `checkpw` and uses it as the RDP credential. At startup macrdp requests at most
 one missing permission. In System Settings → Privacy & Security, enable **Screen Recording**
-for the desktop and **Accessibility** for the keyboard and mouse, then restart macrdp.
+for the desktop. For the keyboard and mouse, use **Accessibility** through macOS 26,
+**Device Control and Data Access** on 27.0–27.2 or **System & App Protection Override**
+on 27.3 and later. Review the [access options](docs/user-manual.md#keyboard-and-mouse-control),
+then restart macrdp.
 If mstsc reports "the user account is not authorized for remote login", check Screen
 Recording first. In mirror mode the server can listen before it can capture the desktop.
 

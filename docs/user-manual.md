@@ -12,6 +12,7 @@ technical detail behind each feature, see the [other guides](../README.md#docume
 - [What you need](#what-you-need)
 - [Install](#install)
 - [First start](#first-start)
+  - [Keyboard and mouse control](#keyboard-and-mouse-control)
 - [Connect](#connect)
 - [The controller](#the-controller)
 - [Common setups](#common-setups)
@@ -57,17 +58,17 @@ permissions go missing. With access ready, reopening the app opens Connection se
 Select **Don’t show the setup guide automatically** to hide reminders without disabling
 checks. **Setup Guide…** remains available from the menu bar.
 
-![Setup guide with Screen Recording allowed and Accessibility still needed](images/manual/setup-permissions.png)
+![Setup guide for macOS 27.3 showing the server app and the Set Up button for keyboard and mouse control](images/manual/setup-override-en.png)
 
 1. Click **Start Server**. The controller saves your Mac password in your login Keychain and
    sets the server to start whenever you log in.
-2. Click **Open Settings** beside **Screen Recording** to share the desktop. Turn on **macrdp**.
-   If it's missing, drag **macrdp.app** from the guide into the list or use **+** to add it.
-   **Show in Finder** reveals the server app. The controller itself needs neither permission.
-3. Repeat for **Accessibility** so you can use the remote keyboard and mouse.
+2. Open **Screen Recording** (also called **Screen & System Audio Recording**) to share
+   the desktop. Turn on **macrdp** in the screen recording list.
+   If it's missing, click **+** and select **macrdp.app**. Before macOS 27.3 you can
+   also drag it from the guide. The controller itself needs neither permission.
+3. Set up [keyboard and mouse control](#keyboard-and-mouse-control) for the same server app.
 4. Return to the guide or click **Recheck**. This checks both permissions without requesting
-   access or interrupting a connection. **Ask Again** requests one missing permission and opens
-   its settings pane even if macOS no longer shows a prompt.
+   access or interrupting a connection.
 5. **Allowed, restart required** means macOS has recorded the grant but the running server
    may still lack access. Keep the controller running. When both permissions are granted,
    it asks the server to restart if needed after connections and pending display work end.
@@ -77,8 +78,9 @@ checks. **Setup Guide…** remains available from the menu bar.
    this Mac can connect.
 
 **Unchecked** means the controller has no report from the running server. **Unconfirmed**
-can mean a check failed or the next connection needs to verify capture. Follow the hint
-in the guide. A passive check never starts a capture.
+can mean a check failed, the next connection needs to verify capture or an older server
+cannot verify global input on macOS 27.3. Follow the hint in the guide. A passive check
+never starts a capture.
 
 During a one-time Screen Recording recovery attempt, audio capture stays off until
 the server receives a fresh video frame. If you see the desktop but hear no sound,
@@ -91,6 +93,52 @@ The message in mstsc may look like an account login restriction.
 > **After a reboot, someone has to log in before you can connect.** macrdp runs inside your user
 > session, which only exists once you've logged in. To get in remotely after a reboot, log in
 > once with macOS Screen Sharing, then connect with Remote Desktop.
+
+### Keyboard and mouse control
+
+Start in **Setup Guide…** or **Advanced › Permissions**. You can also open
+**System Settings › Privacy & Security** yourself. The pane depends on your Mac.
+
+| macOS | Pane for remote input |
+|---|---|
+| Through 26 | **Accessibility** |
+| 27.0–27.2 | **Device Control and Data Access** |
+| 27.3 and later | **System & App Protection Override** |
+
+**Before macOS 27.3**, click **Open Settings** and turn on **macrdp**. If it's missing,
+drag **macrdp.app** from the guide into the list or click **+**. **Show in Finder**
+reveals the server app. **Ask Again** also asks the server to request access, even
+if macOS no longer shows a prompt.
+
+![On earlier systems you can drag the macrdp icon directly to the permission list](images/manual/setup-permissions.png)
+
+**On macOS 27.3 and later**, keep any existing grant that works. For a new grant,
+follow the steps in the floating guide.
+
+![The steps that appear beside System Settings on macOS 27.3](images/manual/steps-override-en.png)
+
+1. Click **Set Up…** to have the server request access and open the pane. If you see
+   **Open Settings**, use that to review access. You can close the floating instructions
+   at any time.
+2. Click **+** below the list and select **macrdp** under **Recently Requested**.
+   If it's missing, click **Copy Path** in the floating guide. Select **Choose App…**
+   from the **+** menu, press **⇧⌘G** in the file picker, paste the path and press Return.
+3. Decide how much control to allow. **Choose Apps** limits access to selected apps.
+   Remote typing and clicks may fail even in those apps. **Override System Protections**
+   lets macrdp control the entire Mac and potentially access all your data. Choose it
+   only if you trust this copy of macrdp and need control across the desktop. You
+   don't need **Full Disk Access** for remote input.
+4. If you chose full control, scroll through the warnings and review each one.
+   Click **OK** beside each action you agree to, then **Allow System & App Protection Override**
+   and authenticate when asked. The floating guide closes when the server confirms
+   access. You can also return to the main guide and click **Recheck**.
+
+**Limited** means macOS recognizes some access but hasn't confirmed that macrdp
+can send keyboard and mouse events across the desktop. You can keep limited access.
+If you've already allowed full control, recheck before changing the grant. If you
+want to adjust access, click **ⓘ** beside **macrdp**. If the scope you need isn't
+available there, remove **macrdp** with **−** and add it again with **+**.
+See [Apple's guide to access and risks](https://support.apple.com/en-us/149699).
 
 ## Connect
 
@@ -254,9 +302,9 @@ clients a normal one (see [Configuration](configuration.md)).
   [The local relay socket](relay-socket.md).
 - **Extra flags**, **Edit config.env Directly…**, **Open Logs**: for settings not in the window,
   and for troubleshooting (see [Configuration](configuration.md) for every option).
-- **Permissions** shows the server's Screen Recording and Accessibility status.
-  **Refresh Status** checks again without prompting. **Setup Guide…** opens the
-  [step-by-step instructions](#first-start) and the app icon you can drag into System Settings.
+- **Permissions** shows whether the server can capture the screen and send remote input.
+  **Refresh Status** checks again without prompting. **Setup Guide…** reopens the
+  [step-by-step instructions](#first-start).
 
 ## Common setups
 
@@ -368,6 +416,10 @@ to another monitor.** mstsc saved a fixed size the last time it was closed while
 mstsc's **Display** tab, move the size slider back to **Full Screen**, then connect.
 
 **Some windows are missing.** Press **Ctrl+Alt+G** to bring them onto the remote display.
+
+**I can see the desktop but can't type or click.** Check [keyboard and mouse control](#keyboard-and-mouse-control)
+in **Advanced › Permissions**. On macOS 27.3 and later, access to selected apps
+can leave remote input unavailable.
 
 **Keys type the wrong characters.** Pick your keyboard layout in Advanced, or check the client's
 keyboard setting.

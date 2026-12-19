@@ -11,7 +11,7 @@ macrdp's tokio runtime owns the main thread, but AppKit's menu bar **must** run
 on the main thread — so an in-process UI would mean restructuring the carefully
 tuned threading/QoS model. The controller sidesteps that entirely: it drives
 the server through `launchctl` and the shared `config.env`. TCC is unaffected —
-the Screen Recording / Accessibility grants belong to the macrdp *binary* (the
+the Screen Recording and input grants belong to the macrdp *binary* (the
 API caller), and this controller needs none of them.
 
 ## Interface language
@@ -89,9 +89,23 @@ label, restart the server manually after granting access.
 
 At startup the server requests at most one missing permission, starting with Screen
 Recording. It waits 24 hours before asking automatically for the same missing grant
-again. **Ask Again** opens the matching settings pane even if macOS suppresses the
-dialog. The server waits five seconds between manual requests for the same grant.
-**Open Settings** opens that pane without requesting access.
+again. The server waits five seconds between manual requests for the same grant.
+**Ask Again** requests access and opens the matching pane even if macOS suppresses
+the dialog. **Open Settings** opens that pane without requesting access.
+
+The [setup guide](../docs/user-manual.md#keyboard-and-mouse-control) and
+**Advanced › Permissions** use the Mac's name for keyboard and mouse control.
+Through macOS 26 it's **Accessibility**, and on 27.0–27.2 it's **Device Control and
+Data Access**. Both support dragging the server app from the guide or adding it with **+**.
+
+On 27.3 and later, **Set Up…** asks the server to request missing input access
+and opens **System & App Protection Override**. A floating guide explains the **+**
+menu and how to choose the server if it isn't listed. **Copy Path** copies the
+server bundle's path only when clicked. **Limited** means the server has AX trust
+but macOS hasn't confirmed it can post keyboard and mouse events system-wide.
+The controller reads the running agent's executable path so a second copy
+next to the controller won't be suggested by mistake. When stopped, it uses
+the same app search as **Start Server**.
 
 ## Menu
 
