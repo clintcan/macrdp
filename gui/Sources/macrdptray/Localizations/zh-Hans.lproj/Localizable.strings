@@ -51,12 +51,12 @@
 "Change Account Password…" = "更改已存的账户密码…";
 "Check permissions" = "检查权限";
 "Check that the server is running and try again." = "无法请求服务端检查，请确认服务已启动。";
-"Choose Apps limits control to selected apps and may block remote input." = "“选取 App”只允许控制选中的 App，远程键鼠输入可能无法使用。";
+"Choose Apps limits control to selected apps and may block remote input." = "**“选取 App”** 仅允许控制指定的 App，远程键鼠可能无法使用。";
 "Choose an App to Keep Ctrl Unmapped In" = "选择保留 Ctrl 原有功能的应用";
 "Choose the USB trigger device" = "选择用于加载驱动的 USB 设备";
 "Choose the scope" = "选择控制范围";
 "Clear List" = "清空列表";
-"Click + and choose macrdp under Recently Requested." = "点按“＋”，在最近请求权限的 App 中选取 macrdp。";
+"Click + and choose macrdp under Recently Requested." = "点按“＋”，在最近请求权限的 App 中选取 **macrdp**。";
 "Client" = "客户端";
 "Close" = "关闭";
 "Compresses forwarded audio as AAC-LC (~11× less bandwidth than PCM). Clients without AAC fall back to PCM. Adds ~40–50 ms latency, so it's off by default." = "用 AAC-LC 压缩转发的音频，带宽约为 PCM 的 1/11。不支持 AAC 的客户端仍使用 PCM。压缩会增加约 40 至 50 毫秒延迟，默认关闭。";
@@ -92,7 +92,6 @@
 "Edit" = "编辑";
 "Edit config.env Directly…" = "直接编辑 config.env…";
 "Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply." = "预设会启用虚拟屏、断开本机屏幕，并开启 H.264 和应用切换浮层。请先检查“显示”和“媒体”，再点“应用”。";
-"Enable both permissions in System Settings. The server will restart automatically." = "请在系统设置中开启两项权限。全部开启后，服务会自动重启。";
 "Enable macrdp Camera…" = "启用 macrdp Camera…";
 "Enable microphone redirection and click Apply. In mstsc, select Local Resources → Remote audio → Settings → Record from this computer. In FreeRDP, use /microphone." = "开启麦克风重定向并点“应用”。在 mstsc 中，选择“本地资源 → 远程音频 → 设置 → 从此计算机录制”。使用 FreeRDP 时请加上 /microphone。";
 "Enter your macOS account password" = "请输入 macOS 账户密码";
@@ -101,7 +100,7 @@
 "First start saves your Mac login password in your Keychain." = "首次启动会将 Mac 登录密码保存在本机钥匙串中。";
 "For a Mac with natural scrolling on, if remote scrolling comes out backwards." = "Mac 启用自然滚动后，若远程滚动方向相反，请开启此项。";
 "For a tunnel or reverse proxy running on this Mac: it forwards connections through a private socket and tells macrdp each client's real address, so sign-in limits and the audit log see the actual client. Only your account can use the socket. Takes effect after Apply." = "供这台 Mac 上的隧道或反向代理使用。它们通过仅你的账户可访问的私有套接字转发连接，并向 macrdp 报告客户端真实地址，用于登录限制和审计日志。点击“应用”后生效。";
-"For full desktop control, choose Override System Protections only if you trust macrdp with your entire Mac and all its data." = "如需控制整个桌面，只有在你信任 macrdp，愿意让它控制整台 Mac 并访问所有数据时，才选“覆盖系统保护”。";
+"For full desktop control, choose Override System Protections only if you trust macrdp with your entire Mac and all its data." = "**“覆盖系统保护”** 允许 macrdp 控制整台 Mac 并访问所有数据。请仅在信任此应用且需要控制整个桌面时选用。";
 "Frame rate" = "帧率";
 "Frames sent" = "已发送帧数";
 "French (AZERTY)" = "法语（AZERTY）";
@@ -113,8 +112,8 @@
 "HiDPI capture (Retina pixels)" = "HiDPI 采集（视网膜分辨率）";
 "Hide macrdp" = "隐藏 macrdp";
 "Hungarian" = "匈牙利语";
-"If missing, use Choose App… In the file picker, press ⇧⌘G, paste the path and press Return." = "找不到时，点按“选取 App…”。在文件选择窗口中按 ⇧⌘G，粘贴路径，再按回车键。";
-"In Privacy & Security, turn on macrdp. If it’s missing, click + and select macrdp.app. The controller needs no access." = "在“隐私与安全”中打开 macrdp 的开关。若列表中没有，请点按“＋”并选取 macrdp.app。控制器无需授权。";
+"If missing, click Copy Path, then Choose App… In the file picker, press ⇧⌘G, paste the path and press Return." = "找不到时，先点“拷贝路径”，再点“选取 App…”。在文件选择窗口按 **⇧⌘G**，粘贴路径并按回车键。";
+"In Privacy & Security, select macrdp.app for both permissions. Click + if it’s missing. The controller needs no access." = "在“隐私与安全”中，两项权限都选 macrdp.app。若列表中没有，点按“＋”添加。控制器无需授权。";
 "Install" = "安装";
 "Install failed" = "安装失败";
 "Install macrdp Microphone…" = "安装 macrdp Microphone…";
@@ -218,7 +217,7 @@
 "Screen & System Audio Recording" = "录屏与系统录音";
 "Screen Recording" = "屏幕录制";
 "Screen Recording will be verified on the next connection." = "将在下次连接时验证屏幕录制权限。";
-"Scroll through the warnings. If you agree, confirm each one, click Allow System & App Protection Override and authenticate." = "滚动查看所有警告。如同意，请逐项确认，点按“允许系统与 App 保护覆盖”并验证身份。";
+"Scroll through the warnings. If you agree, confirm each one, click Allow System & App Protection Override and authenticate." = "滚动查看所有警告。如同意，请逐项确认，点按 **“允许系统与 App 保护覆盖”** 并验证身份。";
 "Section" = "设置分类";
 "Select All" = "全选";
 "Server" = "服务";
@@ -268,6 +267,7 @@
 "The client layout is detected automatically. You can override it without changing the Mac’s input source." = "默认自动识别客户端键盘布局，也可手动指定。不会更改 Mac 的输入法。";
 "The client's drive mounts on the Mac as a real volume (read-write)." = "将客户端驱动器挂载为 Mac 上可读写的宗卷。";
 "The connecting client must also opt in to each redirection." = "每项重定向也需要在连接的客户端上开启。";
+"The guide checks for changes automatically. If needed, the server restarts when idle." = "向导会自动检查授权结果。需要重启时，服务会等待远程会话结束。";
 "The handler must be installed once (needs admin + a USB trigger device)." = "首次安装驱动需要管理员权限和一个用于加载驱动的 USB 设备。";
 "The installed handler is too old. Update it to use smart cards." = "已安装的驱动版本过旧，更新后才能使用智能卡。";
 "The installer exited with code %@." = "安装程序已退出，错误代码为 %@。";

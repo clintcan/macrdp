@@ -171,7 +171,6 @@ final class SetupModel: ObservableObject {
     private var nextCheck = Date.distantPast
     private var automaticGuide = false
     private var verifiedPID: Int?
-    private var applyingID: String?
     @Published private(set) var waitingForDisconnect = false
     var suppressed: Bool { UserDefaults.standard.bool(forKey: PermissionFlow.suppressKey) }
 
@@ -243,7 +242,7 @@ final class SetupModel: ObservableObject {
             return L("The server will restart automatically to apply access.")
         }
         if running && snapshot != nil && !granted {
-            return L("Enable both permissions in System Settings. The server will restart automatically.")
+            return L("The guide checks for changes automatically. If needed, the server restarts when idle.")
         }
         if waiting { return L("Waiting for the server to check access…") }
         return nil
@@ -258,6 +257,7 @@ final class SetupModel: ObservableObject {
     func refresh(pid newPID: Int?) {
         if pid != newPID {
             queue = PermissionQueue()
+            controller.inputPanel?.close()
             awaitingSettings = false
             notice = nil
             pid = newPID
@@ -267,7 +267,12 @@ final class SetupModel: ObservableObject {
         }
         let blocked = newPID != nil && controller.authStatus() != nil
         if blocked != authBlocked { authBlocked = blocked }
-        let found = controller.locateServerApp()
+        let found: URL?
+        if let newPID {
+            found = ServerBundle.running(pid: newPID)
+        } else {
+            found = controller.locateServerApp()
+        }
         if appURL != found { appURL = found }
         let status = store.read(pid: newPID)
         if snapshot != status {
@@ -310,12 +315,19 @@ final class SetupModel: ObservableObject {
         defer { if action.privacyURL != nil { openPrivacy(action) } }
         refresh()
         if action == .check && queue.deferCheckIfBusy() { return }
+        if action == .accessibility && offersInputSetup && waiting {
+            queue.deferInputSetupDuringCheck()
+            return
+        }
+        submit(action)
+    }
+
+    private func submit(_ action: PermissionAction) {
         guard canRequest(action) else { return }
         do {
             let id = try store.request(action, pid: pid)
-            applyingID = action == .apply ? id : nil
             if action == .apply, let pid { flow.attemptedRestart(pid: pid, now: Date()) }
-            queue.begin(id)
+            queue.begin(id, action: action)
             if !needsManualNavigation { notice = nil }
             deadline = Date().addingTimeInterval(10)
             poll(id)
@@ -326,9 +338,10 @@ final class SetupModel: ObservableObject {
 
     private func complete(_ id: String, timedOut: Bool = false) {
         guard queue.id == id else { return }
+        let applying = queue.action == .apply
+        let setup = queue.queuedInputSetup
         let followUp = queue.finish(id)
-        if applyingID == id {
-            applyingID = nil
+        if applying {
             verifiedPID = nil
             if let pid {
                 flow.deferred(pid: pid)
@@ -342,6 +355,12 @@ final class SetupModel: ObservableObject {
         }
         if !needsManualNavigation || granted {
             notice = timedOut ? .timedOut : nil
+        }
+        // Honor a single explicit Set Up click only for the same agent,
+        // with the guide still open and a confirmed missing grant. The
+        // settings pane is already open, so don't bring it forward again.
+        if setup && !timedOut && controller.inputPanel != nil && offersInputSetup {
+            submit(.accessibility)
         }
         // Returning to the app before the prompt is acknowledged must still
         // cause one new, silent observation. Never replay the original action.

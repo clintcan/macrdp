@@ -51,12 +51,12 @@
 "Change Account Password…" = "Change Account Password…";
 "Check permissions" = "Check permissions";
 "Check that the server is running and try again." = "Check that the server is running and try again.";
-"Choose Apps limits control to selected apps and may block remote input." = "Choose Apps limits control to selected apps and may block remote input.";
+"Choose Apps limits control to selected apps and may block remote input." = "**Choose Apps** limits control to selected apps and may block remote input.";
 "Choose an App to Keep Ctrl Unmapped In" = "Choose an App to Keep Ctrl Unmapped In";
 "Choose the USB trigger device" = "Choose the USB trigger device";
 "Choose the scope" = "Choose the scope";
 "Clear List" = "Clear List";
-"Click + and choose macrdp under Recently Requested." = "Click + and choose macrdp under Recently Requested.";
+"Click + and choose macrdp under Recently Requested." = "Click **+** and choose **macrdp** under Recently Requested.";
 "Client" = "Client";
 "Close" = "Close";
 "Compresses forwarded audio as AAC-LC (~11× less bandwidth than PCM). Clients without AAC fall back to PCM. Adds ~40–50 ms latency, so it's off by default." = "Compresses forwarded audio as AAC-LC (~11× less bandwidth than PCM). Clients without AAC fall back to PCM. Adds ~40–50 ms latency, so it's off by default.";
@@ -92,7 +92,6 @@
 "Edit" = "Edit";
 "Edit config.env Directly…" = "Edit config.env Directly…";
 "Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply." = "Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply.";
-"Enable both permissions in System Settings. The server will restart automatically." = "Enable both permissions in System Settings. The server will restart automatically.";
 "Enable macrdp Camera…" = "Enable macrdp Camera…";
 "Enable microphone redirection and click Apply. In mstsc, select Local Resources → Remote audio → Settings → Record from this computer. In FreeRDP, use /microphone." = "Enable microphone redirection and click Apply. In mstsc, select Local Resources → Remote audio → Settings → Record from this computer. In FreeRDP, use /microphone.";
 "Enter your macOS account password" = "Enter your macOS account password";
@@ -101,7 +100,7 @@
 "First start saves your Mac login password in your Keychain." = "First start saves your Mac login password in your Keychain.";
 "For a Mac with natural scrolling on, if remote scrolling comes out backwards." = "For a Mac with natural scrolling on, if remote scrolling comes out backwards.";
 "For a tunnel or reverse proxy running on this Mac: it forwards connections through a private socket and tells macrdp each client's real address, so sign-in limits and the audit log see the actual client. Only your account can use the socket. Takes effect after Apply." = "For a tunnel or reverse proxy running on this Mac: it forwards connections through a private socket and tells macrdp each client's real address, so sign-in limits and the audit log see the actual client. Only your account can use the socket. Takes effect after Apply.";
-"For full desktop control, choose Override System Protections only if you trust macrdp with your entire Mac and all its data." = "For full desktop control, choose Override System Protections only if you trust macrdp with your entire Mac and all its data.";
+"For full desktop control, choose Override System Protections only if you trust macrdp with your entire Mac and all its data." = "For full desktop control, choose **Override System Protections** only if you trust macrdp with your entire Mac and all its data.";
 "Frame rate" = "Frame rate";
 "Frames sent" = "Frames sent";
 "French (AZERTY)" = "French (AZERTY)";
@@ -113,8 +112,8 @@
 "HiDPI capture (Retina pixels)" = "HiDPI capture (Retina pixels)";
 "Hide macrdp" = "Hide macrdp";
 "Hungarian" = "Hungarian";
-"If missing, use Choose App… In the file picker, press ⇧⌘G, paste the path and press Return." = "If missing, use Choose App… In the file picker, press ⇧⌘G, paste the path and press Return.";
-"In Privacy & Security, turn on macrdp. If it’s missing, click + and select macrdp.app. The controller needs no access." = "In Privacy & Security, turn on macrdp. If it’s missing, click + and select macrdp.app. The controller needs no access.";
+"If missing, click Copy Path, then Choose App… In the file picker, press ⇧⌘G, paste the path and press Return." = "If missing, click **Copy Path**, then **Choose App…** In the file picker, press **⇧⌘G**, paste the path and press Return.";
+"In Privacy & Security, select macrdp.app for both permissions. Click + if it’s missing. The controller needs no access." = "In Privacy & Security, select macrdp.app for both permissions. Click + if it’s missing. The controller needs no access.";
 "Install" = "Install";
 "Install failed" = "Install failed";
 "Install macrdp Microphone…" = "Install macrdp Microphone…";
@@ -218,7 +217,7 @@
 "Screen & System Audio Recording" = "Screen & System Audio Recording";
 "Screen Recording" = "Screen Recording";
 "Screen Recording will be verified on the next connection." = "Screen Recording will be verified on the next connection.";
-"Scroll through the warnings. If you agree, confirm each one, click Allow System & App Protection Override and authenticate." = "Scroll through the warnings. If you agree, confirm each one, click Allow System & App Protection Override and authenticate.";
+"Scroll through the warnings. If you agree, confirm each one, click Allow System & App Protection Override and authenticate." = "Scroll through the warnings. If you agree, confirm each one, click **Allow System & App Protection Override** and authenticate.";
 "Section" = "Section";
 "Select All" = "Select All";
 "Server" = "Server";
@@ -268,6 +267,7 @@
 "The client layout is detected automatically. You can override it without changing the Mac’s input source." = "The client layout is detected automatically. You can override it without changing the Mac’s input source.";
 "The client's drive mounts on the Mac as a real volume (read-write)." = "The client's drive mounts on the Mac as a real volume (read-write).";
 "The connecting client must also opt in to each redirection." = "The connecting client must also opt in to each redirection.";
+"The guide checks for changes automatically. If needed, the server restarts when idle." = "The guide checks for changes automatically. If needed, the server restarts when idle.";
 "The handler must be installed once (needs admin + a USB trigger device)." = "The handler must be installed once (needs admin + a USB trigger device).";
 "The installed handler is too old. Update it to use smart cards." = "The installed handler is too old. Update it to use smart cards.";
 "The installer exited with code %@." = "The installer exited with code %@.";

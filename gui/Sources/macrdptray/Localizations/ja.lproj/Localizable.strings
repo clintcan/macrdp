@@ -51,12 +51,12 @@
 "Change Account Password…" = "保存したパスワードを変更…";
 "Check permissions" = "権限を確認";
 "Check that the server is running and try again." = "サーバの起動を確認してから、もう一度お試しください。";
-"Choose Apps limits control to selected apps and may block remote input." = "「アプリを選択」では選んだアプリしか操作できず、リモート入力が機能しない場合があります。";
+"Choose Apps limits control to selected apps and may block remote input." = "**「アプリを選択」** では選んだアプリしか操作できず、リモート入力が機能しない場合があります。";
 "Choose an App to Keep Ctrl Unmapped In" = "Ctrl を変換しないアプリを選択";
 "Choose the USB trigger device" = "ドライバの読み込みに使う USB デバイスを選択";
 "Choose the scope" = "操作できる範囲を選択";
 "Clear List" = "リストを消去";
-"Click + and choose macrdp under Recently Requested." = "「＋」をクリックし、最近アクセスを要求したアプリから macrdp を選びます。";
+"Click + and choose macrdp under Recently Requested." = "「＋」をクリックし、最近アクセスを要求したアプリから **macrdp** を選びます。";
 "Client" = "クライアント";
 "Close" = "閉じる";
 "Compresses forwarded audio as AAC-LC (~11× less bandwidth than PCM). Clients without AAC fall back to PCM. Adds ~40–50 ms latency, so it's off by default." = "転送する音声を AAC-LC で圧縮し、帯域使用量を PCM の約 1/11 に抑えます。AAC 非対応の場合は PCM を使用します。約 40〜50 ミリ秒の遅延が加わるため、初期設定はオフです。";
@@ -92,7 +92,6 @@
 "Edit" = "編集";
 "Edit config.env Directly…" = "config.env を直接編集…";
 "Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply." = "仮想ディスプレイを作成し、Mac の画面を切り離して、H.264 とアプリ切り替え表示を有効にします。「ディスプレイ」と「メディア」の設定を確認してから「適用」をクリックしてください。";
-"Enable both permissions in System Settings. The server will restart automatically." = "システム設定で両方の権限を許可すると、サーバが自動で再起動します。";
 "Enable macrdp Camera…" = "macrdp Camera を有効にする…";
 "Enable microphone redirection and click Apply. In mstsc, select Local Resources → Remote audio → Settings → Record from this computer. In FreeRDP, use /microphone." = "マイクのリダイレクトを有効にして「適用」をクリックします。mstsc では「ローカル リソース → リモート オーディオ → 設定 → このコンピューターから録音する」を選びます。FreeRDP では /microphone を指定してください。";
 "Enter your macOS account password" = "macOS アカウントのパスワードを入力";
@@ -101,7 +100,7 @@
 "First start saves your Mac login password in your Keychain." = "初回起動時に Mac のログインパスワードをキーチェーンに保存します。";
 "For a Mac with natural scrolling on, if remote scrolling comes out backwards." = "Mac のナチュラルなスクロールがオンで、リモート操作で逆向きに動く場合に有効にします。";
 "For a tunnel or reverse proxy running on this Mac: it forwards connections through a private socket and tells macrdp each client's real address, so sign-in limits and the audit log see the actual client. Only your account can use the socket. Takes effect after Apply." = "この Mac のトンネルやリバースプロキシ用です。自分のアカウント専用のソケットで接続を転送し、ログイン制限や監査ログに使うクライアントの実際のアドレスを macrdp に伝えます。「適用」で有効になります。";
-"For full desktop control, choose Override System Protections only if you trust macrdp with your entire Mac and all its data." = "デスクトップ全体を操作するには、macrdp を信頼し、この Mac の操作と全データへのアクセスを許可できる場合のみ、システムの保護を無視するオプションを選びます。";
+"For full desktop control, choose Override System Protections only if you trust macrdp with your entire Mac and all its data." = "**システムの保護を無視** すると Mac 全体の操作と全データへのアクセスが可能になります。macrdp を信頼し、デスクトップ全体の操作が必要な場合のみ選んでください。";
 "Frame rate" = "フレームレート";
 "Frames sent" = "送信フレーム数";
 "French (AZERTY)" = "フランス語（AZERTY）";
@@ -113,8 +112,8 @@
 "HiDPI capture (Retina pixels)" = "HiDPI キャプチャ（Retina 解像度）";
 "Hide macrdp" = "macrdp を非表示";
 "Hungarian" = "ハンガリー語";
-"If missing, use Choose App… In the file picker, press ⇧⌘G, paste the path and press Return." = "見つからない場合は「アプリを選択…」をクリックします。ファイル選択画面で ⇧⌘G を押し、パスをペーストして Return キーを押します。";
-"In Privacy & Security, turn on macrdp. If it’s missing, click + and select macrdp.app. The controller needs no access." = "「プライバシーとセキュリティ」で macrdp をオンにします。見つからない場合は「＋」から macrdp.app を選択します。コントローラに権限は不要です。";
+"If missing, click Copy Path, then Choose App… In the file picker, press ⇧⌘G, paste the path and press Return." = "見つからない場合は「パスをコピー」を押し、「アプリを選択…」をクリックします。ファイル選択画面で **⇧⌘G** を押し、パスをペーストして Return キーを押します。";
+"In Privacy & Security, select macrdp.app for both permissions. Click + if it’s missing. The controller needs no access." = "「プライバシーとセキュリティ」で両方とも macrdp.app を選びます。見つからない場合は「＋」で追加します。コントローラに権限は不要です。";
 "Install" = "インストール";
 "Install failed" = "インストールできませんでした";
 "Install macrdp Microphone…" = "macrdp Microphone をインストール…";
@@ -218,7 +217,7 @@
 "Screen & System Audio Recording" = "画面収録とシステムオーディオ録音";
 "Screen Recording" = "画面収録";
 "Screen Recording will be verified on the next connection." = "次回の接続時に画面収録の権限を確認します。";
-"Scroll through the warnings. If you agree, confirm each one, click Allow System & App Protection Override and authenticate." = "スクロールして警告をすべて読みます。同意する場合は各項目を確認し、システムとアプリの保護を無視する操作を許可して認証します。";
+"Scroll through the warnings. If you agree, confirm each one, click Allow System & App Protection Override and authenticate." = "スクロールして警告をすべて読みます。同意する場合は各項目を確認し、**システムとアプリの保護を無視** する操作を許可して認証します。";
 "Section" = "設定項目";
 "Select All" = "すべてを選択";
 "Server" = "サーバ";
@@ -268,6 +267,7 @@
 "The client layout is detected automatically. You can override it without changing the Mac’s input source." = "通常はクライアントの配列を自動検出します。手動で指定しても Mac の入力ソースは変わりません。";
 "The client's drive mounts on the Mac as a real volume (read-write)." = "クライアントのドライブを Mac に読み書き可能なボリュームとしてマウントします。";
 "The connecting client must also opt in to each redirection." = "各リダイレクトは接続元のクライアント側でも有効にしてください。";
+"The guide checks for changes automatically. If needed, the server restarts when idle." = "権限の変更は自動で確認されます。再起動が必要な場合は、リモート接続が終了するまで待機します。";
 "The handler must be installed once (needs admin + a USB trigger device)." = "初回はドライバのインストールに管理者権限とドライバの読み込みに使う USB デバイスが必要です。";
 "The installed handler is too old. Update it to use smart cards." = "ドライバのバージョンが古いため、更新するまでスマートカードは使えません。";
 "The installer exited with code %@." = "インストーラが終了しました（終了コード %@）。";

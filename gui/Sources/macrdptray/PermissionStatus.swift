@@ -62,7 +62,7 @@ enum PermissionLayout {
     var addHint: String {
         supportsDrag
             ? L("Open each pane below. Drag this icon into its list or use + to add macrdp.app, then turn on the switch.")
-            : L("In Privacy & Security, turn on macrdp. If it’s missing, click + and select macrdp.app. The controller needs no access.")
+            : L("In Privacy & Security, select macrdp.app for both permissions. Click + if it’s missing. The controller needs no access.")
     }
 
     func showsSteps(for action: PermissionAction, report: PermissionSnapshot?) -> Bool {
@@ -100,10 +100,21 @@ enum PermissionAction: String, Codable {
 /// Settings without overwriting an in-flight request or replaying a prompt.
 struct PermissionQueue {
     private(set) var id: String?
+    private(set) var action: PermissionAction?
     private(set) var queuedCheck = false
+    private(set) var queuedInputSetup = false
     var waiting: Bool { id != nil }
 
-    mutating func begin(_ id: String) { self.id = id }
+    mutating func begin(_ id: String, action: PermissionAction) {
+        self.id = id
+        self.action = action
+    }
+
+    // A click just after opening the guide can race its initial silent
+    // check. Never overwrite the inbox or queue a second prompt behind one.
+    mutating func deferInputSetupDuringCheck() {
+        if action == .check { queuedInputSetup = true }
+    }
 
     mutating func deferCheckIfBusy() -> Bool {
         if waiting { queuedCheck = true }
@@ -116,6 +127,26 @@ struct PermissionQueue {
         let check = queuedCheck
         self = PermissionQueue()
         return check
+    }
+}
+
+/// The LaunchAgent can still be running an older copy after the controller
+/// has moved. Never suggest granting access to a different installation.
+enum ServerBundle {
+    static func running(pid: Int) -> URL? {
+        guard pid > 0, let processID = pid_t(exactly: pid) else { return nil }
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = UInt32(buffer.count)
+        guard proc_pidpath(processID, &buffer, length) > 0 else { return nil }
+        let executable = URL(fileURLWithFileSystemRepresentation: buffer, isDirectory: false, relativeTo: nil)
+        return bundle(containing: executable)
+    }
+
+    static func bundle(containing executable: URL) -> URL? {
+        guard executable.isFileURL,
+              executable.pathComponents.suffix(4).elementsEqual(["macrdp.app", "Contents", "MacOS", "macrdp"])
+        else { return nil }
+        return executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
 }
 
@@ -147,6 +178,7 @@ struct PermissionStore {
               let data = try? Data(contentsOf: url),
               let status = try? JSONDecoder().decode(PermissionSnapshot.self, from: data),
               status.pid == pid, status.checkedAt > 0,
+              !status.accessibility || status.inputRestricted != true,
               status.requestID.isEmpty || UUID(uuidString: status.requestID) != nil
         else { return nil }
 

@@ -62,21 +62,21 @@ struct InputSetupSteps: View {
                 if model.inputRestricted {
                     Text(L("Already listed? Review macrdp with ⓘ. If needed, remove it with − and add it again with +."))
                 } else {
-                    Text(L("Click + and choose macrdp under Recently Requested."))
+                    Text(LocalizedStringKey(L("Click + and choose macrdp under Recently Requested.")))
                 }
-                Text(L("If missing, use Choose App… In the file picker, press ⇧⌘G, paste the path and press Return."))
-                    .foregroundStyle(.secondary)
                 if let url = model.appURL {
+                    Text(LocalizedStringKey(L("If missing, click Copy Path, then Choose App… In the file picker, press ⇧⌘G, paste the path and press Return.")))
+                        .foregroundStyle(.secondary)
                     CopyServerPath(url: url)
                         .controlSize(.small).padding(.top, 2)
                 }
             }
             step(2, L("Choose the scope")) {
-                Text(L("Choose Apps limits control to selected apps and may block remote input."))
-                Text(L("For full desktop control, choose Override System Protections only if you trust macrdp with your entire Mac and all its data."))
+                Text(LocalizedStringKey(L("Choose Apps limits control to selected apps and may block remote input.")))
+                Text(LocalizedStringKey(L("For full desktop control, choose Override System Protections only if you trust macrdp with your entire Mac and all its data.")))
             }
             step(3, L("Review and confirm")) {
-                Text(L("Scroll through the warnings. If you agree, confirm each one, click Allow System & App Protection Override and authenticate."))
+                Text(LocalizedStringKey(L("Scroll through the warnings. If you agree, confirm each one, click Allow System & App Protection Override and authenticate.")))
             }
         }
         .padding(16)
