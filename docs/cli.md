@@ -844,4 +844,5 @@ To see what a `config.env` actually resolves to, add a throwaway `#[cfg(test)]` 
 that calls `args_from_config(&path)` and prints the fields. One `cargo test` run
 settles it, which is faster than reading logs. `EXTRA_FLAGS` is appended after every
 dedicated key: an on/off flag there silently overrides its key, a duplicated valued flag
-stops startup, and `BITRATE` always wins (see packaging/README.md).
+takes the `EXTRA_FLAGS` value (before 0.19.3 it stopped startup), and `BITRATE` and
+`CURSOR_SCALE` always win (see packaging/README.md).
