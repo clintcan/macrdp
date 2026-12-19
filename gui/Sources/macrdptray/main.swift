@@ -605,7 +605,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// At launch: if smart-card redirection is on but the installed handler is
     /// too old to reach this macrdp, say so once and offer to update it.
     func offerSmartcardHandlerUpdateIfNeeded() {
-        guard readConfig()["ENABLE_SMARTCARD_REDIRECTION"] == "1",
+        guard parseConfigBool(readConfig()["ENABLE_SMARTCARD_REDIRECTION"] ?? "") == true,
               smartcardHandlerStatus() == .updateRequired else { return }
         let a = NSAlert()
         a.messageText = L("Update the smart-card handler")
@@ -819,38 +819,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func readConfig() -> [String: String] {
         guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return [:] }
-        var d: [String: String] = [:]
-        for raw in text.split(separator: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("#") { continue }
-            guard let eq = line.firstIndex(of: "=") else { continue }
-            let k = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
-            var v = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
-            v = v.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            d[k] = v
-        }
-        return d
+        return parseConfigText(text)
     }
 
     func writeConfig(key: String, value: String) {
         let value = configSafeValue(value)
         ensureConfigExists()
         guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return }
-        var lines = text.components(separatedBy: "\n")
-        var found = false
-        for (i, raw) in lines.enumerated() {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("#") { continue }
-            guard let eq = line.firstIndex(of: "=") else { continue }
-            let k = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
-            if k == key { lines[i] = "\(key)=\(value)"; found = true; break }
-        }
-        if !found { lines.append("\(key)=\(value)") }
-        // Always end with exactly one trailing newline — a config file with no
-        // final newline makes a downstream append concatenate onto the last
-        // key (which silently corrupted VD_HEIGHT + a new key once).
-        let body = lines.joined(separator: "\n")
-        let out = body.hasSuffix("\n") ? body : body + "\n"
+        let out = configTextSetting(text, key: key, value: value)
         try? out.write(to: configURL, atomically: true, encoding: .utf8)
     }
 
