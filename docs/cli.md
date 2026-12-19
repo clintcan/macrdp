@@ -133,15 +133,19 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   secondary click). 0 disables the idle trigger; the
                           #   per-connection reset still applies. Independent of
                           #   --map-ctrl-to-cmd.
-MACRDP_TCP_DROP_SECS=10   # config TCP_DROP_SECS: drop an RDP connection once
-                          #   its data has gone unacknowledged this long, and
-                          #   probe idle connections (TCP keepalive) to the same
-                          #   bound. macOS otherwise kept a dead connection for a
-                          #   minute or more after the network went away, with
-                          #   the shield up and lock-on-disconnect waiting. An
-                          #   outage longer than this ends the session (the client
-                          #   reconnects). 0 = macOS's own timing. Applies to TCP
-                          #   connections, not the relay socket's.
+MACRDP_TCP_DROP_SECS=10   # config TCP_DROP_SECS: drop an RDP connection after
+                          #   about this many seconds without hearing from the
+                          #   client (TCP keepalive, plus a limit on unacknowledged
+                          #   data, which can take a few seconds longer). Default:
+                          #   10 with --lock-on-disconnect, --shield-primary,
+                          #   --capture-primary or --detach-primary; off otherwise.
+                          #   macOS on its own can keep a dead connection for a
+                          #   minute or more after the network went away, with the
+                          #   shield up and lock-on-disconnect waiting. An outage
+                          #   longer than this ends the session, and not every
+                          #   client reconnects by itself. 0 = macOS's own timing;
+                          #   at most 3600. Applies to TCP connections, not the
+                          #   relay socket's.
 --no-client-resolution    # Don't adopt the resolution the client requests at
                           #   connect (the auto-adopt default). Auto-adopt
                           #   applies on the mirror-primary path when no

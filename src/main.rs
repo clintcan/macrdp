@@ -5009,13 +5009,19 @@ async fn async_main() -> Result<()> {
         username,
     );
     // How soon a connection whose network is gone is dropped (TCP_DROP_SECS).
-    let tcp_drop = tcp_drop::configured();
-    match tcp_drop {
-        Some(drop) => info!(
+    // On by default only where a dead connection holds up the Mac itself.
+    let tcp_drop = tcp_drop::configured(
+        args.lock_on_disconnect
+            || args.detach_primary
+            || args.capture_primary
+            || args.shield_primary,
+    );
+    if let Some(drop) = tcp_drop {
+        info!(
             secs = drop.as_secs(),
-            "connections whose network is gone are dropped after this long (TCP_DROP_SECS)"
-        ),
-        None => info!("TCP_DROP_SECS=0: connections keep macOS's own drop timing"),
+            "connections are dropped after about this long without hearing from the client \
+             (TCP_DROP_SECS)"
+        );
     }
     let mut relay_source = if args.relay_socket {
         let path = local_socket::app_support_path(relay_socket::SOCKET_NAME)
