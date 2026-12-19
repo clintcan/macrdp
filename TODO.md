@@ -77,12 +77,14 @@ then delete; promote a parked item to *In flight* when work actually starts.
   bug; on an all-wired setup a fixed bitrate avoids it. A live resize now restarts the controller at
   the configured bitrate (#411). That did not stop mstsc's protocol errors when its window moves
   between monitors: the low bitrate was a symptom (known-quirks, the 0xd06 note).
-- [ ] **mstsc 0xd06 after moving between monitors: is it the lossless text refinement?** Since
-  2026-12-18 20:14 UTC the mini runs with `LOSSLESS_TEXT=0` (backup `config.env.before-lossless-test`;
-  remove the line to restore). Keep moving the mstsc window between monitors for a few days; if no
-  decoder failure or reset appears, find what in the refinement breaks after a resize (`src/refine.rs`,
-  the refine integration in `src/h264.rs`), fix it, and turn it back on. A controller switch for
-  `LOSSLESS_TEXT` is missing too.
+- [ ] **mstsc 0xd06 after moving between monitors: confirm the ClearCodec sequence fix.** The
+  refinement restarted its sequence number at 0 on every ResetGraphics (each live resize), against
+  MS-RDPEGFX 2.2.4.1 (known-quirks, the 0xd06 note). The fix runs on the mini since 2026-12-19
+  10:46 UTC with lossless text back on (the `LOSSLESS_TEXT=0` test is over; config backup
+  `config.env.before-pr419`): 13 resizes clean so far. Keep using it for a few days; a
+  `GfxEventDecodingW2S1PduFailed` in Event Viewer or a 0xd06 drop ~40 s after a move would mean
+  it isn't the whole story. For certainty, debug logging for the refinement shows each frame sent
+  after a resize. A controller switch for `LOSSLESS_TEXT` is missing too.
 - [ ] **A library target (`src/lib.rs`) so other programs can embed macrdp** (capture, encoding,
   input, the auth guard), with the binary as one user of it. Not started.
 - [ ] **IronRDP:** #2663 (the RDPEUDP final ACK) awaits review. Upstream candidate: the public

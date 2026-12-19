@@ -589,7 +589,11 @@ pub struct Refine {
     last_encoded: bool,
     /// When to refine (or check again)
     due: Option<Instant>,
-    /// ClearCodec sequence number the client expects next
+    /// ClearCodec sequence number the client expects next. MS-RDPEGFX
+    /// 2.2.4.1: 0 for the first ClearCodec bitmap of the session, then one
+    /// more per bitmap, wrapping after 0xFF; nothing restarts it on a
+    /// ResetGraphics. So it counts the bitmaps actually sent, for the whole
+    /// graphics channel (a new connection has a new `Refine`).
     seq: u8,
     /// Refinement frame sent and not acknowledged yet, and when it was sent
     chunk_in_flight: Option<(u32, Instant)>,
@@ -665,8 +669,22 @@ impl Refine {
         self.dirty.mark_all();
     }
 
-    /// ResetGraphics went out: the client's ClearCodec counter is 0 again.
+    /// ResetGraphics went out: a frame taken before must not go out after it.
+    /// The ClearCodec sequence goes on (see `seq`). Until 0.19.3 it restarted
+    /// at 0 here, so after every live resize (which sends a ResetGraphics) the
+    /// next refinement was numbered 0 where the client expected the next
+    /// number. FreeRDP accepted it (its decoder takes any number after its own
+    /// reset); Windows mstsc failed to decode it (`GfxEventDecodingW2S1PduFailed`,
+    /// 0x80070057) about 40 s after a resize, when the screen went still and
+    /// the first refinement went out, then dropped the connection (0xd06).
     pub fn on_reset_graphics(&mut self) {
+        self.resets += 1;
+    }
+
+    /// The client re-advertised its capabilities, which restarts its graphics
+    /// pipeline (it drops its surfaces). Its ClearCodec decoder is taken to
+    /// start over too, as at the start of a session.
+    pub fn on_pipeline_restart(&mut self) {
         self.resets += 1;
         self.seq = 0;
     }
@@ -846,13 +864,24 @@ impl Refine {
         self.seq
     }
 
-    /// A refinement frame `frame_id` with `count` bitmaps was queued.
-    pub fn on_chunk_queued(&mut self, frame_id: u32, count: usize, now: Instant) {
-        self.seq = self.seq.wrapping_add(count as u8);
+    /// A refinement frame `frame_id` was taken from the pipeline (to be sent
+    /// once compressed). The sequence moves on only when it is sent
+    /// ([`Self::on_chunk_sent`]): a frame dropped before that (its surface was
+    /// reset) never reaches the client.
+    pub fn on_chunk_queued(&mut self, frame_id: u32, now: Instant) {
         self.chunk_in_flight = Some((frame_id, now));
         self.clear_ids.push_back(frame_id);
         while self.clear_ids.len() > 16 {
             self.clear_ids.pop_front();
+        }
+    }
+
+    /// A refinement frame numbered from `first_seq`, with `count` bitmaps,
+    /// went out. Ignored when the sequence was restarted since it was taken
+    /// (such a frame is dropped before it is sent anyway).
+    pub fn on_chunk_sent(&mut self, first_seq: u8, count: usize) {
+        if self.seq == first_seq {
+            self.seq = first_seq.wrapping_add(count as u8);
         }
     }
 
@@ -1425,6 +1454,7 @@ mod tests {
         for reset in [
             Refine::drop_jobs as fn(&mut Refine),
             Refine::on_reset_graphics,
+            Refine::on_pipeline_restart,
             Refine::on_new_encoder,
             |r: &mut Refine| r.on_new_surface(128, 64),
             |r: &mut Refine| r.on_new_surface(256, 64),
@@ -1458,7 +1488,8 @@ mod tests {
     fn new_surface_and_size_start_over() {
         let mut r = Refine::new(128, 64);
         r.on_encoded(0, Regions::Whole);
-        r.on_chunk_queued(9, 3, Instant::now());
+        r.on_chunk_queued(9, Instant::now());
+        r.on_chunk_sent(0, 3);
         r.on_new_surface(128, 64);
         assert!(matches!(r.regions(false), Some(Regions::Whole)));
         assert!(matches!(r.take_regions(0), Regions::Whole));
@@ -1470,7 +1501,43 @@ mod tests {
         let f = frame(64, 64, 0);
         cap(&mut r, Some(&f), &f, 64, 64);
         assert!(matches!(r.regions(false), Some(Regions::Whole)));
+    }
+
+    /// MS-RDPEGFX 2.2.4.1: the sequence runs for the whole session, so a
+    /// ResetGraphics (every live resize sends one) doesn't restart it; mstsc
+    /// failed to decode a refinement numbered 0 after a resize. A pipeline
+    /// restart (capabilities re-advertised) does.
+    #[test]
+    fn the_sequence_survives_reset_graphics_and_restarts_with_the_pipeline() {
+        let mut r = Refine::new(128, 64);
+        r.on_chunk_sent(0, 5);
         r.on_reset_graphics();
+        r.on_new_surface(256, 64);
+        r.on_new_encoder();
+        r.drop_jobs();
+        assert_eq!(r.next_seq(), 5);
+        r.on_pipeline_restart();
+        assert_eq!(r.next_seq(), 0);
+    }
+
+    /// A frame taken and then dropped (its surface was reset) never reaches
+    /// the client, so it doesn't move the sequence.
+    #[test]
+    fn only_frames_sent_move_the_sequence() {
+        let mut r = Refine::new(128, 64);
+        let now = Instant::now();
+        let first = r.next_seq();
+        r.on_chunk_queued(1, now);
+        assert_eq!(r.next_seq(), first, "taken, not sent yet");
+        r.drop_jobs(); // dropped: never sent
+        let first = r.next_seq();
+        r.on_chunk_queued(2, now);
+        r.on_chunk_sent(first, 4);
+        assert_eq!(r.next_seq(), 4);
+        // A frame taken before a pipeline restart and sent late is ignored.
+        r.on_chunk_queued(3, now);
+        r.on_pipeline_restart();
+        r.on_chunk_sent(4, 2);
         assert_eq!(r.next_seq(), 0);
     }
 
@@ -1478,8 +1545,10 @@ mod tests {
     fn sequence_numbers_follow_the_bitmaps_sent() {
         let mut r = Refine::new(128, 64);
         let now = Instant::now();
-        r.on_chunk_queued(1, 255, now);
-        r.on_chunk_queued(2, 2, now);
+        r.on_chunk_queued(1, now);
+        r.on_chunk_sent(0, 255);
+        r.on_chunk_queued(2, now);
+        r.on_chunk_sent(255, 2);
         assert_eq!(r.next_seq(), 1);
         assert!(r.is_refine_frame(1) && r.is_refine_frame(2) && !r.is_refine_frame(3));
     }
@@ -1513,7 +1582,7 @@ mod tests {
         assert_eq!(r.gate(true, true, 1, t0), RefineGate::Wait);
         assert_eq!(r.gate(true, true, 0, t0), RefineGate::Go);
         // One refinement frame at a time.
-        r.on_chunk_queued(10, 1, t0);
+        r.on_chunk_queued(10, t0);
         assert_eq!(r.gate(true, true, 0, t0), RefineGate::Wait);
         // An ack of an older frame does not free it; of it or later does.
         r.on_ack(9, false);
@@ -1521,10 +1590,10 @@ mod tests {
         r.on_ack(11, false);
         assert_eq!(r.gate(true, true, 0, t0), RefineGate::Go);
         // Suspended acks, or no ack in time.
-        r.on_chunk_queued(12, 1, t0);
+        r.on_chunk_queued(12, t0);
         r.on_ack(0, true);
         assert_eq!(r.gate(true, true, 0, t0), RefineGate::Go);
-        r.on_chunk_queued(13, 1, t0);
+        r.on_chunk_queued(13, t0);
         assert_eq!(
             r.gate(true, true, 0, t0 + REFINE_ACK_TIMEOUT),
             RefineGate::Go
