@@ -43,6 +43,7 @@ mod local_socket;
 mod lock_activity;
 mod logging;
 mod main_display;
+mod mirror_watch;
 mod monitor_layout;
 mod multi_monitor;
 mod multitransport;
@@ -2318,33 +2319,6 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
     // guard was installed. None: nothing to undo.
     on_flap: Option<fn()>,
 ) {
-    // While a client is connected, keep the virtual display out of a mirror
-    // set. Opening a MacBook's lid mid-session can make it a hardware mirror
-    // of the built-in panel, which turns the remote picture black (seen live
-    // 2026-12-17); un-mirroring brings it back. Capture start does the same
-    // for a new connection; this covers a lid opened during one.
-    {
-        let count = tracker.count.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
-            loop {
-                tick.tick().await;
-                if count.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-                    continue;
-                }
-                let id = virtual_display::current_id(vd_id);
-                match tokio::task::spawn_blocking(move || virtual_display::unmirror_display(id))
-                    .await
-                {
-                    Ok(Err(e)) => {
-                        warn!(label, error = ?e, "un-mirroring the virtual display failed")
-                    }
-                    Err(e) => warn!(label, error = ?e, "the un-mirror check panicked"),
-                    Ok(Ok(_)) => {}
-                }
-            }
-        });
-    }
     tokio::spawn(async move {
         use std::sync::atomic::Ordering;
         use std::time::{Duration, Instant};
@@ -2542,12 +2516,13 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                         drop(ovr);
                         installed_at = None;
                         info!(label, "last RDP client disconnected");
-                        // If a connection un-mirrored the virtual display
-                        // (it had become a mirror of the built-in panel when
-                        // the lid opened), mirror it back so the panel is main
-                        // again: macOS draws the lock screen on the main
-                        // display, and the lock below must land where it can
-                        // be seen.
+                        // If the virtual display was un-mirrored (it had
+                        // become a mirror of the built-in panel when the lid
+                        // opened), mirror it back so the panel is main again:
+                        // macOS draws the lock screen on the main display, and
+                        // the lock below must land where it can be seen. After
+                        // the drop, which may have set a mirror of its own.
+                        // Without an overlay, mirror_watch does this.
                         virtual_display::restore_unmirrored(vd_id);
 
                         // #168: on --detach-primary, macOS 26.x can't re-enable
@@ -4096,6 +4071,10 @@ async fn async_main() -> Result<()> {
             None
         };
 
+    if let Some(vd) = &virtual_display {
+        mirror_watch::spawn(Arc::clone(vd), session_tracker.clone());
+    }
+
     // --detach-primary / --capture-primary are lazy: the headless
     // mechanism is only engaged once a client actually connects. A
     // session-transition watcher installs the corresponding RAII
@@ -4580,12 +4559,9 @@ async fn async_main() -> Result<()> {
         cursor_scale: args.cursor_scale,
         // Only attach the tracker when the watchdog needs it. Saves
         // a useless atomic increment/decrement per session otherwise.
-        // Headless modes, and plain --virtual-display with
-        // --restore-windows-on-disconnect, count sessions for their watcher.
-        session_tracker: (headless
-            || (args.virtual_display
-                && (args.restore_windows_on_disconnect || args.main_display_while_connected)))
-            .then(|| session_tracker.clone()),
+        // Every --virtual-display mode counts sessions: for its overlay or
+        // windows watcher if it has one, and for mirror_watch.
+        session_tracker: args.virtual_display.then(|| session_tracker.clone()),
         headless,
         #[cfg(target_os = "macos")]
         gfx: gfx.clone(),

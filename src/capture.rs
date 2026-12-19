@@ -609,8 +609,8 @@ pub struct CaptureDisplay {
     /// A headless mode (--detach-primary / --capture-primary /
     /// --shield-primary) is on: the virtual display is the only visible one,
     /// so it is re-anchored as main and windows are gathered after a re-mode.
-    /// Not implied by `session_tracker`, which plain --virtual-display also
-    /// has with --restore-windows-on-disconnect.
+    /// Not implied by `session_tracker`, which every --virtual-display
+    /// session has.
     pub headless: bool,
     /// EGFX/H.264 frame sink (macOS-only, off with `--no-h264`). When
     /// `Some`, every captured SCK frame is submitted to the H.264 encoder; once
@@ -1406,10 +1406,11 @@ impl CaptureDisplay {
                 );
             }
             // A mirrored vd is online but invisible to ScreenCaptureKit.
-            let unmirrored = vd.unmirror().unwrap_or_else(|e| {
+            if let Err(e) = vd.unmirror() {
                 tracing::warn!(error = ?e, "un-mirroring the virtual display failed");
-                false
-            });
+            }
+            // Also true when mirror_watch un-mirrored it since the last look.
+            let unmirrored = vd.take_unmirrored();
             moved || unmirrored
         });
         match resolved {
