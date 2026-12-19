@@ -2781,7 +2781,7 @@ impl Gfx {
             if !ctx.is_ready {
                 return Ok(false); // channel not negotiated yet (or non-EGFX client)
             }
-            if !ctx.client_supports_avc {
+            if !ctx.client_supports_avc && ctx.progressive_allowed {
                 // Once confirmed we must stay on EGFX, even for an empty
                 // diff, an invalid buffer, or a congested connection.
                 let FrameInput::Bgra { bgra, stride, .. } = &frame else {
@@ -4311,7 +4311,7 @@ impl Gfx {
         let Some(ctx) = guard.as_mut() else {
             return false;
         };
-        if !ctx.is_ready || ctx.client_supports_avc {
+        if !ctx.is_ready || ctx.client_supports_avc || !ctx.progressive_allowed {
             return false;
         }
         ctx.need_keyframe |= resumed;
@@ -4325,7 +4325,7 @@ impl Gfx {
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|ctx| ctx.is_ready && !ctx.client_supports_avc)
+            .is_some_and(|ctx| ctx.is_ready && !ctx.client_supports_avc && ctx.progressive_allowed)
     }
 
     /// Whether this connection's graphics pipeline is up.
@@ -5100,8 +5100,10 @@ impl GraphicsPipelineHandler for GfxHandler {
         let Some(ctx) = guard.as_mut() else {
             return true;
         };
-        // The confirmed set wins over AVC flags in lower-priority sets.
-        if !matches!(negotiated, CapabilitySet::V10_1) {
+        // The AVC-only path accepts a positive signal in any advertised
+        // set. Only opt-in sessions choose between codecs using the
+        // negotiated set. V10.1 carries no AVC flag of its own.
+        if ctx.progressive_allowed && !matches!(negotiated, CapabilitySet::V10_1) {
             ctx.client_supports_avc &= caps_indicate_avc(std::slice::from_ref(negotiated));
         }
         if ctx.client_supports_avc
@@ -9025,6 +9027,38 @@ mod tests {
         assert!(!handler.accept_capabilities(&caps));
         assert!(!gfx.progressive_active());
         assert!(!gfx.pipeline_ready());
+    }
+
+    #[test]
+    fn progressive_off_preserves_avc_from_a_lower_capability_set() {
+        let gfx = gfx_with_context();
+        let mut handler = gfx.handler();
+        let negotiated = CapabilitySet::V10_4 {
+            flags: CapabilitiesV104Flags::AVC_DISABLED,
+        };
+        {
+            let mut guard = gfx.ctx.lock().unwrap();
+            let ctx = guard.as_mut().unwrap();
+            assert!(!ctx.progressive_allowed);
+            ctx.client_supports_avc = caps_indicate_avc(&[negotiated.clone(), avc_ready()]);
+        }
+        assert!(handler.accept_capabilities(&negotiated));
+        handler.on_ready(&negotiated);
+        assert!(gfx.pipeline_ready());
+        assert!(!gfx.egfx_declined());
+        assert!(!gfx.progressive_active());
+        assert!(!gfx.progressive_repaint_pending(true));
+        assert!(gfx.ctx.lock().unwrap().as_ref().unwrap().client_supports_avc);
+    }
+
+    #[test]
+    fn ready_without_avc_does_not_enable_progressive_by_itself() {
+        // During a re-advertisement the old ready bit can outlive the
+        // client's previous AVC signal until accept_capabilities runs.
+        let gfx = gfx_with_context();
+        gfx.ctx.lock().unwrap().as_mut().unwrap().is_ready = true;
+        assert!(!gfx.progressive_active());
+        assert!(!gfx.progressive_repaint_pending(true));
     }
 
     #[test]

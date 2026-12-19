@@ -217,8 +217,8 @@ clients a normal one (see [Configuration](configuration.md)).
 - **RemoteFX Progressive for clients without H.264** sends compressed tiles over TCP for
   compatible single-screen sessions. It is off by default. Turn it on to try reducing
   bandwidth at the cost of potentially softer text. Leave *Move video onto UDP* off.
-- **Bitrate** sets the H.264 target. With **Adaptive bitrate** on, macrdp can lower it when
-  the network gets congested and raise it again when it clears. Progressive uses this value
+- **Bitrate** sets the H.264 target. With **Adaptive bitrate** on, this is the ceiling.
+  macrdp reduces the bitrate under congestion and raises it as the network recovers. Progressive uses this value
   to space out updates and can exceed it during large redraws. Legacy bitmaps ignore it.
 - **Sharp text**: when the screen is still, macrdp sends text and interface details again
   without compression, so they look crisp instead of slightly blurred. Leave it on; it works with
