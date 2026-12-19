@@ -17,6 +17,9 @@ struct PermissionSnapshot: Codable, Equatable {
     var idleApply: Bool? = nil
     var restartDeferred: Bool? = nil
     var captureRetryPending: Bool? = nil
+    // New servers report accessibility=false when AX trust alone is
+    // insufficient to post global events. Older reports omit the detail.
+    var inputRestricted: Bool? = nil
 
     func pendingRestart(_ action: PermissionAction) -> Bool {
         switch action {
@@ -24,6 +27,47 @@ struct PermissionSnapshot: Codable, Equatable {
         case .screen: return screen && (screenRestartNeeded ?? restartNeeded)
         case .accessibility: return accessibility && (accessibilityRestartNeeded ?? restartNeeded)
         }
+    }
+}
+
+/// The server action and the privacy pane identifier still refer to
+/// Accessibility on all three generations. Resolve titles at display time
+/// so changing the controller language also updates an open guide.
+enum PermissionLayout {
+    case classic, deviceControl, protectionOverride
+
+    init(_ version: OperatingSystemVersion) {
+        switch (version.majorVersion, version.minorVersion) {
+        case (..<27, _): self = .classic
+        case (27, ..<3): self = .deviceControl
+        default: self = .protectionOverride
+        }
+    }
+
+    static let current = Self(ProcessInfo.processInfo.operatingSystemVersion)
+    var supportsDrag: Bool { self != .protectionOverride }
+
+    var inputTitle: String {
+        switch self {
+        case .classic: return L("Accessibility")
+        case .deviceControl: return L("Device Control and Data Access")
+        case .protectionOverride: return L("System & App Protection Override")
+        }
+    }
+
+    var screenTitle: String {
+        self == .classic ? L("Screen Recording") : L("Screen & System Audio Recording")
+    }
+
+    var addHint: String {
+        supportsDrag
+            ? L("Open each pane below. Drag this icon into its list or use + to add macrdp.app, then turn on the switch.")
+            : L("In Privacy & Security, turn on macrdp. If it’s missing, click + and select macrdp.app. The controller needs no access.")
+    }
+
+    func showsSteps(for action: PermissionAction, report: PermissionSnapshot?) -> Bool {
+        self == .protectionOverride && action == .accessibility &&
+            (report?.accessibility != true || report?.freshCheckFailed == true || report?.inputRestricted == nil)
     }
 }
 
@@ -38,6 +82,17 @@ enum PermissionAction: String, Codable {
         case .accessibility: pane = "Privacy_Accessibility"
         }
         return URL(string: "x-apple.systempreferences:com.apple.preference.security?" + pane)
+    }
+
+    // Pane URLs are best effort. Keep the manual path visible even when
+    // the system accepts a link but opens the wrong page.
+    func openPane(using open: (URL) -> Bool) -> Bool {
+        guard let url = privacyURL else { return false }
+        if open(url) { return true }
+        if let privacy = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension") {
+            _ = open(privacy)
+        }
+        return false
     }
 }
 

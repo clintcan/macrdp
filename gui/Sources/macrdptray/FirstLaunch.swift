@@ -122,26 +122,42 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 final class SetupModel: ObservableObject {
     unowned let controller: AppController
     let store: PermissionStore
+    let layout: PermissionLayout
     @Published var appURL: URL?
     @Published var pid: Int?
     @Published var authBlocked = false
     @Published var snapshot: PermissionSnapshot?
     enum Notice: Equatable {
-        case unavailable, timedOut, settingsUnavailable
+        case unavailable, timedOut, settingsUnavailable(PermissionAction)
 
-        var message: String {
+        func message(layout: PermissionLayout) -> String {
             switch self {
-            case .settingsUnavailable:
-                return L("Open System Settings → Privacy & Security manually and enable macrdp.")
+            case .settingsUnavailable(let action):
+                return L("Open Privacy & Security → %@ manually.",
+                         action == .screen ? layout.screenTitle : layout.inputTitle)
             case .unavailable: return L("Check that the server is running and try again.")
             case .timedOut: return L("Still waiting for the server. Check for a macOS prompt and try again.")
             }
         }
     }
     @Published private var notice: Notice?
+    private var needsManualNavigation: Bool {
+        if case .settingsUnavailable = notice { return true }
+        return false
+    }
     var checkFailed: Bool { snapshot?.freshCheckFailed == true }
+    var inputRestricted: Bool { snapshot?.inputRestricted == true && !checkFailed }
+    var inputUnverified: Bool {
+        layout == .protectionOverride && snapshot?.accessibility == true && snapshot?.inputRestricted == nil
+    }
+    // A single user action can put the server in Recently Requested and
+    // open the pane. Keep manual navigation available during a silent check.
+    var offersInputSetup: Bool {
+        layout == .protectionOverride && running && snapshot?.pid == pid &&
+            snapshot?.accessibility == false && !inputRestricted && !checkFailed
+    }
     var note: String? {
-        if let notice { return notice.message }
+        if let notice { return notice.message(layout: layout) }
         if checkFailed && !waiting {
             return L("Couldn’t verify the new permissions. Check again or restart the server when you can disconnect.")
         }
@@ -188,7 +204,7 @@ final class SetupModel: ObservableObject {
             request(.apply)
             return
         }
-        if granted && !needsRestart && !checkFailed && !apply && report.captureRetryPending != true {
+        if granted && !inputUnverified && !needsRestart && !checkFailed && !apply && report.captureRetryPending != true {
             if automaticGuide && controller.setupWindowController != nil {
                 showConnection()
             }
@@ -200,8 +216,9 @@ final class SetupModel: ObservableObject {
         }
     }
 
-    init(controller: AppController) {
+    init(controller: AppController, layout: PermissionLayout = .current) {
         self.controller = controller
+        self.layout = layout
         self.store = PermissionStore(directory: controller.configURL.deletingLastPathComponent())
     }
 
@@ -209,6 +226,12 @@ final class SetupModel: ObservableObject {
         if let note { return note }
         if snapshot?.captureRetryPending == true {
             return L("Screen Recording will be verified on the next connection.")
+        }
+        if inputRestricted {
+            return L("Global keyboard and mouse input is restricted. Review the access granted to macrdp.app.")
+        }
+        if inputUnverified && !needsRestart {
+            return L("The server can’t verify global input. If the keyboard or mouse doesn’t work, review the scope in System Settings.")
         }
         if running, let report = snapshot, report.idleApply != true, needsRestart || !granted {
             return L("Automatic restart is unavailable. Restart the server manually after granting both permissions.")
@@ -251,6 +274,9 @@ final class SetupModel: ObservableObject {
             if status?.restartNeeded != true { waitingForDisconnect = false }
             verifiedPID = nil
             snapshot = status
+            if !layout.showsSteps(for: .accessibility, report: status) {
+                controller.inputPanel?.close()
+            }
         }
         if let status, queue.id == status.requestID {
             complete(status.requestID)
@@ -261,6 +287,7 @@ final class SetupModel: ObservableObject {
         // Keep the in-flight ID until it is acknowledged. Reopening a
         // window must not overwrite a manual request in the server inbox.
         awaitingSettings = false
+        controller.inputPanel?.close()
         notice = nil
     }
 
@@ -272,7 +299,7 @@ final class SetupModel: ObservableObject {
         case .check: return true
         case .apply: return snapshot.idleApply == true && granted && needsRestart && !checkFailed && snapshot.captureRetryPending != true
         case .screen: return !snapshot.screen && !checkFailed
-        case .accessibility: return !snapshot.accessibility && !checkFailed
+        case .accessibility: return !snapshot.accessibility && !inputRestricted && !checkFailed
         }
     }
 
@@ -289,7 +316,7 @@ final class SetupModel: ObservableObject {
             applyingID = action == .apply ? id : nil
             if action == .apply, let pid { flow.attemptedRestart(pid: pid, now: Date()) }
             queue.begin(id)
-            notice = nil
+            if !needsManualNavigation { notice = nil }
             deadline = Date().addingTimeInterval(10)
             poll(id)
         } catch {
@@ -313,7 +340,9 @@ final class SetupModel: ObservableObject {
             if nextCheck <= Date() { nextCheck = Date().addingTimeInterval(4) }
             DispatchQueue.main.async { [weak self] in self?.monitor() }
         }
-        if notice != .settingsUnavailable { notice = timedOut ? .timedOut : nil }
+        if !needsManualNavigation || granted {
+            notice = timedOut ? .timedOut : nil
+        }
         // Returning to the app before the prompt is acknowledged must still
         // cause one new, silent observation. Never replay the original action.
         if followUp && controller.showsPermissions {
@@ -335,22 +364,24 @@ final class SetupModel: ObservableObject {
     }
 
     func openPrivacy(_ action: PermissionAction) {
-        guard let url = action.privacyURL else { return }
+        guard action.privacyURL != nil else { return }
         awaitingSettings = true
-        controller.setupWindowController?.leaveIconVisible()
-        if NSWorkspace.shared.open(url) {
-            if notice == .settingsUnavailable { notice = nil }
+        controller.inputPanel?.close()
+        if layout.supportsDrag { controller.setupWindowController?.leaveIconVisible() }
+        if layout.showsSteps(for: action, report: snapshot) {
+            controller.inputPanel = InputSetupPanel(model: self)
+        }
+        if action.openPane(using: { NSWorkspace.shared.open($0) }) {
+            if needsManualNavigation { notice = nil }
         } else {
-            notice = .settingsUnavailable
-            if let privacy = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy") {
-                NSWorkspace.shared.open(privacy)
-            }
+            notice = .settingsUnavailable(action)
         }
     }
 
     func returnedFromSettings() {
         guard awaitingSettings else { return }
         awaitingSettings = false
+        controller.inputPanel?.close()
         request(.check)
     }
 

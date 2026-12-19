@@ -116,7 +116,8 @@ extension ScreenshotRenderer {
             }
             for (name, choice, active, dark) in cases {
                 language.preview(choice)
-                let model = SetupModel(controller: controller)
+                // Keep the historical manual screenshot reproducible on newer hosts.
+                let model = SetupModel(controller: controller, layout: .classic)
                 model.appURL = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("macrdp.app")
                 if active {
                     model.pid = 42
@@ -130,6 +131,8 @@ extension ScreenshotRenderer {
                 if name == "pending-restart" { continue }
                 if active && name != "permissions" {
                     try save(AboutView(loaded: true, pid: 42), to: output.appendingPathComponent("about-\(name).png"), dark: dark)
+                    try inputSamples(controller: controller, appURL: model.appURL, output: output,
+                                     choice: choice, dark: dark)
                 }
                 if active && name != "permissions" && !dark {
                     // Display uses only the sample draft, with no account checks or subprocesses.
@@ -144,6 +147,32 @@ extension ScreenshotRenderer {
             return 1
         }
         return 0
+    }
+
+    // Render all three generations on any runner, including a grant that
+    // allows AX but still prevents the server from posting global input.
+    private static func inputSamples(controller: AppController, appURL: URL?, output: URL,
+                                     choice: Language, dark: Bool) throws {
+        let tag = (dark ? "dark-" : "") + choice.rawValue
+        for (name, layout): (String, PermissionLayout) in [
+            ("device-control", .deviceControl), ("override", .protectionOverride),
+            ("limited", .protectionOverride), ("restart", .protectionOverride)
+        ] {
+            let model = SetupModel(controller: controller, layout: layout)
+            model.appURL = appURL
+            model.pid = 42
+            let pending = name == "restart"
+            model.snapshot = PermissionSnapshot(pid: 42, screen: name != "device-control",
+                                                accessibility: pending, checkedAt: 1, requestID: "",
+                                                restartNeeded: pending, screenRestartNeeded: false,
+                                                accessibilityRestartNeeded: pending, idleApply: true,
+                                                inputRestricted: name == "limited")
+            try save(SetupGuide(model: model), to: output.appendingPathComponent("setup-\(name)-\(tag).png"), dark: dark)
+            if layout.showsSteps(for: .accessibility, report: model.snapshot) {
+                try save(InputSetupSteps(model: model),
+                         to: output.appendingPathComponent("steps-\(name)-\(tag).png"), dark: dark)
+            }
+        }
     }
 
     private static func save<V: View>(_ view: V, to destination: URL, dark: Bool) throws {
