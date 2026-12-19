@@ -3400,6 +3400,7 @@ const BRIDGED_ON_OFF_KEYS: &[&str] = &[
     "CAMERA_DUMP",
     "CONN_GUARD",
     "DETACH_RESTART_ON_STUCK",
+    "ENABLE_PROGRESSIVE",
     "GUARD_EXEMPT_LOOPBACK",
     "HEALTH_CHECK",
     "MACRDP_AUDIT_JSON",
@@ -3455,6 +3456,7 @@ const CONFIG_KEYS: &[&str] = &[
     "ENABLE_LOSSY_AUDIO",
     "ENABLE_MAC_POINTER_MOVES",
     "ENABLE_MICROPHONE_REDIRECTION",
+    "ENABLE_PROGRESSIVE",
     "ENABLE_SMARTCARD_REDIRECTION",
     "ENABLE_UDP_MULTITRANSPORT",
     "ENABLE_USB_REDIRECTION",
@@ -4717,7 +4719,7 @@ async fn async_main() -> Result<()> {
         // One BGRA capture, one reliable graphics stream. Never confirm a
         // codec on a capture path that cannot supply it.
         .with_progressive(
-            multitransport::env_truthy("MACRDP_ENABLE_PROGRESSIVE")
+            config_bool::env("MACRDP_ENABLE_PROGRESSIVE", false)
                 && !args.multi_monitor
                 && !args.capture_nv12
                 && !args.udp_migrate_egfx
@@ -6080,6 +6082,16 @@ mod config_tests {
         assert!(!args.no_lossless_text, "an unknown value means the default");
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains("LOSSLESS_TEXT=2"), "{notes:?}");
+    }
+
+    #[test]
+    fn invalid_progressive_setting_is_not_an_opt_in() {
+        let path = write_temp("progressive", "ENABLE_PROGRESSIVE=maybe\n");
+        let (_, notes) = args_from_config_with_notes(&path).unwrap();
+        fs::remove_file(&path).ok();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("ENABLE_PROGRESSIVE=maybe"), "{notes:?}");
+        assert!(notes[0].contains("neither on nor off"), "{notes:?}");
     }
 
     #[test]
