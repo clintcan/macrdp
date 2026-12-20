@@ -19,8 +19,9 @@ then delete; promote a parked item to *In flight* when work actually starts.
   of only patch releases (v0.19.x) in real use; (2) the compatibility promise, drafted in
   `docs/compatibility.md`, plus its "Before 1.0" list: done (unknown-key warnings and the
   deprecation mechanism, #410/#412); (3) a copy on the client no longer aborts a file paste in
-  progress: fixed by naming the file list's lock in every request, to verify live on mstsc (copy a
-  large file on the client, paste on the Mac, copy something else on the client mid-paste). Also
+  progress: done (#422), live-verified 2026-12-20 on the mini with Windows 11 mstsc: a 408 MB file
+  pasted while a new copy was made on the client finished 40 s after that copy, byte-exact (SHA-256
+  matched the original). Also
   before 1.0: a 48 h soak of the release candidate (the last was v0.11.2), and ideally the two
   advisories published.
 - [ ] **The 2026-12-16 mini freeze: follow-up.** Root cause likely, not proven: the server runs on the
