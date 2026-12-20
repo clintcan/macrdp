@@ -224,7 +224,9 @@ weeks, once these hold:
    macrdp doesn't do yet (a startup warning for unknown `config.env` keys, and a way to
    deprecate a key or flag), listed there under "Before 1.0".
 3. **A copy on the client no longer aborts a file paste in progress** — the one
-   paste problem a typical user hits.
+   paste problem a typical user hits. **Fix (2026-12-20):** every file-contents request now
+   names the lock on the list it reads from; before, a new copy on the client redirected the
+   rest of a paste to the new clipboard. To verify live on mstsc.
 
 Not gates: an outside security review (valuable follow-up; anything it finds ships as
 1.0.x) and auto-update (Tier 3).
