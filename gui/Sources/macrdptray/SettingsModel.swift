@@ -37,6 +37,20 @@ final class SettingsModel: ObservableObject {
         self.controller = controller
         self.saved = sample
         self.draft = sample
+        self.isSample = true
+    }
+
+    /// Drawn from a sample (`--render-screenshots`): what's installed on this
+    /// Mac isn't shown, so the manual's images don't depend on the Mac they
+    /// were made on.
+    private(set) var isSample = false
+
+    var smartcardHandlerStatus: AppController.SmartcardHandlerStatus {
+        isSample ? .notInstalled : controller.smartcardHandlerStatus()
+    }
+
+    var micDriverStatus: AppController.MicDriverStatus {
+        isSample ? .notInstalled : controller.micDriverStatus()
     }
 
     init(controller: AppController) {

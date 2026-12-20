@@ -84,7 +84,7 @@ then delete; promote a parked item to *In flight* when work actually starts.
   `config.env.before-pr419`): 13 resizes clean so far. Keep using it for a few days; a
   `GfxEventDecodingW2S1PduFailed` in Event Viewer or a 0xd06 drop ~40 s after a move would mean
   it isn't the whole story. For certainty, debug logging for the refinement shows each frame sent
-  after a resize. A controller switch for `LOSSLESS_TEXT` is missing too.
+  after a resize. The controller has a switch for it now (Settings › Media › Sharp text).
 - [ ] **A library target (`src/lib.rs`) so other programs can embed macrdp** (capture, encoding,
   input, the auth guard), with the binary as one user of it. Not started.
 - [ ] **IronRDP:** #2663 (the RDPEUDP final ACK) awaits review. Upstream candidate: the public
