@@ -1561,6 +1561,7 @@ impl CliprdrBackend for MacCliprdrBackend {
                         size: f.file_size,
                         is_dir,
                         relative_path: f.relative_path.clone(),
+                        clip_data_id,
                     }
                 })
                 .collect();
