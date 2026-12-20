@@ -338,6 +338,12 @@ private struct VideoTab: View {
                     .font(.caption).foregroundColor(.secondary)
             }
             Section {
+                Toggle(L("Sharp text"), isOn: model.boolBinding("LOSSLESS_TEXT", default: true))
+                    .disabled(!model.bool("ENABLE_H264", default: true))
+                Text(L("When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions."))
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            Section {
                 Toggle(L("HiDPI capture (Retina pixels)"), isOn: model.boolBinding("HIDPI"))
                 Text(L("Captures the primary display at backing (Retina) resolution — crisper, ~4× the pixels. Best with H.264 and a fast client; mstsc can feel laggy at HiDPI."))
                     .font(.caption).foregroundColor(.secondary)
@@ -527,7 +533,7 @@ private struct RedirectionTab: View {
             Section(L("Smart card")) {
                 let status: AppController.SmartcardHandlerStatus = {
                     _ = scardRefresh
-                    return model.controller.smartcardHandlerStatus()
+                    return model.smartcardHandlerStatus
                 }()
                 Toggle(L("Smart-card redirection"), isOn: model.boolBinding("ENABLE_SMARTCARD_REDIRECTION"))
                 Button(status == .updateRequired ? L("Update smart-card handler…")
@@ -553,7 +559,7 @@ private struct RedirectionTab: View {
             Section(L("Microphone")) {
                 let status: AppController.MicDriverStatus = {
                     _ = micRefresh
-                    return model.controller.micDriverStatus()
+                    return model.micDriverStatus
                 }()
                 Toggle(L("Microphone redirection"), isOn: model.boolBinding("ENABLE_MICROPHONE_REDIRECTION"))
                 HStack {

@@ -110,4 +110,16 @@ final class ConfigTextTests: XCTestCase {
         // As read from a file, quotes and a trailing comment removed.
         XCTAssertEqual(src(parseConfigText("PASSWORD_FILE=\"/p/pw\"  # mine\n")), .file(path: "/p/pw"))
     }
+
+    /// The manual's screenshots come from a sample: they don't show what's
+    /// installed on the Mac that renders them.
+    func testScreenshotSampleShowsNothingInstalled() {
+        let sample = SettingsModel(controller: AppController(), sample: [:])
+        XCTAssertEqual(sample.micDriverStatus, .notInstalled)
+        XCTAssertEqual(sample.smartcardHandlerStatus, .notInstalled)
+        // Sharp text is on unless LOSSLESS_TEXT turns it off, as on the server.
+        XCTAssertTrue(sample.bool("LOSSLESS_TEXT", default: true))
+        XCTAssertFalse(SettingsModel(controller: AppController(), sample: ["LOSSLESS_TEXT": "0"])
+            .bool("LOSSLESS_TEXT", default: true))
+    }
 }

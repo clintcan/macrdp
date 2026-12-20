@@ -313,3 +313,5 @@
 "The server reads the password from %@ (PASSWORD_FILE). RDP clients sign in with your Mac account." = "服务器从 %@ (PASSWORD_FILE) 读取密码。RDP 客户端使用你的 Mac 账户登录。";
 "PASSWORD_FILE and USE_KEYCHAIN=1 are both set, so the server won't start. Set USE_KEYCHAIN=0 in config.env to use the file." = "PASSWORD_FILE 和 USE_KEYCHAIN=1 同时设置，服务器不会启动。要使用该文件，请在 config.env 中设置 USE_KEYCHAIN=0。";
 "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "服务器不从钥匙串读取密码 (USE_KEYCHAIN=0)。";
+"Sharp text" = "清晰文字";
+"When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "屏幕静止时，以无损方式重新发送文字和界面细节，使其清晰而不模糊。仅限 H.264；仅限单显示器会话。";

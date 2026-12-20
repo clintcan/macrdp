@@ -212,6 +212,9 @@ clients a normal one (see [Configuration](configuration.md)).
 - **Bitrate**: the most video data per second. With **Adaptive bitrate** on, macrdp lowers it
   when the network gets congested and raises it again when it clears; leave that on, especially
   over a VPN.
+- **Sharp text**: when the screen is still, macrdp sends text and interface details again
+  without compression, so they look crisp instead of slightly blurred. Leave it on; it works with
+  H.264 and in one-monitor sessions. (Config key `LOSSLESS_TEXT`.)
 - **HiDPI capture**: for the Mac's *physical* screen only (without the virtual display): sends its
   full Retina resolution.
 - **AAC audio**: compresses the sound (about 11× less data) at the cost of ~40–50 ms more delay.

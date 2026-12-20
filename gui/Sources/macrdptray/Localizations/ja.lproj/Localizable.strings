@@ -313,3 +313,5 @@
 "The server reads the password from %@ (PASSWORD_FILE). RDP clients sign in with your Mac account." = "サーバーはパスワードを %@ (PASSWORD_FILE) から読み込みます。RDP クライアントは Mac のアカウントでログインします。";
 "PASSWORD_FILE and USE_KEYCHAIN=1 are both set, so the server won't start. Set USE_KEYCHAIN=0 in config.env to use the file." = "PASSWORD_FILE と USE_KEYCHAIN=1 が両方設定されているため、サーバーは起動しません。ファイルを使うには config.env で USE_KEYCHAIN=0 にしてください。";
 "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "サーバーはキーチェーンからパスワードを読み込みません (USE_KEYCHAIN=0)。";
+"Sharp text" = "くっきりした文字";
+"When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "画面が静止しているとき、文字やインターフェイスの細部を圧縮せずに送り直し、ぼやけずにくっきり表示します。H.264 のみ。モニター 1 台のセッションのみ。";
