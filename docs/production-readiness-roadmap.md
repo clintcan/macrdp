@@ -226,7 +226,8 @@ weeks, once these hold:
 3. **A copy on the client no longer aborts a file paste in progress** — the one
    paste problem a typical user hits. **Fix (2026-12-20):** every file-contents request now
    names the lock on the list it reads from; before, a new copy on the client redirected the
-   rest of a paste to the new clipboard. To verify live on mstsc.
+   rest of a paste to the new clipboard (#422). **Verified live (2026-12-20, Windows 11
+   mstsc):** a 408 MB paste finished 40 s after a new copy on the client, byte-exact.
 
 Not gates: an outside security review (valuable follow-up; anything it finds ships as
 1.0.x) and auto-update (Tier 3).
