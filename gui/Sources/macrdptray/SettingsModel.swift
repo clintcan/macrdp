@@ -65,6 +65,11 @@ final class SettingsModel: ObservableObject {
     /// True when the draft diverges from the on-disk config, i.e. Apply has work.
     var isDirty: Bool { draft != saved }
 
+    var validMonitorScale: Bool {
+        !bool("MULTI_MONITOR") || !bool("ENABLE_MONITOR_SCALE")
+            || MonitorScale.parse(string("MONITOR_SCALE_PROFILE")) != nil
+    }
+
     func reload() {
         let cfg = controller.readConfig()
         saved = cfg
@@ -75,6 +80,7 @@ final class SettingsModel: ObservableObject {
 
     /// Write every changed key, then kickstart once (if the server is running).
     func apply() {
+        guard validMonitorScale else { return }
         for (key, value) in draft where saved[key] != value {
             controller.writeConfig(key: key, value: value)
         }

@@ -45,6 +45,7 @@ mod lock_activity;
 mod logging;
 mod main_display;
 mod monitor_layout;
+mod monitor_scale;
 mod multi_monitor;
 mod multitransport;
 #[cfg(any(target_os = "macos", test))]
@@ -363,6 +364,11 @@ struct Args {
     /// MULTI_MONITOR=1. See docs/multi-monitor-design.md.
     #[arg(long)]
     multi_monitor: bool,
+
+    /// Scale the virtual monitors independently. Use "auto" for display
+    /// control updates only, or a comma-separated WxH:X:Y@percent profile.
+    #[arg(long, value_name = "auto|PROFILE", requires = "multi_monitor")]
+    monitor_scale: Option<monitor_scale::Policy>,
 
     /// Make the virtual display a Retina-style HiDPI display: the session
     /// size (--width/--height, or the size the client requests) is its pixel
@@ -3020,6 +3026,15 @@ fn args_from_config_with_notes(path: &Path) -> Result<(Args, Vec<String>)> {
     }
     if on("MULTI_MONITOR", false) {
         argv.push("--multi-monitor".into());
+        if on("ENABLE_MONITOR_SCALE", false) {
+            let profile = get("MONITOR_SCALE_PROFILE", "");
+            argv.push("--monitor-scale".into());
+            argv.push(if profile.trim().is_empty() {
+                "auto".to_owned()
+            } else {
+                profile
+            });
+        }
     }
     if on("VIRTUAL_DISPLAY", false) {
         argv.push("--virtual-display".into());
@@ -3395,6 +3410,8 @@ const CONFIG_KEYS: &[&str] = &[
     "MAX_CLIENT_SIZE",
     "MIC_DUMP",
     "MULTI_MONITOR",
+    "ENABLE_MONITOR_SCALE",
+    "MONITOR_SCALE_PROFILE",
     "MULTI_MONITOR_MAX",
     "NETWORK_AUTODETECT",
     "NO_REMAP_APPS",
@@ -4642,6 +4659,7 @@ async fn async_main() -> Result<()> {
         // the mirror-primary path (no virtual display to re-mode).
         virtual_display: virtual_display.clone(),
         vd_hidpi: vd_hidpi.clone(),
+        monitor_scale: args.monitor_scale.clone(),
         session_layout: session_layout.clone(),
         last_size_path: last_size_path.clone(),
         active_monitors: active_monitors.clone(),
@@ -4810,6 +4828,7 @@ async fn async_main() -> Result<()> {
     if args.multi_monitor {
         hooks.push(Box::new(conn_hooks::MonitorLayoutHook(
             session_layout.clone(),
+            args.monitor_scale.clone(),
         )));
     }
     // With --stats-endpoint, clear the per-session stats when a connection ends.
@@ -5581,6 +5600,10 @@ mod config_tests {
         let p = write_temp("mm1", "MULTI_MONITOR=1\nVIRTUAL_DISPLAY=1\n");
         let a = args_from_config(&p).unwrap();
         assert!(a.multi_monitor && a.virtual_display);
+        assert!(a.monitor_scale.is_none());
+        fs::remove_file(&p).ok();
+        let p = write_temp("mm2", "VIRTUAL_DISPLAY=1\nMULTI_MONITOR=1\nENABLE_MONITOR_SCALE=1\nMONITOR_SCALE_PROFILE=3840x2160:0:0@175,2560x1600:3840:235@150\n");
+        assert!(args_from_config(&p).unwrap().monitor_scale.is_some());
         fs::remove_file(&p).ok();
         let p = write_temp("mm0", "VIRTUAL_DISPLAY=1\n");
         assert!(!args_from_config(&p).unwrap().multi_monitor);

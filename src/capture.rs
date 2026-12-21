@@ -676,6 +676,7 @@ pub struct CaptureDisplay {
     /// single-monitor client), and the extra virtual displays serving its
     /// non-primary monitors (`None` without --multi-monitor).
     pub session_layout: crate::multi_monitor::SessionLayout,
+    pub monitor_scale: Option<crate::monitor_scale::Policy>,
     /// Where the main virtual display's size is remembered after each re-mode,
     /// for the next start (src/last_size.rs). `None` without a virtual display
     /// or with --no-client-resolution.
@@ -939,9 +940,8 @@ fn adopt_client_size(
 
 /// The UI scale for the main virtual display: the HiDPI policy's (2 for a
 /// Retina client under `VD_HIDPI=auto`), except 1 in a multi-monitor session.
-/// Multi-monitor arranges every display in points and treats a point as a
-/// pixel, and its extra displays are 1:1, so its main display is too. A HiDPI
-/// display keeps its HiDPI-ness; only its point size changes.
+/// Multi-monitor already supplies the mode in points, including any fractional
+/// scale. Do not divide it again by the single-monitor scale.
 pub(crate) fn session_ui_scale(multi_monitor: bool, policy: u32) -> u32 {
     if multi_monitor {
         1
@@ -1329,7 +1329,7 @@ impl CaptureDisplay {
         let max = self
             .max_client_size
             .map_or((8192, 8192), |m| (m.width, m.height));
-        let Some(new) = monitors
+        let Some(mut new) = monitors
             .as_deref()
             .and_then(|m| crate::monitor_layout::Layout::from_mid_session(m, max))
         else {
@@ -1339,7 +1339,24 @@ impl CaptureDisplay {
             );
             return true;
         };
-        if current.as_ref() == Some(&new) {
+        if let Some(policy) = self.monitor_scale.as_ref() {
+            // MS-RDPEDISP requires both scale fields to be valid.
+            let reported: Vec<_> = entries
+                .iter()
+                .map(|entry| {
+                    entry
+                        .device_scale_factor()
+                        .and_then(|_| entry.desktop_scale_factor())
+                })
+                .collect();
+            new.scale(Some(policy), &reported);
+        }
+        // A return to the current layout can supersede an update still
+        // debouncing, or one already being applied by the capture task.
+        if current.as_ref() == Some(&new)
+            && !self.pending_resize.has_pending()
+            && self.pending_resize.peek_layout().is_none()
+        {
             return true;
         }
         let (width, height) = new.desktop();
@@ -1443,7 +1460,7 @@ impl CaptureDisplay {
             .clone();
         // A multi-monitor session: the main display serves the primary monitor.
         let primary_size = layout.as_ref().map(|l| {
-            let p = l.monitors()[l.primary()];
+            let p = l.point_monitors()[l.primary()];
             (p.width, p.height)
         });
         // A single-monitor client: release the extra displays BEFORE re-moding
@@ -1454,7 +1471,11 @@ impl CaptureDisplay {
         if layout.is_none() {
             self.sync_extra_displays(None);
         }
-        let served = self.sync_primary_display(primary_size);
+        let density = match &layout {
+            Some(l) => l.density(l.primary()),
+            None => self.monitor_scale.as_ref().map(|_| self.vd_hidpi.capable()),
+        };
+        let served = self.sync_primary_display(primary_size, density);
         if layout.is_some() {
             // With a layout the extra displays' arrangement also places the
             // main display (multi_monitor::ExtraDisplays::arrange).
@@ -1508,7 +1529,11 @@ impl CaptureDisplay {
     /// Keeps the main virtual display's mode in sync: the session size, or
     /// with `mode` (a multi-monitor session) the primary monitor's size.
     /// Returns the size to serve.
-    fn sync_primary_display(&mut self, mode: Option<(u16, u16)>) -> (u16, u16) {
+    fn sync_primary_display(
+        &mut self,
+        mode: Option<(u16, u16)>,
+        density: Option<bool>,
+    ) -> (u16, u16) {
         let (width, height) = self.desktop_size.get();
         let Some(vd) = self.virtual_display.clone() else {
             return (width, height);
@@ -1519,13 +1544,30 @@ impl CaptureDisplay {
         let (mode_w, mode_h) = mode.unwrap_or((width, height));
         // Compare in pixels: on a HiDPI vd the points are the session size
         // divided by the UI scale.
-        if vd.mode_px() == (u32::from(mode_w), u32::from(mode_h)) && vd.ui_scale() == ui_scale {
+        let same =
+            vd.mode_px() == (u32::from(mode_w), u32::from(mode_h)) && vd.ui_scale() == ui_scale;
+        if same && density.is_none() {
             return (width, height);
         }
-        match vd.resize(u32::from(mode_w), u32::from(mode_h), ui_scale) {
+        let previous = vd.display_id();
+        match vd.sync_mode(
+            (u32::from(mode_w), u32::from(mode_h)),
+            ui_scale,
+            density,
+            mode.is_some(),
+        ) {
             Ok(()) => {
+                self.display_id = Some(vd.display_id());
                 self.screen_size_pts = vd.size_pts();
-                if let Some(path) = self.last_size_path.as_deref() {
+                if same && previous == vd.display_id() {
+                    return (width, height);
+                }
+                // A per-monitor mode is in points, not a reconnect size in pixels.
+                if let Some(path) = self
+                    .last_size_path
+                    .as_deref()
+                    .filter(|_| !(mode.is_some() && density == Some(true)))
+                {
                     crate::last_size::save(path, mode_w, mode_h);
                 }
                 let vd_id = vd.display_id();
@@ -4155,6 +4197,7 @@ mod tests {
             virtual_display: None,
             vd_hidpi: crate::virtual_display::HidpiPolicy::Off,
             session_layout: Arc::default(),
+            monitor_scale: None,
             last_size_path: None,
             main_display_while_connected: false,
             extra_displays: None,
@@ -4163,6 +4206,60 @@ mod tests {
             captured_primary: None,
             shielded_primary: None,
             deferred_setup: None,
+        }
+    }
+
+    #[test]
+    fn display_control_updates_the_scale_without_changing_the_wire_size() {
+        use ironrdp_displaycontrol::pdu::{
+            DeviceScaleFactor, DisplayControlMonitorLayout, MonitorLayoutEntry,
+        };
+        let mut display = test_display(6400, 2160);
+        display.monitor_scale = Some("auto".parse().unwrap());
+        let update = |scale| {
+            let primary = MonitorLayoutEntry::new_primary(3840, 2160)
+                .unwrap()
+                .with_device_scale_factor(DeviceScaleFactor::Scale180Percent)
+                .with_desktop_scale_factor(scale)
+                .unwrap();
+            let right = MonitorLayoutEntry::new_secondary(2560, 1600)
+                .unwrap()
+                .with_position(3840, 235)
+                .unwrap()
+                .with_device_scale_factor(DeviceScaleFactor::Scale140Percent)
+                .with_desktop_scale_factor(150)
+                .unwrap();
+            DisplayControlMonitorLayout::new(&[right, primary]).unwrap()
+        };
+        for (scale, width) in [(175, 2194), (150, 2560)] {
+            assert!(display.request_multi_monitor_layout(&update(scale)));
+            assert_eq!(
+                display.pending_resize.take_settled(Duration::ZERO),
+                Some((6400, 2160))
+            );
+            let layout = display.pending_resize.take_layout().unwrap().unwrap();
+            assert_eq!(layout.point_monitors()[layout.primary()].width, width);
+            assert_eq!(layout.point_monitors()[0].width, 1707);
+            *display.session_layout.lock().unwrap() = Some(layout);
+        }
+        assert!(display.request_multi_monitor_layout(&update(150)));
+        assert!(!display.pending_resize.has_pending());
+        // Returning to 150% while 175% is queued or being applied must win.
+        for in_flight in [false, true] {
+            display.request_multi_monitor_layout(&update(175));
+            if in_flight {
+                assert!(display
+                    .pending_resize
+                    .take_settled(Duration::ZERO)
+                    .is_some());
+            }
+            display.request_multi_monitor_layout(&update(150));
+            assert!(display
+                .pending_resize
+                .take_settled(Duration::ZERO)
+                .is_some());
+            let last = display.pending_resize.take_layout().unwrap().unwrap();
+            assert_eq!(last.point_monitors()[last.primary()].width, 2560);
         }
     }
 

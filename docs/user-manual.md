@@ -181,6 +181,11 @@ bitrate, frame rate and network delay.
   remote display while you're connected, and come back when you leave.
 - **Use all of the client's monitors (experimental)**: with "Use all my monitors" in mstsc, or
   multiple displays in the Windows App, each of your monitors gets its own remote display.
+- **Scale each remote monitor** follows the percentages sent by your client. Some clients
+  send only the monitor positions when connecting. For those clients, enter a
+  [fallback layout](configuration.md#per-monitor-scaling) and adjust each percentage
+  in Display. Apply restarts the server. Reconnect to see the change. The built-in
+  Mac display keeps its own scale.
 - **Physical panel**: what happens to the Mac's own screen while you're connected:
   - *Keep local screen on*: it stays as it is (the default);
   - *Detach*: it switches off and your apps move to the remote display;
