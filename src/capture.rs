@@ -862,11 +862,6 @@ impl std::fmt::Display for DisplayMissing {
 
 impl std::error::Error for DisplayMissing {}
 
-/// Look up the primary display's pixel dimensions via ScreenCaptureKit.
-///
-/// Without Screen Recording, use the main display's logical bounds. Querying
-/// SCK here could trigger another prompt and make launchd restart the server
-/// on denial, before the controller could even finish guiding the user.
 /// Options for display-only `SCShareableContent` queries.
 ///
 /// Every capture and audio caller only reads `content.displays()` and discards
@@ -895,6 +890,11 @@ pub(crate) async fn shareable_content_for_displays() -> std::result::Result<
     display_shareable_content_options().get().await
 }
 
+/// Look up the primary display's pixel dimensions via ScreenCaptureKit.
+///
+/// Without Screen Recording, use the main display's logical bounds. Querying
+/// SCK here could trigger another prompt and make launchd restart the server
+/// on denial, before the controller could even finish guiding the user.
 pub async fn primary_display_size() -> Result<Option<(u16, u16)>> {
     #[cfg(target_os = "macos")]
     {
@@ -4551,7 +4551,10 @@ mod tests {
             ("src/capture.rs", include_str!("capture.rs")),
             ("src/audio.rs", include_str!("audio.rs")),
         ] {
-            let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+            // capture.rs has a lost_damage_tests module between production callers.
+            let (prod, _) = src
+                .split_once("\n#[cfg(test)]\nmod tests {")
+                .expect("expected the main tests module");
             for (idx, line) in prod.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or("");
                 assert!(
