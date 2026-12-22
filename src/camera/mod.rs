@@ -41,6 +41,50 @@ mod decode;
 #[cfg(target_os = "macos")]
 mod feed;
 
+/// How often a camera stream's progress lines are logged: the first at info (the
+/// stream works), then an info summary once a minute; in between, a debug line at
+/// most once a second. Before 0.19.5 a redirected camera logged two info lines a
+/// second, which filled a 10 MB log in about 6.5 hours and pushed the history out.
+// Used by the macOS decoder and sink feed only.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Default)]
+pub(crate) struct LogCadence {
+    last_info: Option<std::time::Instant>,
+    last_debug: Option<std::time::Instant>,
+}
+
+// Used by the macOS decoder and sink feed only.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogLevel {
+    Info,
+    Debug,
+}
+
+// Used by the macOS decoder and sink feed only.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl LogCadence {
+    pub(crate) const INFO_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+    pub(crate) const DEBUG_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// The level to log this event at, if any.
+    pub(crate) fn next(&mut self, now: std::time::Instant) -> Option<LogLevel> {
+        let due = |last: Option<std::time::Instant>, every| {
+            last.is_none_or(|t| now.saturating_duration_since(t) >= every)
+        };
+        if due(self.last_info, Self::INFO_EVERY) {
+            self.last_info = Some(now);
+            self.last_debug = Some(now);
+            Some(LogLevel::Info)
+        } else if due(self.last_debug, Self::DEBUG_EVERY) {
+            self.last_debug = Some(now);
+            Some(LogLevel::Debug)
+        } else {
+            None
+        }
+    }
+}
+
 /// MS-RDPECAM `CAM_MEDIA_FORMAT` for H.264.
 const FORMAT_H264: u8 = 0x01;
 
@@ -217,5 +261,37 @@ impl RdCameraServerFactory for MacCamera {
 
     fn build_sample_sink(&self) -> Option<Box<dyn CameraSampleSink>> {
         Some(Box::new(CameraSink::new()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LogCadence, LogLevel};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn camera_progress_logs_info_once_a_minute_and_debug_once_a_second() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut c = LogCadence::default();
+        // The first event shows the stream works.
+        assert_eq!(c.next(at(0)), Some(LogLevel::Info));
+        // Frames within a second: nothing.
+        assert_eq!(c.next(at(33)), None);
+        assert_eq!(c.next(at(999)), None);
+        // At most one debug line a second.
+        assert_eq!(c.next(at(1_000)), Some(LogLevel::Debug));
+        assert_eq!(c.next(at(1_500)), None);
+        assert_eq!(c.next(at(2_000)), Some(LogLevel::Debug));
+        // An info summary once a minute, which also resets the debug clock.
+        assert_eq!(c.next(at(60_000)), Some(LogLevel::Info));
+        assert_eq!(c.next(at(60_500)), None);
+        assert_eq!(c.next(at(61_000)), Some(LogLevel::Debug));
+        // Over an hour at 30 fps: 60 info lines (was 3,600 a line).
+        let mut c = LogCadence::default();
+        let infos = (0..30 * 3_600)
+            .filter(|f| c.next(at(f * 1_000 / 30)) == Some(LogLevel::Info))
+            .count();
+        assert_eq!(infos, 60);
     }
 }
