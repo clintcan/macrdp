@@ -37,7 +37,19 @@ if ! security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$USER" >/dev/null
     echo -n "Mac password for $USER: "
     read -rs PW
     echo
-    security add-generic-password -U -s "$KEYCHAIN_SERVICE" -a "$USER" -w "$PW"
+    # Through stdin, never the arguments: every account can read another
+    # user's process arguments with `ps` (GHSA-w8w5-9q5x-4v5p). `printf` is a
+    # bash builtin, so the password reaches `security -i` only through the
+    # pipe. Inside double quotes `security -i` treats \ and " specially.
+    case "$PW" in *$'\n'*|*$'\r'*) echo "error: the password can't contain a line break" >&2; exit 1 ;; esac
+    q() { local v=${1//\\/\\\\}; v=${v//\"/\\\"}; printf '"%s"' "$v"; }
+    printf 'add-generic-password -U -s %s -a %s -w %s\n' \
+        "$(q "$KEYCHAIN_SERVICE")" "$(q "$USER")" "$(q "$PW")" | security -i
+    # `security -i` exits 0 even when the command fails: check it was stored.
+    if ! security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$USER" >/dev/null 2>&1; then
+        echo "error: storing the password in the Keychain failed" >&2
+        exit 1
+    fi
     unset PW
 else
     echo "==> Keychain entry already exists; leaving it alone"

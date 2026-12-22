@@ -140,7 +140,7 @@ jobs:
         run: python3 scripts/check-translations.py
 
       - name: Test controller language selection and config parsing
-        run: swift test --package-path gui --filter 'LanguageTests|ConfigTextTests'
+        run: swift test --package-path gui --filter 'LanguageTests|ConfigTextTests|KeychainPasswordTests'
 
       # Full suite including the macOS-gated pure-logic tests (resolve_dest,
       # keyboard-layout parsing, h264 NAL conversion, aac, etc.). These are

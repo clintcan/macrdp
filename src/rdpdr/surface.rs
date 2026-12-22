@@ -57,16 +57,28 @@ const ROOT_ID: fileid3 = 1;
 // 1. Every file handle carries a random 16-byte key ([`MountKey`]), so no
 //    handle can be forged; the library's default handle is a start timestamp
 //    and a small file id, both guessable.
-// 2. The export path is a random name ([`Surface::start`]), so the MOUNT
-//    request that hands out the root handle only succeeds for someone who
-//    knows it. It is visible in mount_nfs's arguments, and in `mount` output
-//    once mounted.
+// 2. MOUNT hands out the root handle only for a random token below the
+//    export, `/{export}/{token}` ([`Surface::start`]). The export name itself
+//    is no secret: nfsserve's EXPORT procedure answers it to anyone. The token
+//    is in no reply; it is visible only in mount_nfs's arguments while it runs
+//    (`ps` is setuid on macOS, so to every account) and in `mount` output once
+//    mounted, when MOUNT no longer answers anyway (3).
 // 3. MOUNT answers once ([`RdpdrFs::path_to_id`]). Once macrdp's own mount has
 //    the root handle, nobody else gets one, even knowing the path.
-// 4. If macrdp's own mount fails (someone else got the one answer first), and
+// 4. The server binds and serves only when macrdp starts its mount, after
+//    `MOUNT_DEFER`: before 0.19.4 it served during that wait, and with the
+//    export root as the mount path, any account could ask EXPORT and mount
+//    first (GHSA-w8w5-9q5x-4v5p).
+// 5. If macrdp's own mount fails (someone else got the one answer first), and
 //    whenever the drive goes away, every handle is revoked and the server
 //    stops: connections are detached tasks in the library, so stopping the
 //    accept loop alone wouldn't cut off one already open.
+//
+// What remains: an account polling `ps` could read the token from mount_nfs's
+// arguments and send MOUNT before mount_nfs does (a window of milliseconds).
+// It would get the handle only until macrdp's mount fails and revokes it.
+// Closing that needs MOUNT to know which process asked, which nfsserve doesn't
+// pass to the filesystem.
 
 /// The random key every file handle of one mount carries.
 #[derive(Clone, Copy)]
@@ -97,13 +109,15 @@ fn handle_to_id(key: &MountKey, fh: &nfs_fh3, revoked: &AtomicBool) -> Result<fi
     decode_fh(key, fh)
 }
 
-/// MOUNT's answer for `path` (relative to the export): the root id, once.
+/// MOUNT's answer for `path` (relative to the export): the root id, once, and
+/// only for `/{token}`.
 fn answer_mount(
     path: &[u8],
+    token: &str,
     answered: &AtomicBool,
     revoked: &AtomicBool,
 ) -> Result<fileid3, nfsstat3> {
-    if path != b"/" {
+    if path.strip_prefix(b"/") != Some(token.as_bytes()) {
         return Err(nfsstat3::NFS3ERR_NOENT);
     }
     if revoked.load(Ordering::SeqCst) || answered.swap(true, Ordering::SeqCst) {
@@ -309,6 +323,9 @@ pub struct RdpdrFs {
     cache: Mutex<FsCache>,
     /// Carried by every file handle; see "Who may use a mount's NFS server".
     key: MountKey,
+    /// The path below the export that MOUNT answers for (hex, without the
+    /// leading `/`); see "Who may use a mount's NFS server".
+    mount_token: String,
     /// Set once MOUNT has handed out the root handle.
     mount_answered: AtomicBool,
     /// Set when the mount failed or the drive went away: every handle is refused.
@@ -316,7 +333,13 @@ pub struct RdpdrFs {
 }
 
 impl RdpdrFs {
-    fn new(handle: RdpdrHandle, device_id: u32, key: MountKey, revoked: Arc<AtomicBool>) -> Self {
+    fn new(
+        handle: RdpdrHandle,
+        device_id: u32,
+        key: MountKey,
+        mount_token: String,
+        revoked: Arc<AtomicBool>,
+    ) -> Self {
         let created_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as u32)
@@ -327,6 +350,7 @@ impl RdpdrFs {
             created_secs,
             cache: Mutex::new(FsCache::new()),
             key,
+            mount_token,
             mount_answered: AtomicBool::new(false),
             revoked,
         }
@@ -439,7 +463,7 @@ impl NFSFileSystem for RdpdrFs {
     /// once: the first request for the root gets it, every later one is
     /// refused. See "Who may use a mount's NFS server".
     async fn path_to_id(&self, path: &[u8]) -> Result<fileid3, nfsstat3> {
-        answer_mount(path, &self.mount_answered, &self.revoked)
+        answer_mount(path, &self.mount_token, &self.mount_answered, &self.revoked)
     }
 
     async fn lookup(&self, dirid: fileid3, filename: &filename3) -> Result<fileid3, nfsstat3> {
@@ -760,13 +784,16 @@ impl Surface {
             serve: None,
             revoked,
         };
-        let (Some(key), Some(export)) = (MountKey::random(), MountKey::random()) else {
+        let (Some(key), Some(export), Some(token)) =
+            (MountKey::random(), MountKey::random(), MountKey::random())
+        else {
             warn!("rdpdr nfs: no random bytes for the mount's key — not mounting the drive");
             return none(revoked);
         };
-        // The export path the MOUNT request must name; see "Who may use a
-        // mount's NFS server".
-        let export: String = export.0.iter().map(|b| format!("{b:02x}")).collect();
+        // The export name, and the token below it that MOUNT must name; see
+        // "Who may use a mount's NFS server".
+        let hex = |k: MountKey| -> String { k.0.iter().map(|b| format!("{b:02x}")).collect() };
+        let (export, token) = (hex(export), hex(token));
         let label = sanitize_label(drive_label);
         let mountpoint = match prepare_mountpoint(&label) {
             Ok(p) => p,
@@ -779,7 +806,15 @@ impl Surface {
         let mp = mountpoint.clone();
         let fs_revoked = revoked.clone();
         let serve = tokio::spawn(async move {
-            let fs = RdpdrFs::new(handle, device_id, key, fs_revoked.clone());
+            // Defer the server, the macOS-side mount and the Finder open off
+            // the connect-time critical path (see MOUNT_DEFER), so they don't
+            // collide with the desktop reflowing onto the virtual display. The
+            // server binds only now, so it serves nobody before macrdp's mount
+            // starts (GHSA-w8w5-9q5x-4v5p: it used to answer during the wait).
+            // The sleep is inside this task, so a disconnect during the wait
+            // aborts it via Surface::Drop (no orphaned mount).
+            tokio::time::sleep(MOUNT_DEFER).await;
+            let fs = RdpdrFs::new(handle, device_id, key, token.clone(), fs_revoked.clone());
             let mut listener = match NFSTcpListener::bind("127.0.0.1:0", fs).await {
                 Ok(l) => l,
                 Err(e) => {
@@ -791,17 +826,9 @@ impl Surface {
             let port = listener.get_listen_port();
             info!(port, mountpoint = ?mp, "rdpdr nfs: server listening");
 
-            // Defer the macOS-side mount + Finder open off the connect-time
-            // critical path (see MOUNT_DEFER) so they don't collide with the
-            // desktop reflowing onto the virtual display. The sleep is inside
-            // this task, so a disconnect during the wait aborts it via
-            // Surface::Drop (no orphaned mount). The bind already happened, so
-            // mount_nfs's connection queues in the backlog until handle_forever
-            // (below) accepts it.
             let mount_mp = mp.clone();
             let mount = async move {
-                tokio::time::sleep(MOUNT_DEFER).await;
-                tokio::task::spawn_blocking(move || run_mount(port, &export, &mount_mp))
+                tokio::task::spawn_blocking(move || run_mount(port, &export, &token, &mount_mp))
                     .await
                     .unwrap_or(false)
             };
@@ -1101,15 +1128,9 @@ pub fn reap_stale() {
 /// All" in macOS's "Server connections interrupted" dialog, and any `stat()` on
 /// it hung. A live session only trips it if the client stops answering drive
 /// requests for over a minute, by which point the session is gone too.
-fn run_mount(port: u16, export: &str, mountpoint: &Path) -> bool {
-    let opts = format!(
-        "nolocks,vers=3,tcp,rsize=262144,wsize=262144,readahead=4,port={port},mountport={port},actimeo=5,deadtimeout={DEAD_TIMEOUT_SECS}"
-    );
+fn run_mount(port: u16, export: &str, token: &str, mountpoint: &Path) -> bool {
     match std::process::Command::new("/sbin/mount_nfs")
-        .arg("-o")
-        .arg(&opts)
-        .arg(format!("localhost:/{export}"))
-        .arg(mountpoint)
+        .args(mount_args(port, export, token, mountpoint))
         .status()
     {
         Ok(s) if s.success() => true,
@@ -1122,6 +1143,20 @@ fn run_mount(port: u16, export: &str, mountpoint: &Path) -> bool {
             false
         }
     }
+}
+
+/// `mount_nfs`'s arguments: the server path names the token below the export,
+/// the one path MOUNT answers for.
+fn mount_args(port: u16, export: &str, token: &str, mountpoint: &Path) -> Vec<std::ffi::OsString> {
+    let opts = format!(
+        "nolocks,vers=3,tcp,rsize=262144,wsize=262144,readahead=4,port={port},mountport={port},actimeo=5,deadtimeout={DEAD_TIMEOUT_SECS}"
+    );
+    vec![
+        "-o".into(),
+        opts.into(),
+        format!("localhost:/{export}/{token}").into(),
+        mountpoint.as_os_str().to_owned(),
+    ]
 }
 
 /// Pick + create an empty mountpoint for `label`, preferring `/Volumes/<label>`
@@ -1246,25 +1281,77 @@ mod tests {
 
     #[test]
     fn mount_answers_once() {
+        let t = "0a1b";
         let answered = AtomicBool::new(false);
         let revoked = AtomicBool::new(false);
         // A wrong path doesn't use up the one answer.
         assert_eq!(
-            code(answer_mount(b"/x", &answered, &revoked)),
+            code(answer_mount(b"/x", t, &answered, &revoked)),
             Err(nfsstat3::NFS3ERR_NOENT as u32)
         );
-        assert_eq!(code(answer_mount(b"/", &answered, &revoked)), Ok(ROOT_ID));
         assert_eq!(
-            code(answer_mount(b"/", &answered, &revoked)),
+            code(answer_mount(b"/0a1b", t, &answered, &revoked)),
+            Ok(ROOT_ID)
+        );
+        assert_eq!(
+            code(answer_mount(b"/0a1b", t, &answered, &revoked)),
             Err(nfsstat3::NFS3ERR_ACCES as u32)
         );
         // A revoked mount answers nobody.
         let fresh = AtomicBool::new(false);
         revoked.store(true, Ordering::SeqCst);
         assert_eq!(
-            code(answer_mount(b"/", &fresh, &revoked)),
+            code(answer_mount(b"/0a1b", t, &fresh, &revoked)),
             Err(nfsstat3::NFS3ERR_ACCES as u32)
         );
+    }
+
+    /// GHSA-w8w5-9q5x-4v5p: nfsserve answers EXPORT with the export name, so
+    /// MOUNT of the export root (nfsserve passes it on as "/") must not hand
+    /// out the root handle; only the token below it does.
+    #[test]
+    fn the_export_root_is_not_mountable() {
+        let t = "c0ffee";
+        let answered = AtomicBool::new(false);
+        let revoked = AtomicBool::new(false);
+        for path in [
+            &b"/"[..],
+            b"",
+            b"/c0ffe",
+            b"/c0ffee/",
+            b"/C0FFEE",
+            b"c0ffee",
+            b"/c0ffee/x",
+        ] {
+            assert_eq!(
+                code(answer_mount(path, t, &answered, &revoked)),
+                Err(nfsstat3::NFS3ERR_NOENT as u32),
+                "{:?}",
+                String::from_utf8_lossy(path)
+            );
+        }
+        assert!(
+            !answered.load(Ordering::SeqCst),
+            "a refused path uses up nothing"
+        );
+        assert_eq!(
+            code(answer_mount(b"/c0ffee", t, &answered, &revoked)),
+            Ok(ROOT_ID)
+        );
+    }
+
+    /// macrdp's mount names the token below the export, as nfsserve strips
+    /// the export name and passes `/{token}` on to MOUNT.
+    #[test]
+    fn mount_nfs_names_the_token() {
+        let args = mount_args(4242, "ab12", "cd34", Path::new("/tmp/m"));
+        let args: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args[2], "localhost:/ab12/cd34");
+        assert!(args[1].contains("port=4242,mountport=4242"));
+        assert_eq!(args[3], "/tmp/m");
     }
 
     #[test]
