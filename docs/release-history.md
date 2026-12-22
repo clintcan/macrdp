@@ -4,6 +4,23 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v0.19.4 — a security release, and a file paste that survives a new copy on the client
+
+A security release: **upgrade if other people have accounts on your Mac.**
+
+- **Two ways for another account on the same Mac to reach what isn't theirs ([GHSA-w8w5-9q5x-4v5p](https://github.com/clintcan/macrdp/security/advisories/GHSA-w8w5-9q5x-4v5p), thanks @devtrf).** Both need a second account on the Mac (an ordinary, non-admin one); neither is reachable over the network.
+  - **The redirected drive** (only with drive redirection on; it's off by default). The drive's local file server answered during the 4 s before macrdp mounted it, and the path it asked for wasn't secret, so another account could mount the client's drive first and read or write it until macrdp's own mount failed and cut it off. The server now starts only when macrdp mounts, and mounting needs a random token that no reply reveals. What remains is a window of milliseconds in which an account would have to race macrdp's own mount, and it would be cut off as soon as macrdp's mount failed.
+  - **The stored password.** The controller (and `dist/install.sh`) stored your Mac login password with a command that carried it in its arguments, and every account on the Mac can read other users' process arguments while they run. It now goes to the Keychain through the command's input instead, and the controller checks it was stored. If other people have accounts on your Mac and you set or changed the password in the controller before 0.19.4, consider changing your Mac login password.
+- **A copy on the client no longer aborts a file paste in progress (#422).** Copying anything on the client while a file was being pasted onto the Mac made the paste fail. The paste now keeps reading from the file list it started with. Verified with a 408 MB file: the paste finished 40 s after a new copy on the client, byte-exact.
+- **Sharp text has a switch (#421).** Settings › Media › **Sharp text** turns the lossless text refinement on or off (the `LOSSLESS_TEXT` setting; on by default). Before, only `config.env` could change it.
+- **Docs (#423):** the paste gate for 1.0 recorded as verified.
+
+**Verified before release**
+
+- fmt, clippy (stable and nightly), all 686 tests, the controller's 39 Swift tests and the translation check; CI green for every PR.
+- **A 48 h soak** of this code (main plus the security fix) on a Mac mini in daily use: one server process throughout, 0 panics, memory 17–120 MB tracking sessions with no growth, flat threads and open files, 5 connections, 24 resizes, no mstsc pipeline restart.
+- Live on the same Mac with Windows 11 mstsc: a redirected drive mounted through the new token path and a file opened on it; the controller stored the password, and the server started by launchd read it with no Keychain prompt; the paste test above.
+
 ## v0.19.3 — config.env read the same way everywhere, and a likely fix for mstsc drops after moving between monitors
 
 A fix release.
