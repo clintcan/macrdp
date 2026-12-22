@@ -156,6 +156,17 @@ impl ConnectionHandler for AdoptResetHook {
     }
 }
 
+/// Publishes whether the client runs on macOS, for the H.264 pipeline's blank
+/// recovery. `on_connection_info` runs once per served connection, before any
+/// channel data, so the value is this client's when its graphics channel opens.
+pub struct MacClientHook(pub Arc<AtomicBool>);
+
+impl ConnectionHandler for MacClientHook {
+    fn on_connection_info(&mut self, info: &ConnectionInfo) {
+        self.0.store(is_mac_client(info), Ordering::Relaxed);
+    }
+}
+
 /// Publishes the client's keyboard-layout id (KLID, from its GCC Client Core Data)
 /// and whether the client runs on macOS, so the input handler can auto-select a
 /// matching non-US layout when `--keyboard-layout` isn't given. Both come from
@@ -389,6 +400,21 @@ mod tests {
         hooks.on_connection_info(&linux);
         assert_eq!(cell.klid.load(Ordering::SeqCst), 0x040C);
         assert!(!cell.mac_client.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn the_mac_client_flag_follows_each_connection() {
+        let cell = Arc::new(AtomicBool::new(false));
+        let mut hooks = ConnectionHooks::new(vec![Box::new(MacClientHook(cell.clone()))]);
+        let mut mac = info(0x0409);
+        mac.client_general_capabilities = Some(tests_support::general(MajorPlatformType::OSX));
+        hooks.on_connection_info(&mac);
+        assert!(cell.load(Ordering::SeqCst));
+        // The next client is an iPhone.
+        let mut ios = info(0x0409);
+        ios.client_general_capabilities = Some(tests_support::general(MajorPlatformType::IOS));
+        hooks.on_connection_info(&ios);
+        assert!(!cell.load(Ordering::SeqCst));
     }
 
     #[test]

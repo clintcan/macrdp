@@ -231,10 +231,9 @@ struct ConnectionContext {
     /// AVC420 to a client that can't decode it (which it rejects with
     /// ERROR_NOT_SUPPORTED and a dead graphics channel).
     client_supports_avc: bool,
-    /// The client advertised an EGFX capability set newer than Windows App for
-    /// macOS does, so its zero decode+render time doesn't mean "not presenting"
-    /// and blank recovery stays off for this connection ([`advertises_egfx_beyond_mac_client`]).
-    newer_egfx_client: bool,
+    /// The client's zero decode+render time doesn't mean "not presenting", so
+    /// blank recovery stays off for this connection ([`render_times_unreliable`]).
+    render_times_unreliable: bool,
     /// The client's newest advertised EGFX version is V10.6 or older (mstsc),
     /// see [`advertises_egfx_up_to_v10_6`]. Selects the count latch and the
     /// fast-path lapse of the blank detector.
@@ -1340,28 +1339,32 @@ fn blank_rtt_gate(link_rtt_ms: u32, max_rtt_ms: u32) -> Option<f64> {
     Some((f64::from(link_rtt_ms) / 25.0).clamp(1.0, 4.0))
 }
 
-/// The newest EGFX capability version Windows App for macOS advertises
-/// (undocumented, unparsed by this build). Clients that advertise anything
-/// newer are the ones [`advertises_egfx_beyond_mac_client`] picks out.
-const MAC_WINDOWS_APP_NEWEST_EGFX: u32 = 0x000B_0101;
+/// A client not on macOS that advertises an EGFX capability version above this
+/// one (undocumented, unparsed by this build) is Windows App on Windows or iOS.
+const UNRELIABLE_RENDER_TIMES_ABOVE: u32 = 0x000B_0101;
 
-/// Whether the client advertised an EGFX capability set newer than
-/// [`MAC_WINDOWS_APP_NEWEST_EGFX`].
+/// Whether the client's QoE decode+render times can't tell a blank from a
+/// working session: it advertised an EGFX capability set newer than
+/// [`UNRELIABLE_RENDER_TIMES_ABOVE`] and doesn't run on macOS.
 ///
 /// Windows App on Windows advertises 0x000B0101, 0x000B0200, 0x000B0300 and
 /// 0x000B0500, and its QoE reports carry a decode+render time only for the
 /// first frame: every later report says 0 while it presents normally (captured
 /// 2026-11-20, issue #269: 1 nonzero of 217 reports over 42 s, against 95–100%
 /// for mstsc). The blank detector reads that as the reconnect-blank and drops a
-/// working session three times. mstsc advertises nothing past V10.6, and
-/// Windows App for macOS nothing past 0x000B0101; both keep blank recovery
-/// (the macOS client has had real reconnect-blanks). The iOS Windows App
-/// advertises 0x000B0300 (#211), so it is covered too; there is no QoE data
-/// from it either way. Pure, unit-tested.
-fn advertises_egfx_beyond_mac_client(versions: impl IntoIterator<Item = u32>) -> bool {
-    versions
-        .into_iter()
-        .any(|v| v > MAC_WINDOWS_APP_NEWEST_EGFX)
+/// working session three times. mstsc advertises nothing past V10.6 and keeps
+/// blank recovery. The iOS Windows App advertises 0x000B0300 (#211), so it is
+/// covered too; there is no QoE data from it either way.
+///
+/// Windows App for macOS also advertises 0x000B0300, so the versions alone
+/// don't tell it from the iOS one; the platform in its General capability set
+/// does (`mac_client`). It has had real reconnect-blanks, and its render times
+/// are reliable, so it keeps blank recovery. Pure, unit-tested.
+fn render_times_unreliable(mac_client: bool, versions: impl IntoIterator<Item = u32>) -> bool {
+    !mac_client
+        && versions
+            .into_iter()
+            .any(|v| v > UNRELIABLE_RENDER_TIMES_ABOVE)
 }
 
 /// Whether the newest EGFX version the client advertised is V10.6
@@ -1369,7 +1372,7 @@ fn advertises_egfx_beyond_mac_client(versions: impl IntoIterator<Item = u32>) ->
 /// mix zero `timeDiffEDR` reports with nonzero ones while they present, so the
 /// blank detector counts their nonzero reports ([`should_latch_presented_clean`])
 /// and needs a lapse ([`BlankRecoveryParams::lapse`]) before the wall-clock fast
-/// path. Windows App for macOS advertises 0x000B0101 and keeps the run rule.
+/// path. Windows App for macOS advertises 0x000B0300 and keeps the run rule.
 /// An empty list is false. Pure, unit-tested.
 fn advertises_egfx_up_to_v10_6(versions: impl IntoIterator<Item = u32>) -> bool {
     let mut any = false;
@@ -1384,10 +1387,14 @@ fn advertises_egfx_up_to_v10_6(versions: impl IntoIterator<Item = u32>) -> bool 
 
 /// The blank detector's per-connection gate: [`blank_rtt_gate`], except that a
 /// client whose zero decode+render time doesn't mean "not presenting"
-/// ([`advertises_egfx_beyond_mac_client`]) is never evaluated. `None` = disarmed
+/// ([`render_times_unreliable`]) is never evaluated. `None` = disarmed
 /// for this connection. Pure, unit-tested.
-fn blank_detector_gate(newer_egfx_client: bool, link_rtt_ms: u32, max_rtt_ms: u32) -> Option<f64> {
-    if newer_egfx_client {
+fn blank_detector_gate(
+    render_times_unreliable: bool,
+    link_rtt_ms: u32,
+    max_rtt_ms: u32,
+) -> Option<f64> {
+    if render_times_unreliable {
         return None;
     }
     blank_rtt_gate(link_rtt_ms, max_rtt_ms)
@@ -1879,6 +1886,8 @@ pub struct Gfx {
     /// --multi-monitor: the connection's adopted layout, announced in
     /// `RESET_GRAPHICS` instead of one monitor spanning the desktop.
     session_layout: crate::multi_monitor::SessionLayout,
+    /// The connected client runs on macOS ([`Self::with_mac_client`]).
+    mac_client: Arc<AtomicBool>,
     fps: u32,
     bitrate_bps: u32,
     /// Periodic keyframe (IDR) interval in seconds (from `--keyframe-interval`).
@@ -2135,6 +2144,13 @@ impl Gfx {
         self
     }
 
+    /// Whether the connected client runs on macOS, written per connection by
+    /// `conn_hooks::MacClientHook`.
+    pub fn with_mac_client(mut self, mac_client: Arc<AtomicBool>) -> Self {
+        self.mac_client = mac_client;
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         desktop_size: crate::capture::SharedDesktopSize,
@@ -2365,6 +2381,7 @@ impl Gfx {
             ctx: Arc::new(Mutex::new(None)),
             desktop_size,
             session_layout: Arc::default(),
+            mac_client: Arc::default(),
             fps,
             bitrate_bps,
             keyframe_secs,
@@ -2892,18 +2909,18 @@ impl Gfx {
                 // evidence window scales with RTT and past `max_rtt_ms` the
                 // drop lever is withheld entirely for this connection.
                 let gate = blank_detector_gate(
-                    ctx.newer_egfx_client,
+                    ctx.render_times_unreliable,
                     ctx.link_rtt_ms,
                     self.blank_params.max_rtt_ms,
                 );
                 if !ctx.blank_gate_logged {
                     match gate {
-                        None if ctx.newer_egfx_client => {
+                        None if ctx.render_times_unreliable => {
                             ctx.blank_gate_logged = true;
                             info!(
-                                "blank recovery DISARMED for this connection — the client advertises EGFX \
-                                 capability sets newer than Windows App for macOS does (Windows App on \
-                                 Windows or iOS), and reports zero decode+render time while presenting, so \
+                                "blank recovery DISARMED for this connection — the client looks like \
+                                 Windows App on Windows or iOS (newer EGFX capability sets, not on \
+                                 macOS), which reports zero decode+render time while presenting, so \
                                  the zero-render-time signal can't tell a blank from a working session (#269)"
                             );
                         }
@@ -4678,13 +4695,19 @@ impl ServerEventSender for Gfx {
 }
 
 impl Gfx {
+    /// The EGFX callbacks for the connection this `Gfx` is serving.
+    fn handler(&self) -> GfxHandler {
+        GfxHandler {
+            ctx: self.ctx.clone(),
+            mac_client: self.mac_client.clone(),
+        }
+    }
+
     /// Builds the connection's EGFX server and its context (see
     /// [`GfxServerFactory::build_server_with_handle`]). Separate from the trait
     /// method so tests can call it: they cannot build a `GfxContext`.
     pub(crate) fn build_connection_server(&self) -> Option<(GfxDvcBridge, GfxServerHandle)> {
-        let handler = Box::new(GfxHandler {
-            ctx: self.ctx.clone(),
-        });
+        let handler = Box::new(self.handler());
         // A fresh `GraphicsPipelineServer` per connection — its surface-id
         // allocator resets to 0, so every (re)connect creates surface id 0. This
         // marker brackets each connection in the log; on an mstsc reconnect to a
@@ -4724,7 +4747,7 @@ impl Gfx {
             epoch: Instant::now(),
             need_keyframe: true,
             client_supports_avc: false,
-            newer_egfx_client: false,
+            render_times_unreliable: false,
             egfx_up_to_v10_6: false,
             egfx_declined: egfx_declined.clone(),
             submitted: Arc::new(AtomicU64::new(0)),
@@ -4851,6 +4874,8 @@ fn describe_unparsed_capset(version: u32, data: &[u8], reason: &str) -> String {
 /// MUST NOT lock `server_handle` from these — the server mutex is already held.
 struct GfxHandler {
     ctx: Arc<Mutex<Option<ConnectionContext>>>,
+    /// See [`Gfx::with_mac_client`].
+    mac_client: Arc<AtomicBool>,
 }
 
 impl GraphicsPipelineHandler for GfxHandler {
@@ -4900,12 +4925,15 @@ impl GraphicsPipelineHandler for GfxHandler {
             unparsed = ?unparsed,
             "EGFX: client advertised capabilities"
         );
-        let newer_egfx_client =
-            advertises_egfx_beyond_mac_client(pdu.0.iter().map(|raw| raw.version.0));
+        // Set for this connection by `MacClientHook` before any channel data.
+        let render_times_unreliable = render_times_unreliable(
+            self.mac_client.load(Ordering::Relaxed),
+            pdu.0.iter().map(|raw| raw.version.0),
+        );
         let egfx_up_to_v10_6 = advertises_egfx_up_to_v10_6(pdu.0.iter().map(|raw| raw.version.0));
         if let Some(ctx) = self.ctx.lock().unwrap().as_mut() {
             ctx.client_supports_avc = supports_avc;
-            ctx.newer_egfx_client = newer_egfx_client;
+            ctx.render_times_unreliable = render_times_unreliable;
             ctx.egfx_up_to_v10_6 = egfx_up_to_v10_6;
         }
     }
@@ -6719,9 +6747,9 @@ mod tests {
     /// #269: blank recovery stays off for the client family whose QoE reports
     /// zero decode+render time while presenting, and only for it. The lists are
     /// the capability versions each client advertised in the 2026-11-20 capture
-    /// (iOS from #211).
+    /// (iOS from #211, macOS from 2026-12-22).
     #[test]
-    fn blank_recovery_skips_clients_beyond_the_mac_windows_app() {
+    fn blank_recovery_skips_newer_clients_except_on_macos() {
         use ironrdp_egfx::pdu::CapabilityVersion as V;
         let windows_app_windows = [
             V::V8.0,
@@ -6757,14 +6785,40 @@ mod tests {
             V::V10_4.0,
             V::V10_7.0,
             0x000B_0101,
+            0x000B_0300,
         ];
         let windows_app_ios_unparsed = [0x000B_0101, 0x000B_0300];
-        assert!(advertises_egfx_beyond_mac_client(windows_app_windows));
-        assert!(advertises_egfx_beyond_mac_client(windows_app_ios_unparsed));
-        // The macOS client and mstsc have had real reconnect-blanks: recovery stays on.
-        assert!(!advertises_egfx_beyond_mac_client(mstsc));
-        assert!(!advertises_egfx_beyond_mac_client(windows_app_macos));
-        assert!(!advertises_egfx_beyond_mac_client([]));
+        assert!(render_times_unreliable(false, windows_app_windows));
+        assert!(render_times_unreliable(false, windows_app_ios_unparsed));
+        // The macOS client and mstsc have had real reconnect-blanks: recovery stays
+        // on. The macOS client advertises the iOS one's newest version, so only
+        // its platform keeps it on.
+        assert!(!render_times_unreliable(true, windows_app_macos));
+        assert!(render_times_unreliable(false, windows_app_macos));
+        assert!(!render_times_unreliable(false, mstsc));
+        assert!(!render_times_unreliable(false, []));
+    }
+
+    /// The platform reaches the decision through the handler: the same version
+    /// list keeps blank recovery on a Mac and turns it off for the next client.
+    #[test]
+    fn a_mac_client_keeps_blank_recovery_and_the_next_client_is_judged_afresh() {
+        use ironrdp_egfx::pdu::{CapabilityVersion, RawCapabilitySet};
+        let mac_client = Arc::new(AtomicBool::new(true));
+        let gfx = gfx_with_context().with_mac_client(mac_client.clone());
+        let pdu = CapabilitiesAdvertisePdu(vec![RawCapabilitySet {
+            version: CapabilityVersion(0x000B_0300),
+            data: vec![0; 4],
+        }]);
+        let unreliable = |gfx: &Gfx| {
+            gfx.handler().capabilities_advertise(&pdu);
+            let guard = gfx.ctx.lock().unwrap();
+            guard.as_ref().unwrap().render_times_unreliable
+        };
+        assert!(!unreliable(&gfx));
+        mac_client.store(false, Ordering::Relaxed);
+        assert!(gfx.build_connection_server().is_some());
+        assert!(unreliable(&gfx));
     }
 
     #[test]
@@ -8552,10 +8606,7 @@ mod tests {
             ctx.client_supports_avc = true;
         }
         let ready_at = Instant::now();
-        GfxHandler {
-            ctx: gfx.ctx.clone(),
-        }
-        .on_ready(&avc_ready());
+        gfx.handler().on_ready(&avc_ready());
 
         let guard = gfx.ctx.lock().unwrap();
         let ctx = guard.as_ref().unwrap();
@@ -8744,10 +8795,7 @@ mod tests {
             ctx.client_supports_avc = true;
             ctx.is_ready = true;
         }
-        GfxHandler {
-            ctx: gfx.ctx.clone(),
-        }
-        .on_ready(&avc_ready());
+        gfx.handler().on_ready(&avc_ready());
 
         let guard = gfx.ctx.lock().unwrap();
         assert_eq!(clocks(guard.as_ref().unwrap()), [started; 11]);
@@ -8767,10 +8815,7 @@ mod tests {
             ctx.surface_id = Some(1);
             ctx.need_keyframe = false;
         }
-        GfxHandler {
-            ctx: gfx.ctx.clone(),
-        }
-        .on_ready(&avc_ready());
+        gfx.handler().on_ready(&avc_ready());
         {
             let guard = gfx.ctx.lock().unwrap();
             let ctx = guard.as_ref().unwrap();
@@ -8785,10 +8830,7 @@ mod tests {
             ctx.client_supports_avc = true;
             ctx.surface_id = Some(1);
         }
-        GfxHandler {
-            ctx: gfx.ctx.clone(),
-        }
-        .on_ready(&avc_ready());
+        gfx.handler().on_ready(&avc_ready());
         assert_eq!(
             gfx.ctx.lock().unwrap().as_ref().unwrap().surface_id,
             Some(1)
@@ -8806,10 +8848,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .start_clocks(built);
-        GfxHandler {
-            ctx: gfx.ctx.clone(),
-        }
-        .on_ready(&avc_ready()); // client_supports_avc is false: declined
+        gfx.handler().on_ready(&avc_ready()); // client_supports_avc is false: declined
 
         let guard = gfx.ctx.lock().unwrap();
         let ctx = guard.as_ref().unwrap();
@@ -8832,9 +8871,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .client_supports_avc = true;
-        let mut handler = GfxHandler {
-            ctx: gfx.ctx.clone(),
-        };
+        let mut handler = gfx.handler();
         assert!(handler.accept_capabilities(&avc_ready()));
         handler.on_ready(&avc_ready());
         assert!(gfx.pipeline_ready());
@@ -8843,9 +8880,7 @@ mod tests {
         // A client without AVC420 is declined before `on_ready`: upstream then
         // sends no CapabilitiesConfirm and never calls `on_ready`.
         let declined = gfx_with_context();
-        let mut handler = GfxHandler {
-            ctx: declined.ctx.clone(),
-        };
+        let mut handler = declined.handler();
         assert!(!handler.accept_capabilities(&avc_ready())); // no AVC
         assert!(!declined.pipeline_ready());
         assert!(!declined.pipeline_pending());
@@ -8871,9 +8906,7 @@ mod tests {
                 .unwrap()
                 .on_shipped(&Regions::Tiles(grid), Instant::now());
         }
-        let handler = || GfxHandler {
-            ctx: gfx.ctx.clone(),
-        };
+        let handler = || gfx.handler();
         handler().on_ready(&avc_ready());
         assert!(gfx.refine_due(Duration::from_millis(4)).is_some());
         handler().on_close();
@@ -8906,9 +8939,7 @@ mod tests {
             .lock()
             .unwrap()
             .on_chunk_queued(7, Instant::now());
-        let mut handler = GfxHandler {
-            ctx: gfx.ctx.clone(),
-        };
+        let mut handler = gfx.handler();
         let acked = |gfx: &Gfx| {
             let guard = gfx.ctx.lock().unwrap();
             let ctx = guard.as_ref().unwrap();
