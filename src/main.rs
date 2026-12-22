@@ -5798,7 +5798,7 @@ mod config_tests {
             assert_eq!(read_password_file(&p).unwrap().as_str(), "two", "{body:?}");
             fs::remove_file(&p).ok();
         }
-        let p = write_pw("pwf7", " sp ace\t\n");
+        let p = write_pw("pwf11", " sp ace\t\n");
         assert_eq!(read_password_file(&p).unwrap().as_str(), " sp ace\t");
         fs::remove_file(&p).ok();
 
