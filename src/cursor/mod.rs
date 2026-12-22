@@ -96,7 +96,7 @@ mod macos {
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
     use ironrdp_pdu::pointer::PointerPositionAttribute;
     use ironrdp_server::{DisplayUpdate, RGBAPointer};
-    use objc2::rc::Retained;
+    use objc2::rc::{autoreleasepool, Retained};
     use objc2::ClassType;
     use objc2_app_kit::{
         NSBitmapFormat, NSBitmapImageRep, NSCompositingOperation, NSCursor, NSDeviceRGBColorSpace,
@@ -326,7 +326,18 @@ mod macos {
             private_api::SkyLightCursor::Unavailable => return None,
             private_api::SkyLightCursor::TooLarge => {}
         }
+        read_nscursor_bitmap()
+    }
 
+    /// [`draw_nscursor_bitmap`] inside an autorelease pool. The capture thread
+    /// never drains one, and AppKit autoreleases the cursor, its image and the
+    /// drawing objects: about 290 KB a read that was never freed.
+    fn read_nscursor_bitmap() -> Option<(Vec<u8>, u16, u16, u16, u16)> {
+        autoreleasepool(|_| unsafe { draw_nscursor_bitmap() })
+    }
+
+    /// The fallback of [`read_cursor_bitmap`]; see [`read_nscursor_bitmap`].
+    unsafe fn draw_nscursor_bitmap() -> Option<(Vec<u8>, u16, u16, u16, u16)> {
         // Fallback: NSCursor's current system cursor, which also sees cursors
         // set by other processes. Used only when SkyLight's cursor is larger
         // than the RDP pointer allows: an animated cursor (Chrome's `progress`)
@@ -550,8 +561,50 @@ mod macos {
     #[cfg(test)]
     mod tests {
         use super::{
-            clamp_pointer_size, fully_transparent, resample_rgba, scale_cursor, xor_mask_32bpp,
+            clamp_pointer_size, fully_transparent, read_nscursor_bitmap, resample_rgba,
+            scale_cursor, xor_mask_32bpp,
         };
+
+        /// Bytes in use in every malloc zone.
+        fn heap_in_use() -> usize {
+            #[repr(C)]
+            #[derive(Default)]
+            struct MallocStatistics {
+                blocks_in_use: std::ffi::c_uint,
+                size_in_use: usize,
+                max_size_in_use: usize,
+                size_allocated: usize,
+            }
+            unsafe extern "C" {
+                fn malloc_zone_statistics(
+                    zone: *mut std::ffi::c_void,
+                    stats: *mut MallocStatistics,
+                );
+            }
+            let mut stats = MallocStatistics::default();
+            unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut stats) };
+            stats.size_in_use
+        }
+
+        /// Without its autorelease pool each read left hundreds of KB behind
+        /// for as long as the thread lived. The bound is far from both results,
+        /// since other tests allocate at the same time.
+        #[test]
+        fn nscursor_reads_free_what_appkit_autoreleases() {
+            const READS: usize = 300;
+            for _ in 0..5 {
+                let _ = read_nscursor_bitmap();
+            }
+            let before = heap_in_use();
+            for _ in 0..READS {
+                let _ = read_nscursor_bitmap();
+            }
+            let grown = heap_in_use().saturating_sub(before);
+            assert!(
+                grown < 20 * 1024 * 1024,
+                "{READS} cursor reads left {grown} bytes allocated"
+            );
+        }
 
         #[test]
         fn a_fully_transparent_cursor_reads_as_hidden() {

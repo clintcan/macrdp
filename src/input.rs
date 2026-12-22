@@ -49,7 +49,7 @@ pub struct InputRelease {
 impl InputRelease {
     pub fn release_all(&self, why: &'static str) {
         #[cfg(target_os = "macos")]
-        lock_inner(&self.inner).release_all(why);
+        objc2::rc::autoreleasepool(|_| lock_inner(&self.inner).release_all(why));
         #[cfg(not(target_os = "macos"))]
         let _ = why;
     }
@@ -120,10 +120,13 @@ impl MacInputHandler {
     }
 }
 
+/// Each event is handled inside its own autorelease pool. The threads that run
+/// the server never drain one, and `CGEventPost` autoreleases about 560 bytes
+/// per event, so without the pool that memory is never freed.
 impl RdpServerInputHandler for MacInputHandler {
     fn keyboard(&mut self, event: KeyboardEvent) {
         #[cfg(target_os = "macos")]
-        lock_inner(&self.inner).keyboard(event);
+        objc2::rc::autoreleasepool(|_| lock_inner(&self.inner).keyboard(event));
         #[cfg(not(target_os = "macos"))]
         trace!(?event, "keyboard event (stub)");
     }
@@ -148,7 +151,9 @@ impl RdpServerInputHandler for MacInputHandler {
         {
             let (width, height) = self.desktop_size.get();
             let letterbox = self.desktop_size.letterbox();
-            lock_inner(&self.inner).mouse(event, width, height, letterbox);
+            objc2::rc::autoreleasepool(|_| {
+                lock_inner(&self.inner).mouse(event, width, height, letterbox);
+            });
         }
         #[cfg(not(target_os = "macos"))]
         trace!(?event, "mouse event (stub)");
