@@ -587,11 +587,12 @@ mod macos {
         }
 
         /// Without its autorelease pool each read left hundreds of KB behind
-        /// for as long as the thread lived. The bound is far from both results,
-        /// since other tests allocate at the same time.
+        /// for as long as the thread lived (hundreds of MB for these reads). The
+        /// bound is far from both results, since other tests allocate whole
+        /// frames (tens of MB) at the same time.
         #[test]
         fn nscursor_reads_free_what_appkit_autoreleases() {
-            const READS: usize = 300;
+            const READS: usize = 1_000;
             for _ in 0..5 {
                 let _ = read_nscursor_bitmap();
             }
@@ -601,7 +602,7 @@ mod macos {
             }
             let grown = heap_in_use().saturating_sub(before);
             assert!(
-                grown < 20 * 1024 * 1024,
+                grown < 100 * 1024 * 1024,
                 "{READS} cursor reads left {grown} bytes allocated"
             );
         }
