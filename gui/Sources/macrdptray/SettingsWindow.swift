@@ -202,7 +202,7 @@ struct SettingsView: View {
                     .disabled(!model.isDirty)
                 Button(L("Apply")) { model.apply() }
                     .keyboardShortcut("s", modifiers: .command)
-                    .disabled(!model.isDirty)
+                    .disabled(!model.isDirty || !model.validMonitorScale)
             }
             .padding(12)
         }
@@ -399,10 +399,13 @@ private struct DisplayTab: View {
                 Toggle(isOn: model.boolBinding("MULTI_MONITOR")) {
                     Text(L("Use all of the client's monitors (experimental)"))
                     Text(model.multiMonitorAllowed
-                        ? L("A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display. Multi-monitor sessions run at 1x; with a HiDPI virtual display, one-monitor Retina clients still get a 2x desktop.")
+                        ? L("A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display.")
                         : L("Needs the headless virtual display and “Keep local screen on” below."))
                 }
                 .disabled(!model.multiMonitorAllowed)
+                if model.bool("MULTI_MONITOR") && model.multiMonitorAllowed {
+                    MonitorScaling(model: model)
+                }
             }
             Section(L("Primary screen (while connected)")) {
                 Picker(L("Physical panel"), selection: Binding(

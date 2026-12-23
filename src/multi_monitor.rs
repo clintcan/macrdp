@@ -44,7 +44,7 @@ pub fn extra_product(index: usize) -> u32 {
 fn others(layout: &Layout) -> Vec<crate::monitor_layout::SessionMonitor> {
     let primary = layout.primary();
     layout
-        .monitors()
+        .point_monitors()
         .iter()
         .enumerate()
         .filter(|&(i, _)| i != primary)
@@ -59,6 +59,7 @@ fn others(layout: &Layout) -> Vec<crate::monitor_layout::SessionMonitor> {
 #[derive(Default)]
 pub struct ExtraDisplays {
     displays: Vec<VirtualDisplay>,
+
     /// --main-display-while-connected: arrange with the session's primary at
     /// (0,0), the Mac's own displays aside (src/main_display.rs).
     main_while_connected: bool,
@@ -94,6 +95,7 @@ impl ExtraDisplays {
     /// arranges all the session's displays as the client's monitors are.
     pub fn sync(&mut self, layout: &Layout, primary: &mut VirtualDisplay) -> Result<()> {
         let wanted = others(layout);
+
         if self.displays.len() > wanted.len() {
             tracing::info!(
                 from = self.displays.len(),
@@ -104,17 +106,14 @@ impl ExtraDisplays {
         }
         for (i, m) in wanted.iter().enumerate() {
             let size = (u32::from(m.width), u32::from(m.height));
-            if let Some(vd) = self.displays.get_mut(i) {
-                if vd.mode_px() != size {
-                    vd.resize(size.0, size.1, 1)
-                        .with_context(|| format!("re-moding extra display {i}"))?;
-                }
-            } else {
+            let index = if i < layout.primary() { i } else { i + 1 };
+            let density = layout.density(index);
+            if i == self.displays.len() {
                 let vd = VirtualDisplay::new_with_identity(
                     size.0,
                     size.1,
                     60,
-                    false,
+                    density.unwrap_or(false),
                     1,
                     extra_serial(i),
                     Some(extra_product(i)),
@@ -129,6 +128,9 @@ impl ExtraDisplays {
                 );
                 self.displays.push(vd);
             }
+            self.displays[i]
+                .sync_mode(size, 1, density, true)
+                .with_context(|| format!("sizing extra display {i}"))?;
         }
         self.arrange(layout, primary)
     }
@@ -189,10 +191,10 @@ impl ExtraDisplays {
     /// The session's displays like the client's monitors, with the primary at
     /// (0,0) as the main display and the Mac's own displays aside.
     fn arrange_as_main(&mut self, layout: &Layout, primary: &mut VirtualDisplay) -> Result<()> {
-        let p = layout.monitors()[layout.primary()];
+        let p = layout.point_monitors()[layout.primary()];
         let mut extras = self.displays.iter();
         let session: Vec<(u32, i32, i32)> = layout
-            .monitors()
+            .point_monitors()
             .iter()
             .enumerate()
             .filter_map(|(i, m)| {
@@ -201,7 +203,7 @@ impl ExtraDisplays {
                 } else {
                     extras.next()?.display_id()
                 };
-                // Points are pixels in a multi-monitor session (UI scale 1).
+                // Anchor the point layout at the primary display.
                 Some((
                     id,
                     i32::from(m.x) - i32::from(p.x),

@@ -1,7 +1,12 @@
 "%@ MB (%@% of RAM)" = "%@ MB (%@% of RAM)";
 "%@ Mbps (ceiling %@)" = "%@ Mbps (ceiling %@)";
 "%@ of 3 complete" = "%@ of 3 complete";
-"A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display. Multi-monitor sessions run at 1x; with a HiDPI virtual display, one-monitor Retina clients still get a 2x desktop." = "A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display. Multi-monitor sessions run at 1x; with a HiDPI virtual display, one-monitor Retina clients still get a 2x desktop.";
+"A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display." = "A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display.";
+"Scale each remote monitor" = "Scale each remote monitor";
+"Follow client scale updates. Use the saved percentages only for a matching layout when the client omits them." = "Follow client scale updates. Use the saved percentages only for a matching layout when the client omits them.";
+"Invalid layout. Include the primary at 0:0 and at least one more monitor." = "Invalid layout. Include the primary at 0:0 and at least one more monitor.";
+"Fallback layout" = "Fallback layout";
+"Leave blank for automatic scaling or enter widthxheight:X:Y@percent (100–200) for each monitor." = "Leave blank for automatic scaling or enter widthxheight:X:Y@percent (100–200) for each monitor.";
 "AAC audio" = "AAC audio";
 "About macrdp" = "About macrdp";
 "Accept connections from a local relay" = "Accept connections from a local relay";

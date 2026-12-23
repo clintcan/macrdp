@@ -174,7 +174,11 @@ hung). Adding or removing a monitor mid-session and the headless modes are still
 1. **Two monitors, H.264, `--virtual-display`, no headless mode, mstsc.** The fork change (1), displays
    (2), per-monitor surfaces (3), input (4). Monitor layout fixed for the session.
 2. Live layout changes (5), headless modes, Windows App, more than two monitors.
-3. Legacy path, a different scale per monitor.
+3. Legacy path. Opt-in [per-monitor scaling](configuration.md#per-monitor-scaling)
+   now uses a second layout in macOS points. RDP, EGFX and input hit testing
+   keep the original pixel rectangles. At connection time the acceptor only
+   exposes those rectangles. Later Display Control updates can supply scale
+   factors even if the pixels do not change.
 
 ## Testing
 

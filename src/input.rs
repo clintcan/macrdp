@@ -524,6 +524,16 @@ mod coord_tests {
     };
 
     #[test]
+    fn scaled_secondary_starts_at_the_seam_in_points() {
+        let map =
+            |xy| super::map_onto_monitor(xy, (3840, 235, 2560, 1600), (2194., 58., 1707., 1067.));
+        assert_eq!(map((3840, 235)), (2194., 58.));
+        assert_eq!(map((5120, 1035)), (3047.5, 591.5));
+        let (x, y) = map((6399, 1834));
+        assert!((3900.0..3901.0).contains(&x) && (1124.0..1125.0).contains(&y));
+    }
+
+    #[test]
     fn a_point_maps_onto_its_monitors_display() {
         // The secondary monitor (1366x768) at desktop (1920,0); its display at
         // global (3840,0), 1:1.

@@ -70,9 +70,8 @@ Useful CLI flags (see `src/main.rs::Args` for the full set):
                           #   arranged like the client's, right of the Mac's own
                           #   displays. The size cap applies per monitor. Needs
                           #   --virtual-display; refused with the headless modes and
-                          #   --no-client-resolution for now. With
-                          #   --virtual-display-hidpi, multi-monitor sessions run at 1x
-                          #   and one-monitor sessions keep the HiDPI behaviour.
+                          #   --no-client-resolution for now. Multi-monitor sessions
+                          #   default to 1x. Single monitors keep the HiDPI policy.
                           #   Each monitor gets its own capture and H.264 surface
                           #   (needs H.264 for that; otherwise legacy bitmaps).
                           #   A layout the client changes mid-session (a monitor's
@@ -82,6 +81,11 @@ Useful CLI flags (see `src/main.rs::Args` for the full set):
                           #   MACRDP_MULTI_MONITOR_MAX (config MULTI_MONITOR_MAX,
                           #   1-16) overrides the most monitors a mid-session layout
                           #   may have (default: the session's count, at least 2).
+--monitor-scale PROFILE   # EXPERIMENTAL. Requires --multi-monitor. Use auto for
+                          #   per-display updates or a comma-separated fallback
+                          #   such as 1920x1080:0:0@125,2560x1440:1920:0@150.
+                          #   Config: ENABLE_MONITOR_SCALE=1, MONITOR_SCALE_PROFILE.
+                          #   See configuration.md#per-monitor-scaling.
 --fps N                   # default 60, or 15 with --no-h264
 --cursor-scale MULT       # pointer size multiplier (default 1.0 = native macOS
                           #   size, hotspot-exact). Bump (e.g. 1.5/2.0) if your
