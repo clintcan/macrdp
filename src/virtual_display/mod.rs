@@ -621,6 +621,13 @@ mod macos {
         online_displays().unwrap_or_default()
     }
 
+    /// Whether some other online display is a hardware mirror of `id`.
+    pub fn is_mirrored_onto(id: u32) -> bool {
+        online_display_ids()
+            .into_iter()
+            .any(|d| d != id && CGDisplay::new(d).mirrors_display() == id)
+    }
+
     /// The right edge (global points) of the online displays not in
     /// `exclude`; 0 if there are none.
     pub fn right_edge_excluding(exclude: &[u32]) -> f64 {
@@ -1172,6 +1179,31 @@ mod macos {
                 self.mode_px = (0, 0);
             }
             Some(id)
+        }
+
+        /// Puts the display back at `width`x`height` pixels and `ui_scale`
+        /// (its configured size) when another display mirrors it, so the Mac's
+        /// own screen doesn't stay at the last client's size while no one is
+        /// connected. On a MacBook with no external display the built-in panel
+        /// mirrors the virtual display between sessions, at whatever size the
+        /// last session left it (seen live 2026-12-18: 952x510 points after an
+        /// iPhone client, lock screen included). Returns whether it re-moded.
+        /// The next connection re-modes for its client as usual.
+        pub fn restore_idle_size(
+            &mut self,
+            width: u32,
+            height: u32,
+            ui_scale: u32,
+        ) -> Result<bool> {
+            if !is_mirrored_onto(self.display_id) {
+                return Ok(false);
+            }
+            let ui_scale = if self.hidpi { ui_scale.max(1) } else { 1 };
+            if self.mode_px == (width, height) && self.ui_scale == ui_scale {
+                return Ok(false);
+            }
+            self.resize(width, height, ui_scale)?;
+            Ok(true)
         }
 
         /// The framebuffer size in pixels: the session size last applied, else
@@ -2938,6 +2970,9 @@ mod stub {
         }
         pub fn resize(&mut self, _width: u32, _height: u32, _ui_scale: u32) -> Result<()> {
             Err(anyhow!("virtual display is macOS-only"))
+        }
+        pub fn restore_idle_size(&mut self, _w: u32, _h: u32, _ui_scale: u32) -> Result<bool> {
+            Ok(false)
         }
         pub fn reanchor_as_main(&mut self) -> Result<bool> {
             Err(anyhow!("virtual display is macOS-only"))
