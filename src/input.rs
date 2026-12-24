@@ -465,6 +465,16 @@ pub fn set_reverse_scroll(on: bool) {
     REVERSE_SCROLL.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The whole-point delta to stamp on a mouse move from `from` to `to`. The
+/// difference of the rounded positions, not the rounded difference: positions
+/// are fractional on a HiDPI or scaled session, and this way the deltas of a
+/// slow drag still add up to the distance moved.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn move_delta(from: (f64, f64), to: (f64, f64)) -> (i64, i64) {
+    let step = |a: f64, b: f64| b.round() as i64 - a.round() as i64;
+    (step(from.0, to.0), step(from.1, to.1))
+}
+
 /// The client's wheel delta, inverted when `reverse` is set.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn wheel_delta(raw: i32, reverse: bool) -> i32 {
@@ -518,7 +528,7 @@ fn ainput_wheel_units(rest: i32, value: i32) -> (i32, i32) {
 mod coord_tests {
     use super::{
         ainput_wheel_units, is_remappable_shortcut, layout_route, map_client_to_display,
-        map_display_to_client, remove_switcher_selection, resync_plan, scroll_lines,
+        map_display_to_client, move_delta, remove_switcher_selection, resync_plan, scroll_lines,
         should_alt_q_quit, should_remap_click, switcher_click_step, wheel_delta, HeldKeys,
         LayoutRoute, ResyncPlan, ResyncTrigger,
     };
@@ -547,6 +557,30 @@ mod coord_tests {
             super::map_onto_monitor((100, 50), (0, 0, 1920, 1080), (0.0, 0.0, 960.0, 540.0)),
             (50.0, 25.0)
         );
+    }
+
+    #[test]
+    fn move_delta_is_the_signed_distance() {
+        assert_eq!(move_delta((100.0, 50.0), (137.0, 29.0)), (37, -21));
+        assert_eq!(move_delta((100.0, 50.0), (100.0, 50.0)), (0, 0));
+        // A display left of or above the main one has negative coordinates.
+        assert_eq!(move_delta((-10.0, -5.0), (-14.0, 3.0)), (-4, 8));
+    }
+
+    #[test]
+    fn move_deltas_of_a_slow_drag_add_up() {
+        // Half a point at a time, as on a 2x session.
+        for dir in [0.5, -0.5] {
+            let (mut pos, mut sum) = ((200.0, 200.0), (0, 0));
+            for _ in 0..40 {
+                let next = (pos.0 + dir, pos.1 - dir);
+                let d = move_delta(pos, next);
+                sum = (sum.0 + d.0, sum.1 + d.1);
+                pos = next;
+            }
+            let moved = (dir * 40.0) as i64;
+            assert_eq!(sum, (moved, -moved));
+        }
     }
 
     #[test]
@@ -2571,6 +2605,7 @@ mod macos {
         }
 
         fn post_move(&mut self, sx: f64, sy: f64) {
+            let (dx, dy) = super::move_delta((self.last_x, self.last_y), (sx, sy));
             self.last_x = sx;
             self.last_y = sy;
             // A client move of the Mac cursor: never sent back as a Pointer
@@ -2598,6 +2633,12 @@ mod macos {
             else {
                 return;
             };
+            // macOS doesn't work these out for a posted event: without them it
+            // is delivered with a delta of 0, and an app that drags by
+            // `NSEvent.deltaX`/`deltaY` rather than by position (the
+            // Cmd+Shift+5 screenshot selection) never sees the drag move.
+            ev.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, dx);
+            ev.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, dy);
             // Carry the held-modifier state onto the move/drag, just as the
             // keyboard path does — so a Cmd/Shift/Alt+drag reads correctly
             // (e.g. Shift-drag to extend a selection). Without this the event
