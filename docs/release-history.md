@@ -4,6 +4,19 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v0.19.5 — the microphone from mstsc on Windows 11 at the right speed, and faster connects
+
+- **The microphone from mstsc on Windows 11 no longer plays fast and choppy (#427, #432; thanks @eduardocp for the report and the measurements).** mstsc 10.0.26100 sends only half the audio it should when it records in mono: 441 bytes every 10 ms at 44.1 kHz, so the voice came out high-pitched with gaps. Asking for a different packet size or for 48 kHz didn't help; in stereo the same mstsc sends the full stream. The server now offers stereo first and takes it whenever the client offers it, keeping mono for clients that can't do stereo. The mic stream uses about twice the bandwidth (about 1.4 Mbit/s), the same as the sound going the other way.
+- **Faster connects on a Mac that has been up a long time (#426, thanks @jourdant).** On macOS 26.6.2, WindowServer can leave thousands of invisible windows behind over display sleep and wake, and each of macrdp's display queries then took about 8 seconds: a client sat on a black screen for up to 17 s after logging in. macrdp now asks only for the displays and the windows on screen, which takes about 20 ms.
+- **The first picture comes sooner (clintcan/IronRDP#13, thanks @rophy).** The server no longer sends a network test burst before the session starts; it measures the link from the first large picture instead. On a 3 Mbit/s link with 100 ms latency the first picture came about 1.8 s sooner, and clients still see the network as fast on a LAN.
+- **A redirected camera logs its progress once a minute (#428)**, not once a second. The manual now explains why a webcam redirected as a RemoteFX USB device shows grey on mstsc, and to use mstsc's *Video capture devices* option instead.
+- **A test that could fail at random is fixed (#430).**
+
+**Verified before release**
+
+- fmt, clippy (stable and nightly), all 689 tests, the controller's 39 Swift tests, the translation check and the IronRDP pin check; CI green for every PR.
+- On a Mac mini in daily use, with Windows 11 mstsc 26100 and Windows App for Mac: the microphone opened in stereo at the full 44,100 frames a second and sounded right on both. The release code then ran for 34 hours on one server process with no panics or errors.
+
 ## v0.19.4 — a security release, and a file paste that survives a new copy on the client
 
 A security release: **upgrade if other people have accounts on your Mac.**
