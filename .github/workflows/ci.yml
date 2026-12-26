@@ -52,6 +52,13 @@ jobs:
             *.actions.githubusercontent.com:443
             *.blob.core.windows.net:443
 
+      # harden-runner allows an address only when it sees the domain resolve to
+      # it. The runner's DNS cache holds answers from before harden-runner
+      # started (the action downloads), and a step that gets one of those
+      # (git, rustup) is dropped. Flushing sends every later lookup through it.
+      - name: Flush the DNS cache
+        run: sudo resolvectl flush-caches || echo "::warning::could not flush the DNS cache"
+
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -113,7 +120,9 @@ jobs:
   test-macos:
     name: test (macos)
     runs-on: macos-15   # Apple Silicon
-    timeout-minutes: 30
+    # The tests and the audit-log integration test share one runner: macOS arm64
+    # runners are scarce, and a job that finds none is cancelled after ~15 min.
+    timeout-minutes: 55
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
@@ -153,39 +162,11 @@ jobs:
           RUSTFLAGS: '-D warnings'
         run: cargo test --locked --target aarch64-apple-darwin
 
-  # End-to-end integration test for the security AUDIT LOG. A cargo test can't
-  # drive CredSSP/NLA (the harness is TLS-only), so this runs a real loopback
-  # macrdp + a real FreeRDP client (`+auth-only`, no GUI) and asserts the JSON
-  # audit stream records the right accept/auth/disconnect events. macOS-only
-  # (it runs the macOS server binary) and needs FreeRDP, so it's its own job.
-  audit-integration:
-    name: audit log (macos integration)
-    runs-on: macos-15
-    timeout-minutes: 25
-    steps:
-      - name: Harden runner
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
-        with:
-          egress-policy: audit # macOS runners only support audit mode
-
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6 # v1.16.1
-        with:
-          toolchain: '1.95.0'
-          target: aarch64-apple-darwin
-
-      - name: Cache cargo build
-        uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
-        with:
-          key: audit-integration
-
-      # sdl-freerdp is the RDP client the test drives. brew ships it in the
-      # `freerdp` formula.
+      # End-to-end integration test for the security AUDIT LOG. A cargo test can't
+      # drive CredSSP/NLA (the harness is TLS-only), so this runs a real loopback
+      # macrdp + a real FreeRDP client (`+auth-only`, no GUI) and asserts the JSON
+      # audit stream records the right accept/auth/disconnect events. It needs the
+      # macOS server binary and FreeRDP. sdl-freerdp is in the `freerdp` formula.
       - name: Install FreeRDP
         run: brew install freerdp
 
