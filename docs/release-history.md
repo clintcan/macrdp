@@ -4,6 +4,15 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v0.19.6 — memory that no longer grows with every keystroke and mouse move
+
+- **The server no longer keeps a little memory for every keystroke and mouse move (#431, thanks @jamesjss).** The threads that handle input never emptied macOS's autorelease pool, so each mouse or keyboard event left about 560 bytes behind for as long as the server ran, and reading the cursor through AppKit (a rare fallback) left hundreds of KB a read. A server that had been up for 28 days had reached 3.2 GB. Input events and the cursor fallback now run inside a pool. Measured with `heap` on a Mac mini: a one-minute session on v0.19.5 left 2,428 `CFData` objects behind (from 29); a session over twice as long with this fix left 72.
+
+**Verified before release**
+
+- fmt, clippy (stable and nightly), all 690 tests (a new one checks that cursor reads free their memory, and fails without the fix), the controller's 39 Swift tests, the translation check and the IronRDP pin check; CI green.
+- On a Mac mini with Windows App for Mac: the `heap` measurements above, before and after the fix. The fix has run there for a short while so far (one session, no errors); the change itself is small.
+
 ## v0.19.5 — the microphone from mstsc on Windows 11 at the right speed, and faster connects
 
 - **The microphone from mstsc on Windows 11 no longer plays fast and choppy (#427, #432; thanks @eduardocp for the report and the measurements).** mstsc 10.0.26100 sends only half the audio it should when it records in mono: 441 bytes every 10 ms at 44.1 kHz, so the voice came out high-pitched with gaps. Asking for a different packet size or for 48 kHz didn't help; in stereo the same mstsc sends the full stream. The server now offers stereo first and takes it whenever the client offers it, keeping mono for clients that can't do stereo. The mic stream uses about twice the bandwidth (about 1.4 Mbit/s), the same as the sound going the other way.
