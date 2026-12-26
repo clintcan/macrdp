@@ -143,7 +143,11 @@ MACRDP_TCP_DROP_SECS=10   # config TCP_DROP_SECS: drop an RDP connection after
                           #   minute or more after the network went away, with the
                           #   shield up and lock-on-disconnect waiting. An outage
                           #   longer than this ends the session, and not every
-                          #   client reconnects by itself. 0 = macOS's own timing;
+                          #   client reconnects by itself. In a blanking mode the
+                          #   Mac's screen then shows the desktop, unlocked, until
+                          #   the client reconnects or lock-on-disconnect locks
+                          #   it; with --detach-primary on macOS 26 the server
+                          #   also restarts (#168). 0 = macOS's own timing;
                           #   at most 3600. Applies to TCP connections, not the
                           #   relay socket's.
 --no-client-resolution    # Don't adopt the resolution the client requests at
