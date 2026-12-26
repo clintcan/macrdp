@@ -475,6 +475,26 @@ fn move_delta(from: (f64, f64), to: (f64, f64)) -> (i64, i64) {
     (step(from.0, to.0), step(from.1, to.1))
 }
 
+/// Where a mouse move starts from, for its delta. Normally `last`, the point
+/// we posted last. The Mac's cursor (`cursor`) can be elsewhere: at startup,
+/// after a disconnect warped it home, or after the Mac's own mouse moved it.
+/// Then the move starts there, or an app that moves by the delta would see one
+/// large jump. A cursor still at one of our `recent` moves is only the
+/// WindowServer catching up with what we posted, and starting from there would
+/// count that distance twice.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn move_origin(
+    last: (f64, f64),
+    cursor: Option<(f64, f64)>,
+    recent: &crate::cursor::moves::ClientMoves,
+    now: std::time::Instant,
+) -> (f64, f64) {
+    match cursor {
+        Some(at) if !recent.is_client_move_at(at, now) => at,
+        _ => last,
+    }
+}
+
 /// The client's wheel delta, inverted when `reverse` is set.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn wheel_delta(raw: i32, reverse: bool) -> i32 {
@@ -528,9 +548,9 @@ fn ainput_wheel_units(rest: i32, value: i32) -> (i32, i32) {
 mod coord_tests {
     use super::{
         ainput_wheel_units, is_remappable_shortcut, layout_route, map_client_to_display,
-        map_display_to_client, move_delta, remove_switcher_selection, resync_plan, scroll_lines,
-        should_alt_q_quit, should_remap_click, switcher_click_step, wheel_delta, HeldKeys,
-        LayoutRoute, ResyncPlan, ResyncTrigger,
+        map_display_to_client, move_delta, move_origin, remove_switcher_selection, resync_plan,
+        scroll_lines, should_alt_q_quit, should_remap_click, switcher_click_step, wheel_delta,
+        HeldKeys, LayoutRoute, ResyncPlan, ResyncTrigger,
     };
 
     #[test]
@@ -581,6 +601,30 @@ mod coord_tests {
             let moved = (dir * 40.0) as i64;
             assert_eq!(sum, (moved, -moved));
         }
+    }
+
+    #[test]
+    fn a_move_starts_where_the_cursor_really_is() {
+        use std::time::{Duration, Instant};
+        let mut recent = crate::cursor::moves::ClientMoves::new();
+        let t0 = Instant::now();
+        // The first move after startup: nothing posted yet.
+        let at = (800.0, 500.0);
+        assert_eq!(move_origin((0.0, 0.0), Some(at), &recent, t0), at);
+
+        let (a, b) = ((100.0, 100.0), (140.0, 100.0));
+        recent.note_at(a, t0);
+        recent.note_at(b, t0 + Duration::from_millis(5));
+        let soon = t0 + Duration::from_millis(10);
+        // The cursor is where we put it, or still catching up with our moves.
+        assert_eq!(move_origin(b, Some(b), &recent, soon), b);
+        assert_eq!(move_origin(b, Some(a), &recent, soon), b);
+        // Rounded by the WindowServer: our exact point, so deltas add up.
+        assert_eq!(move_origin(b, Some((140.4, 99.6)), &recent, soon), b);
+        // Moved by the Mac's own mouse, or warped home on a disconnect.
+        assert_eq!(move_origin(b, Some(at), &recent, soon), at);
+        // Unreadable cursor position.
+        assert_eq!(move_origin(b, None, &recent, soon), b);
     }
 
     #[test]
@@ -1435,6 +1479,10 @@ mod macos {
         source_hid: CGEventSource,
         last_x: f64,
         last_y: f64,
+        /// Our recent moves, for [`super::move_origin`]. Not the process-wide
+        /// ones in `cursor::moves`: those are kept only with
+        /// `--enable-mac-pointer-moves`, and forgotten when a position is sent.
+        recent_moves: crate::cursor::moves::ClientMoves,
         left_down: bool,
         right_down: bool,
         middle_down: bool,
@@ -1586,6 +1634,7 @@ mod macos {
                 source_hid,
                 last_x: 0.0,
                 last_y: 0.0,
+                recent_moves: crate::cursor::moves::ClientMoves::new(),
                 left_down: false,
                 right_down: false,
                 middle_down: false,
@@ -2605,7 +2654,15 @@ mod macos {
         }
 
         fn post_move(&mut self, sx: f64, sy: f64) {
-            let (dx, dy) = super::move_delta((self.last_x, self.last_y), (sx, sy));
+            let now = std::time::Instant::now();
+            let cursor = CGEvent::new(self.source.clone())
+                .ok()
+                .map(|ev| ev.location())
+                .map(|p| (p.x, p.y));
+            let from =
+                super::move_origin((self.last_x, self.last_y), cursor, &self.recent_moves, now);
+            let (dx, dy) = super::move_delta(from, (sx, sy));
+            self.recent_moves.note_at((sx, sy), now);
             self.last_x = sx;
             self.last_y = sy;
             // A client move of the Mac cursor: never sent back as a Pointer
