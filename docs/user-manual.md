@@ -131,9 +131,16 @@ Click the menu-bar icon for the controller's menu:
 | **Show macrdp…** | Opens Connection settings or the guide if access is missing and reminders are enabled. |
 | **Language** | Changes the controller language immediately, even during a remote session. |
 | **Setup Guide…** | Reopens the [guide](#first-start) to manage permissions. |
+| **Disconnect Virtual Display** | Removes an idle virtual monitor. Windows left on it may move back to the Mac. |
 | **Start** / **Stop** / **Restart** | Starts or stops the server. The first Start sets everything up. |
 | **Re-enter Password…** | Shown if the stored password no longer works (for example after you changed it). With a password file (`PASSWORD_FILE`) the menu says so instead: fix the file and the server reads it again. |
 | **Quit Controller** | Closes the controller; the server keeps running. |
+
+**Disconnect Virtual Display** appears only when a compatible server advertises an idle
+display through a private `park-<pid>-<nonce>.sock` socket next to `config.env`. Older
+servers keep their existing menu. If a client reconnects before you click, reopen the
+menu to see the current state. The controller reports success only after the server
+confirms removal.
 
 Choose **Language** from the menu bar or use the globe in the settings sidebar.
 **System Default** follows your Mac’s preferred languages and falls back to English.

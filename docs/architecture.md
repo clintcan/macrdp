@@ -162,6 +162,9 @@ src/virtual_display/    Opt-in headless display via undocumented
                         private_api.rs (the maintenance boundary —
                         when Apple changes the API in a future macOS,
                         update only that file).
+  owner.rs              Each handle lives in a helper process. The server
+                        creates and resizes the display over a private
+                        socket pair. EOF retires the handle on parent exit.
 src/h264.rs       EGFX/H.264 video pipeline (default; off with --no-h264).
                   Bridges the VideoToolbox encoder (src/videotoolbox.rs) to
                   upstream's GraphicsPipelineServer: per SCK frame, encode →
