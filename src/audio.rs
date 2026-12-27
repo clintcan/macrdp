@@ -76,7 +76,7 @@ pub struct MacRdpsnd {
     /// then disable/capture kills the audio stream's content source. The
     /// virtual display survives both, so audio must follow it, not
     /// `displays.first()` (which is the physical primary).
-    target_display_id: Option<u32>,
+    target_display_id: Option<crate::virtual_display::DisplayTarget>,
 }
 
 impl MacRdpsnd {
@@ -85,7 +85,7 @@ impl MacRdpsnd {
         mute_on_minimize: bool,
         enable_aac: bool,
         aac_bitrate: u32,
-        target_display_id: Option<u32>,
+        target_display_id: Option<crate::virtual_display::DisplayTarget>,
     ) -> Self {
         Self {
             sender: Arc::new(Mutex::new(None)),
@@ -121,7 +121,7 @@ impl SoundServerFactory for MacRdpsnd {
             display_suppressed: self.display_suppressed.clone(),
             mute_on_minimize: self.mute_on_minimize,
             aac_bitrate: self.aac_bitrate,
-            target_display_id: self.target_display_id,
+            target_display_id: self.target_display_id.clone(),
         })
     }
 
@@ -192,7 +192,7 @@ struct MacRdpsndBackend {
     /// format is `WAVE_FORMAT_AAC_MS`.
     aac_bitrate: u32,
     /// Display the audio SCStream binds to — see [`MacRdpsnd::target_display_id`].
-    target_display_id: Option<u32>,
+    target_display_id: Option<crate::virtual_display::DisplayTarget>,
 }
 
 // Note: format negotiation (server-preference selection + the client-list
@@ -251,7 +251,7 @@ impl RdpsndServerHandler for MacRdpsndBackend {
         let display_suppressed = self.display_suppressed.clone();
         let mute_on_minimize = self.mute_on_minimize;
         let aac_bitrate = self.aac_bitrate;
-        let target_display_id = self.target_display_id;
+        let target_display_id = self.target_display_id.clone();
         // Dedicated OS thread at USER_INTERACTIVE QoS for the entire
         // capture / resample / channel-send pipeline. Tokio workers ride
         // USER_INITIATED (see main.rs::boost_thread_qos) which a cargo
@@ -344,8 +344,9 @@ fn audio_display<T>(displays: &[T], target: Option<u32>, id: impl Fn(&T) -> u32)
 /// ([`crate::REBIND_AUDIO`]): a filter made before a re-mode can leave the
 /// stream delivering only zeros.
 async fn audio_filter(
-    target_display_id: Option<u32>,
+    target_display_id: Option<&crate::virtual_display::DisplayTarget>,
 ) -> anyhow::Result<screencapturekit::prelude::SCContentFilter> {
+    use anyhow::Context;
     use screencapturekit::prelude::SCContentFilter;
     // Audio can start before video. Do not let it independently trigger
     // ScreenCaptureKit's permission prompt on each reconnect.
@@ -363,7 +364,9 @@ async fn audio_filter(
                 ))
             })?;
         let displays = content.displays();
-        let target = target_display_id.map(crate::virtual_display::current_id);
+        let target = target_display_id
+            .map(|t| t.id().context("virtual audio session ended"))
+            .transpose()?;
         if let Some(selected) = audio_display(&displays, target, |d| d.display_id()) {
             tracing::debug!(
                 bound_display_id = selected.display_id(),
@@ -396,15 +399,35 @@ async fn capture_loop(
     mute_on_minimize: bool,
     use_aac: bool,
     aac_bitrate: u32,
-    target_display_id: Option<u32>,
+    target_display_id: Option<crate::virtual_display::DisplayTarget>,
 ) -> anyhow::Result<()> {
     use anyhow::{anyhow, Context};
     use rubato::Resampler;
     use screencapturekit::async_api::AsyncSCStream;
     use screencapturekit::prelude::{CMTime, SCStreamConfiguration, SCStreamOutputType};
 
+    // Wait until video has established the desktop and its protection.
+    if let Some(target) = target_display_id.as_ref() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !target.is_ready() {
+            if generation.load(Ordering::SeqCst) != my_gen || std::time::Instant::now() >= deadline
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+    let current = || {
+        generation.load(Ordering::SeqCst) == my_gen
+            && target_display_id
+                .as_ref()
+                .is_none_or(|target| target.is_ready())
+    };
+    if !current() {
+        return Ok(());
+    }
     crate::AUDIO_STREAM_BUILDS.fetch_add(1, Ordering::Relaxed);
-    let mut filter = audio_filter(target_display_id).await?;
+    let mut filter = audio_filter(target_display_id.as_ref()).await?;
 
     // An SCStream always captures video too. This stream only reads audio, so
     // without a size and frame interval SCK captured the whole display at its
@@ -528,7 +551,7 @@ async fn capture_loop(
     let mut first_audible_logged = false;
 
     'reconnect: loop {
-        if generation.load(Ordering::SeqCst) != my_gen {
+        if !current() {
             debug!(my_gen, "audio capture loop superseded; exiting");
             break 'reconnect;
         }
@@ -558,7 +581,7 @@ async fn capture_loop(
         input_buf[1].clear();
 
         loop {
-            if generation.load(Ordering::SeqCst) != my_gen {
+            if !current() {
                 debug!(my_gen, "audio capture loop superseded; exiting");
                 let _ = stream.stop_capture();
                 break 'reconnect;
@@ -576,7 +599,7 @@ async fn capture_loop(
             if crate::REBIND_AUDIO.swap(false, Ordering::Relaxed) {
                 let _ = stream.stop_capture();
                 consecutive_failures = 0;
-                match audio_filter(target_display_id).await {
+                match audio_filter(target_display_id.as_ref()).await {
                     Ok(f) => filter = f,
                     Err(e) => warn!("audio: rebinding the content filter failed: {e:#}"),
                 }
@@ -664,7 +687,7 @@ async fn capture_loop(
             ) {
                 let _ = stream.stop_capture();
                 consecutive_failures = 0;
-                match audio_filter(target_display_id).await {
+                match audio_filter(target_display_id.as_ref()).await {
                     Ok(f) => filter = f,
                     Err(e) => warn!("audio: rebinding the content filter failed: {e:#}"),
                 }
@@ -897,7 +920,7 @@ async fn capture_loop(
     _mute_on_minimize: bool,
     _use_aac: bool,
     _aac_bitrate: u32,
-    _target_display_id: Option<u32>,
+    _target_display_id: Option<crate::virtual_display::DisplayTarget>,
 ) -> anyhow::Result<()> {
     Ok(())
 }
