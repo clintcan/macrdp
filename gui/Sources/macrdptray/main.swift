@@ -220,6 +220,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             setup.image = NSImage(systemSymbolName: "exclamationmark.circle", accessibilityDescription: SetupText.attention)
         }
         menu.addItem(setup)
+        if let pid = st.pid, let path = parkedDisplaySocket(pid: pid) {
+            let release = item(L("Disconnect Virtual Display"), #selector(disconnectDisplay(_:)))
+            release.representedObject = path
+            release.tag = pid
+            release.toolTip = L("Remaining windows may appear on the Mac.")
+            menu.addItem(release)
+        }
         menu.addItem(languageMenuItem())
         menu.addItem(.separator())
 
@@ -227,13 +234,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let title = pending.applyState == .saving ? L("Saving settings…") : L("Saved — restarting server…")
             menu.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
         } else if st.pid != nil {
-            if let pid = st.pid, let path = parkedDisplaySocket(pid: pid) {
-                let release = item(L("Disconnect Virtual Display"), #selector(disconnectDisplay(_:)))
-                release.representedObject = path
-                release.tag = pid
-                release.toolTip = L("Remaining windows may appear on the Mac.")
-                menu.addItem(release)
-            }
             menu.addItem(item(L("Stop"), #selector(stop)))
             menu.addItem(item(L("Restart"), #selector(restart)))
         } else {

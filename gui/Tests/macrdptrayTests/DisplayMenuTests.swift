@@ -2,7 +2,7 @@ import Darwin
 import XCTest
 @testable import macrdptray
 
-final class DisplayPolicyTests: XCTestCase {
+final class DisplayMenuTests: XCTestCase {
     private let pid = Int(getpid())
 
     // Keep the socket path within Darwin's sun_path even with a long TMPDIR.
