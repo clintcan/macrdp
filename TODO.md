@@ -201,6 +201,25 @@ then delete; promote a parked item to *In flight* when work actually starts.
 
 ## Deferred — scoped, not started
 
+- [ ] **After 1.0, in this order (from a comparison with another macOS RDP server, 2026-12-27):**
+  1. **Mouse back/forward buttons.** IronRDP already advertises extended-mouse support and delivers
+     `MouseButton::X1`/`X2`, but `input.rs` handles only left, right and middle, so the client's back
+     and forward clicks go nowhere. Post them as macOS buttons 3 and 4 (other-mouse events with the
+     button number set). Small, macrdp-only; 1.0.x.
+  2. **The server certificate's fingerprint in the setup guide**, so a user can check the client's
+     first "unknown certificate" warning instead of clicking through it. Controller UI.
+  3. **Export Diagnostics** in the controller: one zip of the logs, `config.env` and versions, with
+     secrets removed and client addresses optionally masked, to attach to an issue.
+  4. **An RDP password separate from the Mac login password (opt-in, 1.1).** Today NLA checks the
+     Mac account password, so a leaked RDP password also opens the Mac, the Keychain and `sudo`, and
+     the stored secret is the login password. With a separate password (its own Keychain item) and
+     auto-unlock off, the login password needn't be stored at all; auto-unlock would keep needing it.
+     Changes the auth model, so opt-in in 1.x, possibly the default in 2.0.
+  5. **An address allowlist (opt-in), and a startup warning for public addresses.** Accept only the
+     local network and listed ranges (e.g. Tailscale's 100.64.0.0/10, a ZeroTier network), applied to
+     the relay socket's reported address too. Not a default: connecting over the internet on purpose
+     must keep working under the compatibility promise. Log a warning when a connection comes from a
+     public address while no allowlist is set.
 - [ ] **Title Case for buttons, menu items and window titles (#436).** Settings labels stay in sentence
   case, as in System Settings. Not in Title Case today: "Add app…", "Clear list", "Refresh status",
   "Edit config.env directly…", "Keep default trigger", "Set Up Remote Desktop preset", and the window
