@@ -22,8 +22,7 @@ final class SettingsModel: ObservableObject {
     @Published private(set) var saved: [String: String]
     /// Working copy the UI edits; differs from `saved` exactly when dirty.
     @Published var draft: [String: String]
-    /// Set after a successful Apply, for transient "Applied ✓" feedback.
-    @Published var lastAppliedAt: Date?
+    @Published private(set) var applyState: ApplyState = .idle
     /// Cached at open + after Apply (NOT recomputed in the view body — it shells
     /// out to `launchctl`, which per-render would spawn a subprocess per keystroke).
     @Published private(set) var serverRunning = false
@@ -65,23 +64,48 @@ final class SettingsModel: ObservableObject {
     /// True when the draft diverges from the on-disk config, i.e. Apply has work.
     var isDirty: Bool { draft != saved }
 
-    func reload() {
-        let cfg = controller.readConfig()
-        saved = cfg
-        draft = cfg
+    func revert() {
+        guard applyState != .saving else { return }
+        draft = saved
+        if applyState == .saveFailed { applyState = .idle }
     }
 
-    func revert() { draft = saved }
-
-    /// Write every changed key, then kickstart once (if the server is running).
     func apply() {
-        for (key, value) in draft where saved[key] != value {
-            controller.writeConfig(key: key, value: value)
+        guard !isSample else { return }
+        apply(using: SettingsApply(controller: controller))
+    }
+
+    func apply(using operation: SettingsApply) {
+        guard !applyState.busy, isDirty, controller.pendingSettings == nil else { return }
+        let snapshot = draft
+        let changes = snapshot.filter { saved[$0.key] != $0.value }
+        controller.pendingSettings = self
+        applyState = .saving
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let config: [String: String]
+            do {
+                config = try operation.save(changes)
+            } catch {
+                DispatchQueue.main.async { [self] in
+                    controller.pendingSettings = nil
+                    applyState = .saveFailed
+                }
+                return
+            }
+            DispatchQueue.main.async { [self] in
+                // Keep edits made after the user pressed Apply.
+                let newer = draft.filter { snapshot[$0.key] != $0.value }
+                saved = config
+                draft = config.merging(newer) { _, latest in latest }
+                applyState = .restarting
+            }
+            let result = operation.activate(config)
+            DispatchQueue.main.async { [self] in
+                controller.pendingSettings = nil
+                serverRunning = result == .restarted
+                applyState = result
+            }
         }
-        controller.applyIfRunning()
-        reload()
-        serverRunning = controller.agentState().pid != nil
-        lastAppliedAt = Date()
     }
 
     // MARK: - Typed value access + SwiftUI bindings

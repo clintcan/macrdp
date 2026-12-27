@@ -12,7 +12,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let onClose: () -> Void
 
     init(controller: AppController, onClose: @escaping () -> Void) {
-        self.model = SettingsModel(controller: controller)
+        self.model = controller.pendingSettings ?? SettingsModel(controller: controller)
         self.onClose = onClose
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 600, height: 580),
@@ -37,13 +37,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard model.applyState != .saving else { return false }
         guard model.isDirty else { return true }
         let a = NSAlert()
         a.messageText = L("Discard unsaved changes?")
         a.informativeText = L("Some settings haven't been applied yet. Close and discard them?")
         a.addButton(withTitle: L("Discard"))
         a.addButton(withTitle: L("Cancel"))
-        return a.runModal() == .alertFirstButtonReturn
+        guard a.runModal() == .alertFirstButtonReturn else { return false }
+        model.revert()
+        return true
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -199,10 +202,10 @@ struct SettingsView: View {
                 status
                 Spacer()
                 Button(L("Revert")) { model.revert() }
-                    .disabled(!model.isDirty)
+                    .disabled(!model.isDirty || model.applyState == .saving)
                 Button(L("Apply")) { model.apply() }
                     .keyboardShortcut("s", modifiers: .command)
-                    .disabled(!model.isDirty)
+                    .disabled(!model.isDirty || model.applyState.busy)
             }
             .padding(12)
         }
@@ -237,12 +240,27 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var status: some View {
-        if model.isDirty {
+        if model.applyState.busy {
+            ProgressView().controlSize(.small)
+            Text(model.applyState == .saving ? L("Saving settings…") : L("Saved — restarting server…"))
+                .font(.callout)
+            if model.applyState == .restarting && model.isDirty {
+                Text(L("Unsaved changes")).font(.callout)
+            }
+        } else if model.applyState == .saveFailed && model.isDirty {
+            Label(L("Save failed — check config.env permissions"), systemImage: "exclamationmark.triangle")
+                .font(.callout).foregroundColor(.orange)
+        } else if model.applyState == .restartFailed || model.applyState == .unconfirmed {
+            Label(model.applyState == .restartFailed ? L("Saved — restart failed") : L("Saved — listener not confirmed"),
+                  systemImage: "exclamationmark.triangle")
+                .font(.callout).foregroundColor(.orange)
+            if model.isDirty { Text(L("Unsaved changes")).font(.callout) }
+        } else if model.isDirty {
             Label(L("Unsaved changes — Apply to restart the server with them"),
                   systemImage: "pencil.circle")
                 .font(.callout).foregroundColor(.secondary)
-        } else if model.lastAppliedAt != nil {
-            Label(model.serverRunning ? L("Applied — server restarted") : L("Applied (server not running)"),
+        } else if model.applyState == .restarted || model.applyState == .stopped {
+            Label(model.serverRunning ? L("Applied — server restarted") : L("Saved — takes effect on next start"),
                   systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundColor(.secondary)
         } else {
@@ -732,9 +750,12 @@ private struct StatusView: View {
                 HStack {
                     Text(L("Status"))
                     Spacer()
-                    Text(stats.running ? L("Running (PID %@)", String(stats.pid)) : L("Stopped"))
+                    Text(model.applyState == .restarting ? L("Saved — restarting server…") :
+                         (stats.running ? L("Running (PID %@)", String(stats.pid)) : L("Stopped")))
                         .foregroundColor(.secondary).textSelection(.enabled)
-                    if stats.running {
+                    if model.applyState.busy {
+                        ProgressView().controlSize(.small)
+                    } else if stats.running {
                         Button(L("Restart")) { act { $0.restart() } }
                         Button(L("Stop")) { act { $0.stop() } }
                     } else {
