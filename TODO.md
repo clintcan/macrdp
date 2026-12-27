@@ -215,9 +215,10 @@ then delete; promote a parked item to *In flight* when work actually starts.
      the stored secret is the login password. With a separate password (its own Keychain item) and
      auto-unlock off, the login password needn't be stored at all; auto-unlock would keep needing it.
      Changes the auth model, so opt-in in 1.x, possibly the default in 2.0.
-  5. **An address allowlist (opt-in), and a startup warning for public addresses.** Accept only the
-     local network and listed ranges (e.g. Tailscale's 100.64.0.0/10, a ZeroTier network), applied to
-     the relay socket's reported address too. Not a default: connecting over the internet on purpose
+  5. **An address allowlist (opt-in), and a startup warning for public addresses.** The default
+     listen address is already loopback only (`127.0.0.1:3390`); this is for people who open it to the
+     LAN (`0.0.0.0`) and then forward the port. Accept only the local network and listed ranges (e.g.
+     Tailscale's 100.64.0.0/10, a ZeroTier network), applied to the relay socket's reported address too. Not a default: connecting over the internet on purpose
      must keep working under the compatibility promise. Log a warning when a connection comes from a
      public address while no allowlist is set.
 - [ ] **Title Case for buttons, menu items and window titles (#436).** Settings labels stay in sentence

@@ -506,11 +506,10 @@ struct Args {
     relay_socket: bool,
 
     /// Don't report network characteristics to the client. By default macrdp
-    /// does (MS-RDPBCGR 2.2.14 auto-detect): a 256 KiB bandwidth burst and an
-    /// RTT probe while the client logs in, then RTT probes and bandwidth
-    /// measurements on the MCS message channel, and Network Characteristics
-    /// Result PDUs the client can show, for example in the Windows
-    /// connection-quality dialog. Without them mstsc and Windows App can warn
+    /// does (MS-RDPBCGR 2.2.14 auto-detect): RTT probes on the MCS message
+    /// channel, bandwidth measured from the first large picture (and later large
+    /// ones), and Network Characteristics Result PDUs the client can show, for
+    /// example in the Windows connection-quality dialog. Without them mstsc and Windows App can warn
     /// "Your network might be slow" on a fast LAN. IronRDP's own auto-detect
     /// does the work; macrdp ticks it once a second. Only for clients that open
     /// the message channel. Config: NETWORK_AUTODETECT=0.
@@ -879,10 +878,9 @@ struct Args {
     #[arg(long = "max-client-size", value_name = "WxH", value_parser = parse_max_client_size)]
     max_client_size: Option<(u16, u16)>,
 
-    /// On Cmd+Tab, un-minimize the target app's window (bring it back from the
-    /// Dock) instead of just activating the app. Off by default, which matches
-    /// native macOS — Cmd+Tab activates a minimized app but doesn't restore its
-    /// window. macOS-only.
+    /// Also restore the minimized windows of the apps passed through while
+    /// Cmd+Tab is held. The app you release on has its window restored either
+    /// way. Off by default. macOS-only.
     #[arg(long = "unminimize-on-switch")]
     unminimize_on_switch: bool,
 
@@ -974,7 +972,7 @@ struct Args {
     /// entirely from the file — this is what the LaunchAgent passes so launchd
     /// runs THIS signed binary directly (stable Background-Task-Management
     /// identity, no unsigned wrapper script). See packaging/config.env.example
-    /// for the recognized keys; unknown keys are ignored.
+    /// for the recognized keys; an unknown key is logged as a warning.
     #[arg(long)]
     config: Option<PathBuf>,
 
