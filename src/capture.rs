@@ -3672,18 +3672,22 @@ pub(crate) mod macos {
                     }
                 }
 
-                // Progressive can lose a surface while the desktop is static.
-                // SCK may deliver only idle notices, so repaint the last valid
-                // capture without waiting for the next pixel change.
-                if self.last_frame.is_some()
-                    && !self.pending_resize.has_pending()
-                    && self
-                        .gfx
-                        .as_ref()
-                        .is_some_and(|gfx| gfx.progressive_repaint_pending(self.was_suppressed))
-                {
-                    self.was_suppressed = false;
-                    self.send_held_frame();
+                // After negotiation a static desktop may have no new SCK
+                // samples. Repaint directly on the confirmed Progressive
+                // surface, without entering the legacy negotiation fallback.
+                if self.first_egfx_frame_sent && !self.pending_resize.has_pending() {
+                    if let (Some(gfx), Some(pb)) = (&self.gfx, &self.last_frame) {
+                        if gfx.progressive_repaint_pending(self.was_suppressed) {
+                            self.was_suppressed = false;
+                            self.flush_remaining = 0;
+                            if let Err(error) = submit_to_gfx(gfx, pb, self.nv12, true, false) {
+                                // A stale buffer may no longer fit after resize.
+                                // The next fresh capture still owes a keyframe.
+                                self.last_frame = None;
+                                tracing::warn!(%error, "Progressive repaint failed");
+                            }
+                        }
+                    }
                 }
 
                 // While a flush burst OR a debounced resize is pending, don't
