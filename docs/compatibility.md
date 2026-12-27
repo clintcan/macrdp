@@ -77,7 +77,7 @@ These may change in any release. The release notes mention changes that users wo
 notice.
 
 - **Experimental features**, marked EXPERIMENTAL in [cli.md](cli.md): `--multi-monitor`,
-  `--lock-on-disconnect`, `--auto-unlock`, `--capture-nv12`, `--enable-usb-redirection`,
+  `--lock-on-disconnect`, `--release-display-after-lock`, `--auto-unlock`, `--capture-nv12`, `--enable-usb-redirection`,
   `--enable-microphone-redirection` and `--udp-migrate-egfx` (and their `config.env`
   keys). When one becomes stable, the release notes say so, and from then on it is covered.
 - **Hidden flags** (`--enable-h264`, `--lazy-paste`, `--network-autodetect`,
