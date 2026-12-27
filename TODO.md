@@ -13,17 +13,23 @@ then delete; promote a parked item to *In flight* when work actually starts.
   so everything already shipped stays valid. The three provisioning profiles were regenerated for it
   (local copies `macrdpprov3`, `macrdpprovcontroller2`, `macrdpprovcameracontroller2`; use these for the
   `-usb` DMG), and a full signed build with them was checked (the USB-entitled server and the
-  controller launch). Still to see: the first notarized release with it. The new certificate lasts
-  13 months, not 5 years: renew in December 2027, and regenerate the profiles again then.
-- [ ] **1.0 gates** (`docs/production-readiness-roadmap.md`, "Road to 1.0"): (1) a couple of weeks
-  of only patch releases (v0.19.x) in real use; (2) the compatibility promise, drafted in
-  `docs/compatibility.md`, plus its "Before 1.0" list: done (unknown-key warnings and the
-  deprecation mechanism, #410/#412); (3) a copy on the client no longer aborts a file paste in
-  progress: done (#422), live-verified 2026-12-20 on the mini with Windows 11 mstsc: a 408 MB file
-  pasted while a new copy was made on the client finished 40 s after that copy, byte-exact (SHA-256
-  matched the original). Also
-  before 1.0: a 48 h soak of the release candidate (the last was v0.11.2), and ideally the two
-  advisories published.
+  controller launch). Notarized releases with it: v0.19.4, v0.19.5 and v0.19.6. The new certificate
+  lasts 13 months, not 5 years: renew in December 2027, and regenerate the profiles again then.
+- [ ] **1.0** (`docs/production-readiness-roadmap.md`, "Road to 1.0"). The gates: (1) a couple of
+  weeks of only patch releases in real use: v0.19.0 shipped 2026-12-16, patches through v0.19.6
+  (2026-12-27); (2) the compatibility promise, drafted in `docs/compatibility.md`, and its code
+  prerequisites: done (unknown-key warnings and the deprecation mechanism, #410/#412); (3) a copy on
+  the client no longer aborts a file paste in progress: done (#422), live-verified 2026-12-20. The
+  three security advisories were published 2026-12-22; their CVE numbers are still pending (requested;
+  if none by early January, ask MITRE and give the GHSA as the existing advisory).
+  **Plan agreed 2026-12-27.** Merged for 1.0 after v0.19.6, each live-verified on the mini: #433
+  (mouse deltas: the Cmd+Shift+5 selection resizes), #413 (a dead connection dropped after about
+  10 s) and #440 (that default only with lock-on-disconnect: in shield mode without a lock, a 30 s
+  outage otherwise showed the unlocked desktop for 30 s). Features are frozen until 1.0: #379, #435,
+  #409, #415, #425 and wakewon's others go to 1.0.x or 1.1. Left: #439 (CI), a 1.0.0 release
+  candidate on the mini for a 48 h soak, the review of `compatibility.md`'s lists against the code
+  (`macrdp --help`, `config.env.example`, the audit and stats fields), and the README ("v0") and
+  roadmap refresh. Then tag 1.0.0 from the soaked code, changing only the version and docs.
 - [ ] **The 2026-12-16 mini freeze: follow-up.** Root cause likely, not proven: the server runs on the
   main thread and a synchronous call there never returned (WindowServer logged `universalaccessd`
   failing its pings from the session's connect; on the mini it fails them all day, with or without a
@@ -194,6 +200,20 @@ then delete; promote a parked item to *In flight* when work actually starts.
   by rophy on #228). We pin 1.95, so CI is unaffected until then.
 
 ## Deferred — scoped, not started
+
+- [ ] **Title Case for buttons, menu items and window titles (#436).** Settings labels stay in sentence
+  case, as in System Settings. Not in Title Case today: "Add app…", "Clear list", "Refresh status",
+  "Edit config.env directly…", "Keep default trigger", "Set Up Remote Desktop preset", and the window
+  titles "Set up macrdp" and "Choose an app to keep Ctrl unmapped in". The English strings are also the
+  lookup keys of the translations, so the four tables change together. After 1.0.
+- [ ] **A slider in the ChatGPT app reverts over macrdp (#437).** Clicks, drags and the arrow keys all
+  revert it. #433 (mouse deltas, in 1.0) may fix the dragging; the reporter was asked to retest after
+  the next release, reporting each separately. The arrow keys suggest a second cause.
+- [ ] **CI: GitHub Actions updates.** harden-runner was pinned at v2.19.4 for months, past the fix for
+  its westus2 DNS bug (harden-runner#708, which dropped git and rustup in block mode); #439 moves it to
+  v2.24.0. v2.24.1 (2026-12-18) can follow once it has been out a couple of weeks. Worth considering:
+  a Dependabot config for the `github-actions` ecosystem only, so pinned actions get update PRs to
+  review.
 
 - [ ] **Pre-existing gaps found reviewing the 79e763a0 rebase (clintcan/IronRDP#3, 2026-11-21).** Not
   regressions; present on `macrdp` too. (a) After an in-place Deactivation-Reactivation (blank recovery), the
