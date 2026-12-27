@@ -137,17 +137,18 @@ MACRDP_TCP_DROP_SECS=10   # config TCP_DROP_SECS: drop an RDP connection after
                           #   about this many seconds without hearing from the
                           #   client (TCP keepalive, plus a limit on unacknowledged
                           #   data, which can take a few seconds longer). Default:
-                          #   10 with --lock-on-disconnect, --shield-primary,
-                          #   --capture-primary or --detach-primary; off otherwise.
-                          #   macOS on its own can keep a dead connection for a
-                          #   minute or more after the network went away, with the
-                          #   shield up and lock-on-disconnect waiting. An outage
-                          #   longer than this ends the session, and not every
-                          #   client reconnects by itself. In a blanking mode the
-                          #   Mac's screen then shows the desktop, unlocked, until
-                          #   the client reconnects or lock-on-disconnect locks
-                          #   it; with --detach-primary on macOS 26 the server
-                          #   also restarts (#168). 0 = macOS's own timing;
+                          #   10 with --lock-on-disconnect (and the blanking mode
+                          #   it needs); off otherwise. macOS on its own can keep
+                          #   a dead connection for a minute or more after the
+                          #   network went away, and lock-on-disconnect waits for
+                          #   it. An outage longer than this ends the session, and
+                          #   not every client reconnects by itself. In a blanking
+                          #   mode the Mac's screen then shows the desktop until
+                          #   the client reconnects or the lock starts; with
+                          #   --detach-primary on macOS 26 the server also
+                          #   restarts (#168). Without lock-on-disconnect the
+                          #   shield stays up through such an outage, which is why
+                          #   it is off there. 0 = macOS's own timing;
                           #   at most 3600. Applies to TCP connections, not the
                           #   relay socket's.
 --no-client-resolution    # Don't adopt the resolution the client requests at

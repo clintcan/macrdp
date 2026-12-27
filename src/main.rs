@@ -5075,12 +5075,13 @@ async fn async_main() -> Result<()> {
         username,
     );
     // How soon a connection whose network is gone is dropped (TCP_DROP_SECS).
-    // On by default only where a dead connection holds up the Mac itself.
+    // On by default only with lock-on-disconnect in effect (it needs a blanking
+    // mode): there a dead connection keeps the Mac from locking. A blanking mode
+    // alone keeps its screen hidden while the connection lives, and dropping it
+    // early would show the unlocked desktop until the client reconnects.
     let tcp_drop = tcp_drop::configured(
         args.lock_on_disconnect
-            || args.detach_primary
-            || args.capture_primary
-            || args.shield_primary,
+            && (args.detach_primary || args.capture_primary || args.shield_primary),
     );
     if let Some(drop) = tcp_drop {
         info!(
