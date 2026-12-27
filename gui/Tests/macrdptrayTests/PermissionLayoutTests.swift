@@ -24,8 +24,8 @@ final class PermissionLayoutTests: XCTestCase {
             let layout = PermissionLayout(OperatingSystemVersion(
                 majorVersion: major, minorVersion: minor, patchVersion: patch))
             XCTAssertEqual(layout, expected)
-            XCTAssertEqual(layout.supportsDrag, expected != .protectionOverride)
-            XCTAssertEqual(layout.addHint.lowercased().contains("drag"), layout.supportsDrag)
+            XCTAssertTrue(layout.addHint.lowercased().contains("drag"))
+            XCTAssertEqual(layout.addHint.contains("file picker"), expected == .protectionOverride)
             XCTAssertTrue(layout.addHint.contains("+"))
             XCTAssertTrue(layout.addHint.contains("macrdp.app"))
         }
@@ -54,7 +54,8 @@ final class PermissionLayoutTests: XCTestCase {
         XCTAssertTrue(manual.message(layout: layout).contains(layout.inputTitle))
         XCTAssertTrue(SetupModel.Notice.settingsUnavailable(.screen).message(layout: layout)
             .contains(layout.screenTitle))
-        XCTAssertFalse(layout.addHint.contains("拖"))
+        XCTAssertTrue(layout.addHint.contains("拖"))
+        XCTAssertTrue(layout.addHint.contains("文件选择窗口"))
     }
 
     func testStepsAreOnlyForUnverifiedOrMissingInputOnTheNewPane() {

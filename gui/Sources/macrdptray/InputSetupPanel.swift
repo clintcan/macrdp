@@ -65,10 +65,15 @@ struct InputSetupSteps: View {
                     Text(LocalizedStringKey(L("Click + and choose macrdp under Recently Requested.")))
                 }
                 if let url = model.appURL {
-                    Text(LocalizedStringKey(L("If missing, click Copy Path, then Choose App… In the file picker, press ⇧⌘G, paste the path and press Return.")))
-                        .foregroundStyle(.secondary)
-                    CopyServerPath(url: url)
-                        .controlSize(.small).padding(.top, 2)
+                    HStack(alignment: .center, spacing: 10) {
+                        ServerAppDrag(url: url, filePicker: true)
+                            .id(language.choice)
+                            .frame(width: 60, height: 60)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(LocalizedStringKey(L("If missing, click + → Choose App… and drag this icon into the file picker.")))
+                            CopyServerPath(url: url).buttonStyle(.link)
+                        }
+                    }
                 }
             }
             step(2, L("Choose the scope")) {

@@ -121,8 +121,10 @@ follow the steps in the floating guide.
    **Open Settings**, use that to review access. You can close the floating instructions
    at any time.
 2. Click **+** below the list and select **macrdp** under **Recently Requested**.
-   If it's missing, click **Copy Path** in the floating guide. Select **Choose App…**
-   from the **+** menu, press **⇧⌘G** in the file picker, paste the path and press Return.
+   If it's missing, select **Choose App…** from the **+** menu and drag the macrdp.app
+   icon from the floating guide into the file picker. Confirm the selected app.
+   If dragging doesn't work, click **Copy Path**, press **⇧⌘G** in the file picker,
+   paste the path and press Return.
 3. Decide how much control to allow. **Choose Apps** limits access to selected apps.
    Remote typing and clicks may fail even in those apps. **Override System Protections**
    lets macrdp control the entire Mac and potentially access all your data. Choose it

@@ -1,9 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// A file drag from the controller into a Privacy & Security app list.
+/// A file drag from the controller into a permission list or file picker.
 struct ServerAppDrag: NSViewRepresentable {
     let url: URL
+    var filePicker = false
 
     func makeNSView(context: Context) -> IconView {
         let view = IconView(frame: .zero)
@@ -14,8 +15,14 @@ struct ServerAppDrag: NSViewRepresentable {
 
     func updateNSView(_ view: IconView, context: Context) {
         view.setAccessibilityLabel(L("macrdp server app"))
-        view.setAccessibilityHelp(L("Drag this icon to the permission list or use the Add button to select macrdp.app."))
-        view.toolTip = L("Drag macrdp.app to the permission list")
+        if filePicker {
+            let hint = L("Drag macrdp.app into the file picker")
+            view.setAccessibilityHelp(hint)
+            view.toolTip = hint
+        } else {
+            view.setAccessibilityHelp(L("Drag this icon to the permission list or use the Add button to select macrdp.app."))
+            view.toolTip = L("Drag macrdp.app to the permission list")
+        }
         view.url = url
         view.image = AdaptiveAppIcon.image(for: url, dark: context.environment.colorScheme == .dark)
     }

@@ -386,7 +386,7 @@ final class SetupModel: ObservableObject {
         guard action.privacyURL != nil else { return }
         awaitingSettings = true
         controller.inputPanel?.close()
-        if layout.supportsDrag { controller.setupWindowController?.leaveIconVisible() }
+        controller.setupWindowController?.leaveIconVisible()
         if layout.showsSteps(for: action, report: snapshot) {
             controller.inputPanel = InputSetupPanel(model: self)
         }

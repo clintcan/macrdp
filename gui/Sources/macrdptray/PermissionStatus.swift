@@ -45,7 +45,6 @@ enum PermissionLayout {
     }
 
     static let current = Self(ProcessInfo.processInfo.operatingSystemVersion)
-    var supportsDrag: Bool { self != .protectionOverride }
 
     var inputTitle: String {
         switch self {
@@ -60,9 +59,9 @@ enum PermissionLayout {
     }
 
     var addHint: String {
-        supportsDrag
+        self != .protectionOverride
             ? L("Open each pane below. Drag this icon into its list or use + to add macrdp.app, then turn on the switch.")
-            : L("In Privacy & Security, select macrdp.app for both permissions. Click + if it’s missing. The controller needs no access.")
+            : L("If macrdp.app is missing, click + and drag this icon into the file picker. Only the server needs access.")
     }
 
     func showsSteps(for action: PermissionAction, report: PermissionSnapshot?) -> Bool {

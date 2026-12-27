@@ -112,8 +112,8 @@
 "HiDPI capture (Retina pixels)" = "HiDPI 擷取（Retina 解析度）";
 "Hide macrdp" = "隱藏 macrdp";
 "Hungarian" = "匈牙利文";
-"If missing, click Copy Path, then Choose App… In the file picker, press ⇧⌘G, paste the path and press Return." = "若找不到，先按「拷貝路徑」，再按「選擇 App…」。在檔案選擇視窗按 **⇧⌘G**，貼上路徑並按 Return。";
-"In Privacy & Security, select macrdp.app for both permissions. Click + if it’s missing. The controller needs no access." = "在「隱私權與安全性」中，兩項權限都選擇 macrdp.app。若列表中沒有，請按「＋」加入。控制器無須授權。";
+"If missing, click + → Choose App… and drag this icon into the file picker." = "找不到時，按「＋ → 選擇 App…」，將左側圖像拖進檔案選擇視窗。";
+"If macrdp.app is missing, click + and drag this icon into the file picker. Only the server needs access." = "找不到 macrdp.app 時，按「＋」，再將這個圖像拖進檔案選擇視窗。只需授權給伺服器。";
 "Install" = "安裝";
 "Install failed" = "安裝失敗";
 "Install macrdp Microphone…" = "安裝 macrdp Microphone…";
@@ -344,3 +344,4 @@
 "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "伺服器不從鑰匙圈讀取密碼 (USE_KEYCHAIN=0)。";
 "Sharp text" = "清晰文字";
 "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "螢幕靜止時，以無損方式重新傳送文字和介面細節，使其清晰而不模糊。僅限 H.264；僅限單一顯示器的工作階段。";
+"Drag macrdp.app into the file picker" = "將 macrdp.app 拖進檔案選擇視窗";

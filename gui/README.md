@@ -100,7 +100,8 @@ Data Access**. Both support dragging the server app from the guide or adding it 
 
 On 27.3 and later, **Set Up…** asks the server to request missing input access
 and opens **System & App Protection Override**. A floating guide explains the **+**
-menu and how to choose the server if it isn't listed. **Copy Path** copies the
+menu. If the server is missing, use **Choose App…** and drag the icon from the
+floating guide into the file picker. As a fallback, **Copy Path** copies the
 server bundle's path only when clicked. **Limited** means the server has AX trust
 but macOS hasn't confirmed it can post keyboard and mouse events system-wide.
 The controller reads the running agent's executable path so a second copy

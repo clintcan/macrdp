@@ -77,7 +77,6 @@ struct SetupGuide: View {
     @ObservedObject var model: SetupModel
 
     @ObservedObject var language = AppLanguage.shared
-    @Environment(\.colorScheme) private var scheme
     private var progress: String {
         if model.granted && model.needsRestart { return L("Restart required") }
         let report = model.snapshot
@@ -150,17 +149,13 @@ struct SetupGuide: View {
 
     @ViewBuilder private var serverIcon: some View {
         if let url = model.appURL {
-            if model.layout.supportsDrag {
-                ServerAppDrag(url: url).id(language.choice)
-                    .frame(width: 72, height: 72)
-                    .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(
-                        Color.accentColor.opacity(0.55), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3])))
-            } else {
-                Image(nsImage: AdaptiveAppIcon.image(for: url, dark: scheme == .dark))
-                    .resizable().frame(width: 50, height: 50)
-                    .accessibilityHidden(true)
-            }
+            ServerAppDrag(url: url, filePicker: model.layout == .protectionOverride)
+                .id(language.choice)
+                .frame(width: 72, height: 72)
+                .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(
+                    Color.accentColor.opacity(0.55), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                    .allowsHitTesting(false))
         } else {
             Image(systemName: "questionmark.app.dashed")
                 .font(.largeTitle).foregroundStyle(.secondary)
@@ -174,7 +169,7 @@ struct SetupGuide: View {
                 HStack {
                     Text("macrdp.app").font(.headline)
                     if let url = model.appURL {
-                        if !model.layout.supportsDrag {
+                        if model.layout == .protectionOverride {
                             CopyServerPath(url: url).buttonStyle(.link).font(.callout)
                         }
                         Button(L("Show in Finder")) {
@@ -213,7 +208,7 @@ struct SetupGuide: View {
     }
 
     private var screenHint: String {
-        if !model.layout.supportsDrag && model.snapshot?.screen == false {
+        if model.layout == .protectionOverride && model.snapshot?.screen == false {
             return L("Use + to add macrdp.app, then turn on its switch.")
         }
         return L("Share the desktop")

@@ -112,8 +112,8 @@
 "HiDPI capture (Retina pixels)" = "HiDPI キャプチャ（Retina 解像度）";
 "Hide macrdp" = "macrdp を非表示";
 "Hungarian" = "ハンガリー語";
-"If missing, click Copy Path, then Choose App… In the file picker, press ⇧⌘G, paste the path and press Return." = "見つからない場合は「パスをコピー」を押し、「アプリを選択…」をクリックします。ファイル選択画面で **⇧⌘G** を押し、パスをペーストして Return キーを押します。";
-"In Privacy & Security, select macrdp.app for both permissions. Click + if it’s missing. The controller needs no access." = "「プライバシーとセキュリティ」で両方とも macrdp.app を選びます。見つからない場合は「＋」で追加します。コントローラに権限は不要です。";
+"If missing, click + → Choose App… and drag this icon into the file picker." = "見つからない場合は「＋ → アプリを選択…」をクリックし、左のアイコンをファイル選択画面にドラッグします。";
+"If macrdp.app is missing, click + and drag this icon into the file picker. Only the server needs access." = "macrdp.app がない場合は「＋」をクリックし、このアイコンをファイル選択画面にドラッグします。許可が必要なのはサーバのみです。";
 "Install" = "インストール";
 "Install failed" = "インストールできませんでした";
 "Install macrdp Microphone…" = "macrdp Microphone をインストール…";
@@ -344,3 +344,4 @@
 "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "サーバーはキーチェーンからパスワードを読み込みません (USE_KEYCHAIN=0)。";
 "Sharp text" = "くっきりした文字";
 "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "画面が静止しているとき、文字やインターフェイスの細部を圧縮せずに送り直し、ぼやけずにくっきり表示します。H.264 のみ。モニター 1 台のセッションのみ。";
+"Drag macrdp.app into the file picker" = "macrdp.app をファイル選択画面にドラッグ";
