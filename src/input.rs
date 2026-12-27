@@ -470,6 +470,36 @@ pub fn set_reverse_scroll(on: bool) {
     REVERSE_SCROLL.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The whole-point delta to stamp on a mouse move from `from` to `to`. The
+/// difference of the rounded positions, not the rounded difference: positions
+/// are fractional on a HiDPI or scaled session, and this way the deltas of a
+/// slow drag still add up to the distance moved.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn move_delta(from: (f64, f64), to: (f64, f64)) -> (i64, i64) {
+    let step = |a: f64, b: f64| b.round() as i64 - a.round() as i64;
+    (step(from.0, to.0), step(from.1, to.1))
+}
+
+/// Where a mouse move starts from, for its delta. Normally `last`, the point
+/// we posted last. The Mac's cursor (`cursor`) can be elsewhere: at startup,
+/// after a disconnect warped it home, or after the Mac's own mouse moved it.
+/// Then the move starts there, or an app that moves by the delta would see one
+/// large jump. A cursor still at one of our `recent` moves is only the
+/// WindowServer catching up with what we posted, and starting from there would
+/// count that distance twice.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn move_origin(
+    last: (f64, f64),
+    cursor: Option<(f64, f64)>,
+    recent: &crate::cursor::moves::ClientMoves,
+    now: std::time::Instant,
+) -> (f64, f64) {
+    match cursor {
+        Some(at) if !recent.is_client_move_at(at, now) => at,
+        _ => last,
+    }
+}
+
 /// The client's wheel delta, inverted when `reverse` is set.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn wheel_delta(raw: i32, reverse: bool) -> i32 {
@@ -523,9 +553,9 @@ fn ainput_wheel_units(rest: i32, value: i32) -> (i32, i32) {
 mod coord_tests {
     use super::{
         ainput_wheel_units, is_remappable_shortcut, layout_route, map_client_to_display,
-        map_display_to_client, remove_switcher_selection, resync_plan, scroll_lines,
-        should_alt_q_quit, should_remap_click, switcher_click_step, wheel_delta, HeldKeys,
-        LayoutRoute, ResyncPlan, ResyncTrigger,
+        map_display_to_client, move_delta, move_origin, remove_switcher_selection, resync_plan,
+        scroll_lines, should_alt_q_quit, should_remap_click, switcher_click_step, wheel_delta,
+        HeldKeys, LayoutRoute, ResyncPlan, ResyncTrigger,
     };
 
     #[test]
@@ -552,6 +582,54 @@ mod coord_tests {
             super::map_onto_monitor((100, 50), (0, 0, 1920, 1080), (0.0, 0.0, 960.0, 540.0)),
             (50.0, 25.0)
         );
+    }
+
+    #[test]
+    fn move_delta_is_the_signed_distance() {
+        assert_eq!(move_delta((100.0, 50.0), (137.0, 29.0)), (37, -21));
+        assert_eq!(move_delta((100.0, 50.0), (100.0, 50.0)), (0, 0));
+        // A display left of or above the main one has negative coordinates.
+        assert_eq!(move_delta((-10.0, -5.0), (-14.0, 3.0)), (-4, 8));
+    }
+
+    #[test]
+    fn move_deltas_of_a_slow_drag_add_up() {
+        // Half a point at a time, as on a 2x session.
+        for dir in [0.5, -0.5] {
+            let (mut pos, mut sum) = ((200.0, 200.0), (0, 0));
+            for _ in 0..40 {
+                let next = (pos.0 + dir, pos.1 - dir);
+                let d = move_delta(pos, next);
+                sum = (sum.0 + d.0, sum.1 + d.1);
+                pos = next;
+            }
+            let moved = (dir * 40.0) as i64;
+            assert_eq!(sum, (moved, -moved));
+        }
+    }
+
+    #[test]
+    fn a_move_starts_where_the_cursor_really_is() {
+        use std::time::{Duration, Instant};
+        let mut recent = crate::cursor::moves::ClientMoves::new();
+        let t0 = Instant::now();
+        // The first move after startup: nothing posted yet.
+        let at = (800.0, 500.0);
+        assert_eq!(move_origin((0.0, 0.0), Some(at), &recent, t0), at);
+
+        let (a, b) = ((100.0, 100.0), (140.0, 100.0));
+        recent.note_at(a, t0);
+        recent.note_at(b, t0 + Duration::from_millis(5));
+        let soon = t0 + Duration::from_millis(10);
+        // The cursor is where we put it, or still catching up with our moves.
+        assert_eq!(move_origin(b, Some(b), &recent, soon), b);
+        assert_eq!(move_origin(b, Some(a), &recent, soon), b);
+        // Rounded by the WindowServer: our exact point, so deltas add up.
+        assert_eq!(move_origin(b, Some((140.4, 99.6)), &recent, soon), b);
+        // Moved by the Mac's own mouse, or warped home on a disconnect.
+        assert_eq!(move_origin(b, Some(at), &recent, soon), at);
+        // Unreadable cursor position.
+        assert_eq!(move_origin(b, None, &recent, soon), b);
     }
 
     #[test]
@@ -1406,6 +1484,10 @@ mod macos {
         source_hid: CGEventSource,
         last_x: f64,
         last_y: f64,
+        /// Our recent moves, for [`super::move_origin`]. Not the process-wide
+        /// ones in `cursor::moves`: those are kept only with
+        /// `--enable-mac-pointer-moves`, and forgotten when a position is sent.
+        recent_moves: crate::cursor::moves::ClientMoves,
         left_down: bool,
         right_down: bool,
         middle_down: bool,
@@ -1557,6 +1639,7 @@ mod macos {
                 source_hid,
                 last_x: 0.0,
                 last_y: 0.0,
+                recent_moves: crate::cursor::moves::ClientMoves::new(),
                 left_down: false,
                 right_down: false,
                 middle_down: false,
@@ -2576,6 +2659,15 @@ mod macos {
         }
 
         fn post_move(&mut self, sx: f64, sy: f64) {
+            let now = std::time::Instant::now();
+            let cursor = CGEvent::new(self.source.clone())
+                .ok()
+                .map(|ev| ev.location())
+                .map(|p| (p.x, p.y));
+            let from =
+                super::move_origin((self.last_x, self.last_y), cursor, &self.recent_moves, now);
+            let (dx, dy) = super::move_delta(from, (sx, sy));
+            self.recent_moves.note_at((sx, sy), now);
             self.last_x = sx;
             self.last_y = sy;
             // A client move of the Mac cursor: never sent back as a Pointer
@@ -2603,6 +2695,12 @@ mod macos {
             else {
                 return;
             };
+            // macOS doesn't work these out for a posted event: without them it
+            // is delivered with a delta of 0, and an app that drags by
+            // `NSEvent.deltaX`/`deltaY` rather than by position (the
+            // Cmd+Shift+5 screenshot selection) never sees the drag move.
+            ev.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, dx);
+            ev.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, dy);
             // Carry the held-modifier state onto the move/drag, just as the
             // keyboard path does — so a Cmd/Shift/Alt+drag reads correctly
             // (e.g. Shift-drag to extend a selection). Without this the event
