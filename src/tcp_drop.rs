@@ -21,9 +21,10 @@
 //!
 //! The cost: a network outage longer than the drop time ends the session
 //! instead of riding it out (a VPN changing paths, a mobile dead zone), and
-//! not every client reconnects by itself. So it is on by default only where a
-//! dead connection leaves the Mac itself in the wrong state: with
-//! `--lock-on-disconnect`, or a mode that blanks the Mac's screen.
+//! not every client reconnects by itself, and in a mode that blanks the Mac's
+//! screen the shield comes down, showing the desktop until the client
+//! reconnects. So it is on by default only with `--lock-on-disconnect` in
+//! effect, where a dead connection keeps the Mac from locking.
 
 use std::io;
 use std::os::fd::AsRawFd;
