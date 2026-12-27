@@ -2549,6 +2549,9 @@ pub(crate) mod macos {
         ready: tokio::sync::Notify,
     }
 
+    // Follow a re-created display without extending its session lifetime.
+    type SessionDisplay = std::sync::Weak<std::sync::Mutex<crate::virtual_display::VirtualDisplay>>;
+
     /// An SCK display capture whose `next()` returns `None` once SCK stops it.
     /// `AsyncSCStream` has no delegate, so a stream SCK stops (its display went
     /// away, as on display sleep) would leave `next()` pending forever.
@@ -2903,8 +2906,6 @@ pub(crate) mod macos {
             Ok(())
         }
     }
-
-    type SessionDisplay = std::sync::Weak<std::sync::Mutex<crate::virtual_display::VirtualDisplay>>;
 
     pub struct ScreenCaptureUpdates {
         pub(super) trial: Option<crate::permissions::Trial>,
