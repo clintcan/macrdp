@@ -178,6 +178,9 @@ final class SettingsModel: ObservableObject {
             if bool("LOCK_ON_DISCONNECT") { draft["LOCK_ON_DISCONNECT"] = "0" }
             if bool("AUTO_UNLOCK") { draft["AUTO_UNLOCK"] = "0" }
         }
+        if !disconnectLockEnabled && bool("RELEASE_DISPLAY_AFTER_LOCK") {
+            draft["RELEASE_DISPLAY_AFTER_LOCK"] = "0"
+        }
         // Multi-monitor only where the server accepts it: it refuses to start
         // with --multi-monitor and no virtual display, a headless mode, or
         // --no-client-resolution (in EXTRA_FLAGS).
@@ -192,6 +195,23 @@ final class SettingsModel: ObservableObject {
         } else if bool("UDP_MIGRATE_EGFX") {
             draft["ENABLE_H264"] = "1"
         }
+    }
+
+    // Implied settings are computed, so switching back restores the user's
+    // choice without writing a forced value into the config file.
+    var windowMoveRequired: Bool {
+        bool("VIRTUAL_DISPLAY") && primaryMode == "detach"
+    }
+
+    var moveWindows: Bool {
+        bool("VIRTUAL_DISPLAY") && (windowMoveRequired || bool("RESTORE_WINDOWS_ON_DISCONNECT"))
+    }
+
+    var moveWindowsBinding: Binding<Bool> {
+        Binding(get: { self.moveWindows }, set: { value in
+            guard self.bool("VIRTUAL_DISPLAY"), !self.windowMoveRequired else { return }
+            self.setBool("RESTORE_WINDOWS_ON_DISCONNECT", value)
+        })
     }
 
     // MARK: - Multi-monitor
@@ -250,6 +270,21 @@ final class SettingsModel: ObservableObject {
         if mode != "none" { draft["VIRTUAL_DISPLAY"] = "1" }
         if bool("CAPTURE_PRIMARY") { draft["CAPTURE_PRIMARY"] = "0" }
         normalize()
+    }
+
+    var disconnectLockEnabled: Bool {
+        bool("VIRTUAL_DISPLAY") && primaryMode != "none" && bool("LOCK_ON_DISCONNECT")
+    }
+
+    var releaseAfterLock: Bool {
+        disconnectLockEnabled && bool("RELEASE_DISPLAY_AFTER_LOCK")
+    }
+
+    var releaseAfterLockBinding: Binding<Bool> {
+        Binding(get: { self.releaseAfterLock }, set: { value in
+            guard self.disconnectLockEnabled else { return }
+            self.setBool("RELEASE_DISPLAY_AFTER_LOCK", value)
+        })
     }
 
     // MARK: - Virtual-display resolution

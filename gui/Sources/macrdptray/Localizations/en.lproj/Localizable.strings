@@ -1,7 +1,6 @@
 "%@ MB (%@% of RAM)" = "%@ MB (%@% of RAM)";
 "%@ Mbps (ceiling %@)" = "%@ Mbps (ceiling %@)";
 "%@ of 3 complete" = "%@ of 3 complete";
-"A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display. Multi-monitor sessions run at 1x; with a HiDPI virtual display, one-monitor Retina clients still get a 2x desktop." = "A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display. Multi-monitor sessions run at 1x; with a HiDPI virtual display, one-monitor Retina clients still get a 2x desktop.";
 "AAC audio" = "AAC audio";
 "About macrdp" = "About macrdp";
 "Accept connections from a local relay" = "Accept connections from a local relay";
@@ -35,8 +34,6 @@
 "Automatic restart is unavailable. Restart the server manually after granting both permissions." = "Automatic restart is unavailable. Restart the server manually after granting both permissions.";
 "Belgian" = "Belgian";
 "Bitrate" = "Bitrate";
-"Blank — keep apps on Mac (can't lock)" = "Blank — keep apps on Mac (can't lock)";
-"Blank — keep apps on Mac (lockable)" = "Blank — keep apps on Mac (lockable)";
 "Both permissions are enabled for macrdp.app. You can review them in System Settings." = "Both permissions are enabled for macrdp.app. You can review them in System Settings.";
 "British" = "British";
 "CPU" = "CPU";
@@ -124,9 +121,7 @@
 "Listening on" = "Listening on";
 "Live statistics endpoint" = "Live statistics endpoint";
 "Local relay" = "Local relay";
-"Lock the Mac when the last client disconnects" = "Lock the Mac when the last client disconnects";
 "Lock while away (experimental)" = "Lock while away (experimental)";
-"Locking starts the screen saver about 25 s after you leave; it's only a real lock if “Require password after screen saver begins” is set to Immediately (Lock Screen settings). Automatic unlock types your account password into the lock screen — while it's unlocked, anyone at the Mac has your desktop." = "Locking starts the screen saver about 25 s after you leave; it's only a real lock if “Require password after screen saver begins” is set to Immediately (Lock Screen settings). Automatic unlock types your account password into the lock screen — while it's unlocked, anyone at the Mac has your desktop.";
 "Login failed — check the account password" = "Login failed — check the account password";
 "Make the remote display the main one while connected" = "Make the remote display the main one while connected";
 "Measures round-trip time with small probes and bandwidth from large pictures, and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network." = "Measures round-trip time with small probes and bandwidth from large pictures, and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network.";
@@ -151,7 +146,6 @@
 "OK" = "OK";
 "Off = loopback only (127.0.0.1), reachable from this Mac only." = "Off = loopback only (127.0.0.1), reachable from this Mac only.";
 "Offer UDP multitransport" = "Offer UDP multitransport";
-"On connect, the Mac's windows move onto the virtual display the client sees (no Ctrl+Alt+G needed); on disconnect, they move back to the Mac's screen." = "On connect, the Mac's windows move onto the virtual display the client sees (no Ctrl+Alt+G needed); on disconnect, they move back to the Mac's screen.";
 "Open Accessibility settings" = "Open Accessibility settings";
 "Open Logs" = "Open Logs";
 "Open Privacy & Security" = "Open Privacy & Security";
@@ -211,7 +205,6 @@
 "Server running" = "Server running";
 "Server running (PID %@)" = "Server running (PID %@)";
 "Server stopped" = "Server stopped";
-"Serves a headless display at the resolution below instead of mirroring the physical panel — the local Mac screen stays free." = "Serves a headless display at the resolution below instead of mirroring the physical panel — the local Mac screen stays free.";
 "Set Account Password…" = "Set Account Password…";
 "Set Up Remote Desktop Preset" = "Set Up Remote Desktop Preset";
 "Set Up macrdp" = "Set Up macrdp";
@@ -242,7 +235,6 @@
 "Swiss German" = "Swiss German";
 "System Default" = "System Default";
 "That password isn't right" = "That password isn't right";
-"The Dock, the menu bar and new windows appear in the remote session; the Mac's own screen stays on as a second display, and is main again, with the windows back on it, when the last client leaves." = "The Dock, the menu bar and new windows appear in the remote session; the Mac's own screen stays on as a second display, and is main again, with the windows back on it, when the last client leaves.";
 "The ceiling is the maximum. With Adaptive on, the server drops below it under congestion (thin/lossy link) and climbs back when it clears; on a clean link it stays at the ceiling. H.264 only." = "The ceiling is the maximum. With Adaptive on, the server drops below it under congestion (thin/lossy link) and climbs back when it clears; on a clean link it stays at the ceiling. H.264 only.";
 "The client layout is detected automatically. You can override it without changing the Mac’s input source." = "The client layout is detected automatically. You can override it without changing the Mac’s input source.";
 "The client's drive mounts on the Mac as a real volume (read-write)." = "The client's drive mounts on the Mac as a real volume (read-write).";
@@ -266,7 +258,6 @@
 "Unchecked" = "Unchecked";
 "Unconfirmed" = "Unconfirmed";
 "Undo" = "Undo";
-"Unlock it automatically when a client reconnects" = "Unlock it automatically when a client reconnects";
 "Unplug and reconnect %@ so macOS loads the driver. Make sure the client redirects its smart card." = "Unplug and reconnect %@ so macOS loads the driver. Make sure the client redirects its smart card.";
 "Unsaved changes — Apply to restart the server with them" = "Unsaved changes — Apply to restart the server with them";
 "Update Password" = "Update Password";
@@ -324,5 +315,22 @@
 "Could not confirm virtual display disconnection" = "Could not confirm virtual display disconnection";
 "Virtual display disconnected" = "Virtual display disconnected";
 "It may already have been removed or reused. Reopen the menu to check." = "It may already have been removed or reused. Reopen the menu to check.";
+"Detaching physical screens automatically moves windows to the remote display." = "Detaching physical screens automatically moves windows to the remote display.";
+"Gather windows on connect and return them to the Mac on disconnect. Even when off, macOS may move windows when the display disappears." = "Gather windows on connect and return them to the Mac on disconnect. Even when off, macOS may move windows when the display disappears.";
+"The Dock, menu bar and new windows appear remotely. Moving existing windows is optional. The Mac's screen stays on as a second display." = "The Dock, menu bar and new windows appear remotely. Moving existing windows is optional. The Mac's screen stays on as a second display.";
+"Using multiple displays in mstsc or Windows App creates one virtual display per client screen at 1×. A single Retina display still uses 2× when HiDPI is enabled." = "Using multiple displays in mstsc or Windows App creates one virtual display per client screen at 1×. A single Retina display still uses 2× when HiDPI is enabled.";
+"Blank (lockable)" = "Blank (lockable)";
+"Blank (can't lock)" = "Blank (can't lock)";
+"Automatically unlock the Mac on connection" = "Automatically unlock the Mac on connection";
+"Automatically lock the Mac on disconnect" = "Automatically lock the Mac on disconnect";
+"The display follows the client’s size and stays connected by default. Disconnect it from the menu bar when idle." = "The display follows the client’s size and stays connected by default. Disconnect it from the menu bar when idle.";
+"Return windows to the Mac on disconnect" = "Return windows to the Mac on disconnect";
+"Disconnect the virtual display after locking" = "Disconnect the virtual display after locking";
+"Locks after about 25 seconds by default. If locking fails, the virtual display stays connected." = "Locks after about 25 seconds by default. If locking fails, the virtual display stays connected.";
+"After 2.5 seconds, anyone at the Mac may see and use the desktop." = "After 2.5 seconds, anyone at the Mac may see and use the desktop.";
+"Windows stay on the virtual display. You can disconnect it from the menu bar." = "Windows stay on the virtual display. You can disconnect it from the menu bar.";
+"Enters your password on a locked Mac, including when switching clients. Anyone at the Mac may then use your desktop." = "Enters your password on a locked Mac, including when switching clients. Anyone at the Mac may then use your desktop.";
+"Gather windows on connection. They stay on the virtual display after locking." = "Gather windows on connection. They stay on the virtual display after locking.";
+"In Lock Screen settings, set Require password to Immediately." = "In Lock Screen settings, set Require password to Immediately.";
 "Sharp text" = "Sharp text";
 "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions.";
