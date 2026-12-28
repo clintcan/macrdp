@@ -48,7 +48,7 @@ are scope limits, not gaps to close.
    stated in the README **§Production readiness** (the "Short version" line: don't put it on a
    public IP, and the trusted-LAN-scope limitation: put internet-facing RDP behind a VPN / RD
    Gateway), and reinforced by a **Network exposure** note next to the LAN-bind examples in
-   **§Examples**. See also `@docs/macos-gotchas.md` (port 3389 privileged → 3390 default).
+   **§Examples**.
 
 4. **Repository + CI supply-chain hardening — DONE (2026-09-20).** The workflows in
    `.github/` are the highest-value tampering target in the repo: once on `main` they run
