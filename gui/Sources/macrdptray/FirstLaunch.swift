@@ -80,7 +80,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         let host = NSHostingController(rootView: SetupGuide(model: model))
         let window = NSWindow(contentViewController: host)
         window.styleMask = [.titled, .closable, .miniaturizable]
-        window.title = L("Set up macrdp")
+        window.title = L("Set Up macrdp")
         window.isReleasedWhenClosed = false
         window.setContentSize(host.view.fittingSize)
         window.center()

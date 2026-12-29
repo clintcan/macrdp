@@ -10,7 +10,7 @@
 "Account password for %@" = "Account password for %@";
 "Active clients will disconnect. Make sure you can finish setup on this Mac." = "Active clients will disconnect. Make sure you can finish setup on this Mac.";
 "Adaptive bitrate (lower under congestion)" = "Adaptive bitrate (lower under congestion)";
-"Add app…" = "Add app…";
+"Add App…" = "Add App…";
 "Address" = "Address";
 "Advanced" = "Advanced";
 "Allow" = "Allow";
@@ -43,9 +43,9 @@
 "Change Account Password…" = "Change Account Password…";
 "Check permissions" = "Check permissions";
 "Check that the server is running and try again." = "Check that the server is running and try again.";
-"Choose an app to keep Ctrl unmapped in" = "Choose an app to keep Ctrl unmapped in";
+"Choose an App to Keep Ctrl Unmapped In" = "Choose an App to Keep Ctrl Unmapped In";
 "Choose the USB trigger device" = "Choose the USB trigger device";
-"Clear list" = "Clear list";
+"Clear List" = "Clear List";
 "Client" = "Client";
 "Close" = "Close";
 "Compresses forwarded audio as AAC-LC (~11× less bandwidth than PCM). Clients without AAC fall back to PCM. Adds ~40–50 ms latency, so it's off by default." = "Compresses forwarded audio as AAC-LC (~11× less bandwidth than PCM). Clients without AAC fall back to PCM. Adds ~40–50 ms latency, so it's off by default.";
@@ -75,7 +75,7 @@
 "Driver not installed" = "Driver not installed";
 "Dutch" = "Dutch";
 "Edit" = "Edit";
-"Edit config.env directly…" = "Edit config.env directly…";
+"Edit config.env Directly…" = "Edit config.env Directly…";
 "Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply." = "Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply.";
 "Enable both permissions in System Settings. The server will restart automatically." = "Enable both permissions in System Settings. The server will restart automatically.";
 "Enable macrdp Camera…" = "Enable macrdp Camera…";
@@ -105,7 +105,7 @@
 "It no longer appears as an input device." = "It no longer appears as an input device.";
 "Italian" = "Italian";
 "Keep Ctrl unmapped in these apps (e.g. editors with an embedded terminal, so Ctrl+C stays SIGINT). Standalone terminals are auto-excluded." = "Keep Ctrl unmapped in these apps (e.g. editors with an embedded terminal, so Ctrl+C stays SIGINT). Standalone terminals are auto-excluded.";
-"Keep default trigger" = "Keep default trigger";
+"Keep Default Trigger" = "Keep Default Trigger";
 "Keep local screen on" = "Keep local screen on";
 "Keep macrdp.app and the controller in the same folder." = "Keep macrdp.app and the controller in the same folder.";
 "Keyboard" = "Keyboard";
@@ -173,7 +173,7 @@
 "Re-enter Password…" = "Re-enter Password…";
 "Recheck" = "Recheck";
 "Redo" = "Redo";
-"Refresh status" = "Refresh status";
+"Refresh Status" = "Refresh Status";
 "Remap Ctrl → Cmd (copy/paste etc.)" = "Remap Ctrl → Cmd (copy/paste etc.)";
 "Remote sign-in uses your Mac account." = "Remote sign-in uses your Mac account.";
 "Remove…" = "Remove…";
@@ -207,8 +207,8 @@
 "Server stopped" = "Server stopped";
 "Serves a headless display at the resolution below instead of mirroring the physical panel — the local Mac screen stays free." = "Serves a headless display at the resolution below instead of mirroring the physical panel — the local Mac screen stays free.";
 "Set Account Password…" = "Set Account Password…";
-"Set Up Remote Desktop preset" = "Set Up Remote Desktop preset";
-"Set up macrdp" = "Set up macrdp";
+"Set Up Remote Desktop Preset" = "Set Up Remote Desktop Preset";
+"Set Up macrdp" = "Set Up macrdp";
 "Set up remote desktop" = "Set up remote desktop";
 "Setup Guide…" = "Setup Guide…";
 "Share the desktop" = "Share the desktop";

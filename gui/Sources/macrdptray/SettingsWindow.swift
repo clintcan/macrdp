@@ -306,7 +306,7 @@ private struct ConnectionTab: View {
                 }
             }
             Section(L("Quick setup")) {
-                Button(L("Set Up Remote Desktop preset")) { model.applyRemoteDesktopPreset() }
+                Button(L("Set Up Remote Desktop Preset")) { model.applyRemoteDesktopPreset() }
                 Text(L("Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply."))
                     .font(.caption).foregroundColor(.secondary)
             }
@@ -507,9 +507,9 @@ private struct ExcludeAppsView: View {
                 set: { model.toggleExclude(bundle, $0) }))
         }
         HStack {
-            Button(L("Add app…")) { model.addExcludeApp() }
+            Button(L("Add App…")) { model.addExcludeApp() }
             if !model.excludeList().isEmpty {
-                Button(L("Clear list")) { model.setExcludeList([]) }
+                Button(L("Clear List")) { model.setExcludeList([]) }
             }
         }
     }
@@ -633,7 +633,7 @@ private struct AdvancedTab: View {
                     .font(.caption).foregroundColor(.secondary)
             }
             Section {
-                Button(L("Edit config.env directly…")) { model.controller.editConfig() }
+                Button(L("Edit config.env Directly…")) { model.controller.editConfig() }
                 Button(L("Open Logs")) { model.controller.openLogs() }
             }
         }
@@ -661,7 +661,7 @@ private struct PermissionSummary: View {
                 if model.running && model.needsRestart && model.granted {
                     Button(L("Restart Server…")) { model.restart() }
                 }
-                Button(L("Refresh status")) { model.request(.check) }
+                Button(L("Refresh Status")) { model.request(.check) }
                     .disabled(!model.canRequest(.check))
             }
             GuidePreference()

@@ -10,7 +10,7 @@
 "Account password for %@" = "%@ のアカウントパスワード";
 "Active clients will disconnect. Make sure you can finish setup on this Mac." = "現在のリモート接続が切断されます。この Mac で設定を完了できることを確認してください。";
 "Adaptive bitrate (lower under congestion)" = "混雑時にビットレートを自動で下げる";
-"Add app…" = "アプリを追加…";
+"Add App…" = "アプリを追加…";
 "Address" = "アドレス";
 "Advanced" = "詳細";
 "Allow" = "許可";
@@ -43,9 +43,9 @@
 "Change Account Password…" = "保存したパスワードを変更…";
 "Check permissions" = "権限を確認";
 "Check that the server is running and try again." = "サーバの起動を確認してから、もう一度お試しください。";
-"Choose an app to keep Ctrl unmapped in" = "Ctrl を変換しないアプリを選択";
+"Choose an App to Keep Ctrl Unmapped In" = "Ctrl を変換しないアプリを選択";
 "Choose the USB trigger device" = "ドライバの読み込みに使う USB デバイスを選択";
-"Clear list" = "リストを消去";
+"Clear List" = "リストを消去";
 "Client" = "クライアント";
 "Close" = "閉じる";
 "Compresses forwarded audio as AAC-LC (~11× less bandwidth than PCM). Clients without AAC fall back to PCM. Adds ~40–50 ms latency, so it's off by default." = "転送する音声を AAC-LC で圧縮し、帯域使用量を PCM の約 1/11 に抑えます。AAC 非対応の場合は PCM を使用します。約 40〜50 ミリ秒の遅延が加わるため、初期設定はオフです。";
@@ -75,7 +75,7 @@
 "Driver not installed" = "ドライバ未インストール";
 "Dutch" = "オランダ語";
 "Edit" = "編集";
-"Edit config.env directly…" = "config.env を直接編集…";
+"Edit config.env Directly…" = "config.env を直接編集…";
 "Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply." = "仮想ディスプレイを作成し、Mac の画面を切り離して、H.264 とアプリ切り替え表示を有効にします。「ディスプレイ」と「メディア」の設定を確認してから「適用」をクリックしてください。";
 "Enable both permissions in System Settings. The server will restart automatically." = "システム設定で両方の権限を許可すると、サーバが自動で再起動します。";
 "Enable macrdp Camera…" = "macrdp Camera を有効にする…";
@@ -105,7 +105,7 @@
 "It no longer appears as an input device." = "入力デバイスの一覧に表示されなくなりました。";
 "Italian" = "イタリア語";
 "Keep Ctrl unmapped in these apps (e.g. editors with an embedded terminal, so Ctrl+C stays SIGINT). Standalone terminals are auto-excluded." = "次のアプリでは Ctrl の割り当てを変えません。例えばエディタ内のターミナルで Ctrl+C を押すと従来どおり SIGINT を送信できます。単体のターミナルアプリは自動的に除外されます。";
-"Keep default trigger" = "デフォルト設定を維持";
+"Keep Default Trigger" = "デフォルト設定を維持";
 "Keep local screen on" = "Mac の画面をオンのままにする";
 "Keep macrdp.app and the controller in the same folder." = "macrdp.app とコントローラを同じフォルダに入れてください。";
 "Keyboard" = "キーボード";
@@ -173,7 +173,7 @@
 "Re-enter Password…" = "パスワードを再入力…";
 "Recheck" = "再確認";
 "Redo" = "やり直す";
-"Refresh status" = "状態を更新";
+"Refresh Status" = "状態を更新";
 "Remap Ctrl → Cmd (copy/paste etc.)" = "Ctrl を Cmd に割り当てる（コピー、ペーストなど）";
 "Remote sign-in uses your Mac account." = "リモート接続には Mac のアカウントを使用します。";
 "Remove…" = "削除…";
@@ -207,8 +207,8 @@
 "Server stopped" = "サーバ停止中";
 "Serves a headless display at the resolution below instead of mirroring the physical panel — the local Mac screen stays free." = "リモートデスクトップに仮想ディスプレイを使います。下の解像度は初期サイズです。デフォルトではクライアントの解像度に合わせて自動調整されます。";
 "Set Account Password…" = "パスワードを設定…";
-"Set Up Remote Desktop preset" = "リモートデスクトップのプリセットを読み込む";
-"Set up macrdp" = "macrdp の設定";
+"Set Up Remote Desktop Preset" = "リモートデスクトップのプリセットを読み込む";
+"Set Up macrdp" = "macrdp の設定";
 "Set up remote desktop" = "リモートデスクトップの設定";
 "Setup Guide…" = "設定ガイド…";
 "Share the desktop" = "デスクトップを共有";

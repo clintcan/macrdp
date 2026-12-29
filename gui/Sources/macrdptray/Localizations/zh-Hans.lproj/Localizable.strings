@@ -10,7 +10,7 @@
 "Account password for %@" = "%@ 的账户密码";
 "Active clients will disconnect. Make sure you can finish setup on this Mac." = "当前远程连接会断开。请确保你能在这台 Mac 上完成设置。";
 "Adaptive bitrate (lower under congestion)" = "自适应码率（拥塞时降低）";
-"Add app…" = "添加应用…";
+"Add App…" = "添加应用…";
 "Address" = "地址";
 "Advanced" = "高级";
 "Allow" = "允许";
@@ -43,9 +43,9 @@
 "Change Account Password…" = "更改已存的账户密码…";
 "Check permissions" = "检查权限";
 "Check that the server is running and try again." = "无法请求服务端检查，请确认服务已启动。";
-"Choose an app to keep Ctrl unmapped in" = "选择保留 Ctrl 原有功能的应用";
+"Choose an App to Keep Ctrl Unmapped In" = "选择保留 Ctrl 原有功能的应用";
 "Choose the USB trigger device" = "选择用于加载驱动的 USB 设备";
-"Clear list" = "清空列表";
+"Clear List" = "清空列表";
 "Client" = "客户端";
 "Close" = "关闭";
 "Compresses forwarded audio as AAC-LC (~11× less bandwidth than PCM). Clients without AAC fall back to PCM. Adds ~40–50 ms latency, so it's off by default." = "用 AAC-LC 压缩转发的音频，带宽约为 PCM 的 1/11。不支持 AAC 的客户端仍使用 PCM。压缩会增加约 40 至 50 毫秒延迟，默认关闭。";
@@ -75,7 +75,7 @@
 "Driver not installed" = "尚未安装驱动程序";
 "Dutch" = "荷兰语";
 "Edit" = "编辑";
-"Edit config.env directly…" = "直接编辑 config.env…";
+"Edit config.env Directly…" = "直接编辑 config.env…";
 "Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply." = "预设会启用虚拟屏、断开本机屏幕，并开启 H.264 和应用切换浮层。请先检查“显示”和“媒体”，再点“应用”。";
 "Enable both permissions in System Settings. The server will restart automatically." = "请在系统设置中开启两项权限。全部开启后，服务会自动重启。";
 "Enable macrdp Camera…" = "启用 macrdp Camera…";
@@ -105,7 +105,7 @@
 "It no longer appears as an input device." = "输入设备列表中将不再显示它。";
 "Italian" = "意大利语";
 "Keep Ctrl unmapped in these apps (e.g. editors with an embedded terminal, so Ctrl+C stays SIGINT). Standalone terminals are auto-excluded." = "在以下应用中保留 Ctrl 原有功能。例如，在带内置终端的编辑器中，Ctrl+C 仍发送 SIGINT。独立终端应用会自动排除。";
-"Keep default trigger" = "保留默认设置";
+"Keep Default Trigger" = "保留默认设置";
 "Keep local screen on" = "保持本机屏幕开启";
 "Keep macrdp.app and the controller in the same folder." = "请将 macrdp.app 和控制器放在同一文件夹。";
 "Keyboard" = "键盘";
@@ -173,7 +173,7 @@
 "Re-enter Password…" = "重新输入密码…";
 "Recheck" = "重新检查";
 "Redo" = "重做";
-"Refresh status" = "刷新状态";
+"Refresh Status" = "刷新状态";
 "Remap Ctrl → Cmd (copy/paste etc.)" = "将 Ctrl 映射为 Cmd（复制、粘贴等）";
 "Remote sign-in uses your Mac account." = "远程连接使用你的 Mac 账户。";
 "Remove…" = "移除…";
@@ -207,8 +207,8 @@
 "Server stopped" = "服务已停止";
 "Serves a headless display at the resolution below instead of mirroring the physical panel — the local Mac screen stays free." = "在虚拟屏上显示远程桌面。下方分辨率决定初始尺寸，默认会根据客户端分辨率自动调整。";
 "Set Account Password…" = "设置账户密码…";
-"Set Up Remote Desktop preset" = "载入远程桌面预设";
-"Set up macrdp" = "开始使用 macrdp";
+"Set Up Remote Desktop Preset" = "载入远程桌面预设";
+"Set Up macrdp" = "开始使用 macrdp";
 "Set up remote desktop" = "设置远程桌面";
 "Setup Guide…" = "开始使用…";
 "Share the desktop" = "向远程设备显示桌面";

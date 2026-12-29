@@ -543,7 +543,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         a.addButton(withTitle: L("Install"))
         a.addButton(withTitle: L("Cancel"))
         let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
-        popup.addItem(withTitle: L("Keep default trigger"))
+        popup.addItem(withTitle: L("Keep Default Trigger"))
         for d in devices { popup.addItem(withTitle: "\(d.label)  —  \(d.vid):\(d.pid)") }
         a.accessoryView = popup
         a.window.initialFirstResponder = popup
