@@ -284,6 +284,7 @@ private struct ConnectionTab: View {
                        isOn: model.boolBinding("NETWORK_AUTODETECT", default: true))
                 Text(L("Measures round-trip time with small probes and bandwidth from large pictures, and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network."))
                     .font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Section(L("Account")) {
                 switch configPasswordSource(model.draft, user: NSUserName()) {
