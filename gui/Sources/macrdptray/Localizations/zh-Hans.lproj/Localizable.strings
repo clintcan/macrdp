@@ -315,3 +315,7 @@
 "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "服务器不从钥匙串读取密码 (USE_KEYCHAIN=0)。";
 "Sharp text" = "清晰文字";
 "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "屏幕静止时，以无损方式重新发送文字和界面细节，使其清晰而不模糊。仅限 H.264；仅限单显示器会话。";
+"Certificate" = "证书";
+"SHA-1 (mstsc's “Thumbprint”)" = "SHA-1（mstsc 的“指纹”）";
+"RDP clients ask you to trust this certificate the first time they connect. Check that the fingerprint they show matches one of these." = "RDP 客户端首次连接时会询问是否信任此证书。请确认客户端显示的指纹与这里的其中一个相符。";
+"The server creates its certificate the first time it starts." = "服务器首次启动时会创建证书。";

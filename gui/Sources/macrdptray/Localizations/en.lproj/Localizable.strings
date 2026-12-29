@@ -315,3 +315,7 @@
 "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0).";
 "Sharp text" = "Sharp text";
 "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions.";
+"Certificate" = "Certificate";
+"SHA-1 (mstsc's “Thumbprint”)" = "SHA-1 (mstsc's “Thumbprint”)";
+"RDP clients ask you to trust this certificate the first time they connect. Check that the fingerprint they show matches one of these." = "RDP clients ask you to trust this certificate the first time they connect. Check that the fingerprint they show matches one of these.";
+"The server creates its certificate the first time it starts." = "The server creates its certificate the first time it starts.";

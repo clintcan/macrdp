@@ -305,6 +305,17 @@ private struct ConnectionTab: View {
                         .font(.caption).foregroundColor(.secondary)
                 }
             }
+            Section(L("Certificate")) {
+                if let fingerprints = model.certificateFingerprints {
+                    FingerprintRow(label: "SHA-256", value: fingerprints.sha256)
+                    FingerprintRow(label: L("SHA-1 (mstsc's “Thumbprint”)"), value: fingerprints.sha1)
+                    Text(L("RDP clients ask you to trust this certificate the first time they connect. Check that the fingerprint they show matches one of these."))
+                        .font(.caption).foregroundColor(.secondary)
+                } else {
+                    Text(L("The server creates its certificate the first time it starts."))
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
             Section(L("Quick setup")) {
                 Button(L("Set Up Remote Desktop preset")) { model.applyRemoteDesktopPreset() }
                 Text(L("Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply."))
@@ -887,5 +898,29 @@ extension AppController {
             bitrateBps: int("bitrate_bps"), ceilingBps: int("ceiling_bps"),
             rttMs: int("rtt_ms"), queueMs: int("queue_delay_ms"),
             fps: int("fps"), frames: int("frames_sent"), adaptive: bool("adaptive"))
+    }
+}
+
+/// One certificate fingerprint: its name, a Copy button, and the value in a
+/// monospaced, selectable line.
+private struct FingerprintRow: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(label)
+                Spacer()
+                Button(L("Copy")) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(value, forType: .string)
+                }
+            }
+            Text(value)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

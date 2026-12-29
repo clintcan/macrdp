@@ -315,3 +315,7 @@
 "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "サーバーはキーチェーンからパスワードを読み込みません (USE_KEYCHAIN=0)。";
 "Sharp text" = "くっきりした文字";
 "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "画面が静止しているとき、文字やインターフェイスの細部を圧縮せずに送り直し、ぼやけずにくっきり表示します。H.264 のみ。モニター 1 台のセッションのみ。";
+"Certificate" = "証明書";
+"SHA-1 (mstsc's “Thumbprint”)" = "SHA-1（mstsc の「拇印」）";
+"RDP clients ask you to trust this certificate the first time they connect. Check that the fingerprint they show matches one of these." = "RDP クライアントは、初回接続時にこの証明書を信頼するかどうかを確認します。表示されるフィンガープリントがこれらのいずれかと一致することを確認してください。";
+"The server creates its certificate the first time it starts." = "証明書はサーバーの初回起動時に作成されます。";
