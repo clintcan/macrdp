@@ -319,3 +319,7 @@
 "SHA-1 (mstsc's “Thumbprint”)" = "SHA-1（mstsc の「拇印」）";
 "RDP clients ask you to trust this certificate the first time they connect. Check that the fingerprint they show matches one of these." = "RDP クライアントは、初回接続時にこの証明書を信頼するかどうかを確認します。表示されるフィンガープリントがこれらのいずれかと一致することを確認してください。";
 "The server creates its certificate the first time it starts." = "証明書はサーバーの初回起動時に作成されます。";
+"Export Diagnostics…" = "診断情報を書き出す…";
+"A zip of macrdp's logs, settings and versions, to attach to a bug report. Passwords are never included." = "バグ報告に添付するための、macrdp のログ・設定・バージョンをまとめた zip ファイルです。パスワードは含まれません。";
+"Hide addresses and names" = "アドレスと名前を隠す";
+"The diagnostics file couldn't be created." = "診断ファイルを作成できませんでした。";

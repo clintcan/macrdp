@@ -253,6 +253,11 @@ clients a normal one (see [Configuration](configuration.md)).
   [The local relay socket](relay-socket.md).
 - **Extra flags**, **Edit config.env directly…**, **Open Logs**: for settings not in the window,
   and for troubleshooting (see [Configuration](configuration.md) for every option).
+- **Export Diagnostics…**: saves a zip of the server's recent logs, its settings, versions and
+  permission status, to attach to a bug report. Passwords are never included; with **Hide
+  addresses and names** (on by default) IP addresses become numbered placeholders that keep their
+  kind (LAN, public…), and host, client, camera and account names and the home folder are
+  replaced. Look inside before sending it if you want to be sure.
 - **Permissions** shows the server's Screen Recording and Accessibility status.
   **Refresh status** checks again without prompting. **Setup Guide…** opens the
   [step-by-step instructions](#first-start) and the app icon you can drag into System Settings.
@@ -334,6 +339,9 @@ On a Windows keyboard, the Mac's **Cmd** key is the **Windows key**.
 > Win+Tab for itself.
 
 ## Troubleshooting
+
+To report a problem, **Export Diagnostics…** (Advanced) makes a zip with what a bug report needs;
+attach it to the issue.
 
 **The client can't connect.**
 - Is the server running? The menu-bar icon is dimmed when it isn't; choose **Start**.
