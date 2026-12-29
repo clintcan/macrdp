@@ -319,3 +319,7 @@
 "SHA-1 (mstsc's “Thumbprint”)" = "SHA-1（mstsc 的「指紋」）";
 "RDP clients ask you to trust this certificate the first time they connect. Check that the fingerprint they show matches one of these." = "RDP 用戶端首次連線時會詢問是否信任此憑證。請確認用戶端顯示的指紋與這裡的其中一個相符。";
 "The server creates its certificate the first time it starts." = "伺服器第一次啟動時會建立憑證。";
+"Export Diagnostics…" = "匯出診斷資訊…";
+"A zip of macrdp's logs, settings and versions, to attach to a bug report. Passwords are never included." = "包含 macrdp 記錄、設定和版本的 zip 檔，可附在錯誤報告中。不會包含任何密碼。";
+"Hide addresses and names" = "隱藏位址和名稱";
+"The diagnostics file couldn't be created." = "無法建立診斷檔案。";

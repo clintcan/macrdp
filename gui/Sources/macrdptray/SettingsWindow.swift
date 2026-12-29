@@ -647,6 +647,7 @@ private struct AdvancedTab: View {
             Section {
                 Button(L("Edit config.env directly…")) { model.controller.editConfig() }
                 Button(L("Open Logs")) { model.controller.openLogs() }
+                Button(L("Export Diagnostics…")) { model.controller.exportDiagnostics() }
             }
         }
     }

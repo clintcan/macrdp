@@ -319,3 +319,7 @@
 "SHA-1 (mstsc's “Thumbprint”)" = "SHA-1 (mstsc's “Thumbprint”)";
 "RDP clients ask you to trust this certificate the first time they connect. Check that the fingerprint they show matches one of these." = "RDP clients ask you to trust this certificate the first time they connect. Check that the fingerprint they show matches one of these.";
 "The server creates its certificate the first time it starts." = "The server creates its certificate the first time it starts.";
+"Export Diagnostics…" = "Export Diagnostics…";
+"A zip of macrdp's logs, settings and versions, to attach to a bug report. Passwords are never included." = "A zip of macrdp's logs, settings and versions, to attach to a bug report. Passwords are never included.";
+"Hide addresses and names" = "Hide addresses and names";
+"The diagnostics file couldn't be created." = "The diagnostics file couldn't be created.";
