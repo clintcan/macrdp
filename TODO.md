@@ -214,7 +214,8 @@ then delete; promote a parked item to *In flight* when work actually starts.
      Mac account password, so a leaked RDP password also opens the Mac, the Keychain and `sudo`, and
      the stored secret is the login password. With a separate password (its own Keychain item) and
      auto-unlock off, the login password needn't be stored at all; auto-unlock would keep needing it.
-     Changes the auth model, so opt-in in 1.x, possibly the default in 2.0.
+     Changes the auth model, so opt-in in 1.1, possibly the default in 2.0. Design agreed:
+     `docs/separate-rdp-password-design.md`.
   5. **An address allowlist (opt-in), and a startup warning for public addresses.** Accept only the
      local network and listed ranges (e.g. Tailscale's 100.64.0.0/10, a ZeroTier network), applied to
      the relay socket's reported address too. Not a default: connecting over the internet on purpose
