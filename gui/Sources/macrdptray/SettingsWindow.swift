@@ -284,6 +284,7 @@ private struct ConnectionTab: View {
                        isOn: model.boolBinding("NETWORK_AUTODETECT", default: true))
                 Text(L("Measures round-trip time with small probes and bandwidth from large pictures, and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network."))
                     .font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Section(L("Account")) {
                 switch configPasswordSource(model.draft, user: NSUserName()) {
@@ -302,6 +303,17 @@ private struct ConnectionTab: View {
                         .font(.caption).foregroundColor(.secondary)
                 case .other:
                     Text(L("The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)."))
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+            Section(L("Certificate")) {
+                if let fingerprints = model.certificateFingerprints {
+                    FingerprintRow(label: "SHA-256", value: fingerprints.sha256)
+                    FingerprintRow(label: L("SHA-1 (mstsc's “Thumbprint”)"), value: fingerprints.sha1)
+                    Text(L("RDP clients ask you to trust this certificate the first time they connect. Check that the fingerprint they show matches one of these."))
+                        .font(.caption).foregroundColor(.secondary)
+                } else {
+                    Text(L("The server creates its certificate the first time it starts."))
                         .font(.caption).foregroundColor(.secondary)
                 }
             }
@@ -887,5 +899,29 @@ extension AppController {
             bitrateBps: int("bitrate_bps"), ceilingBps: int("ceiling_bps"),
             rttMs: int("rtt_ms"), queueMs: int("queue_delay_ms"),
             fps: int("fps"), frames: int("frames_sent"), adaptive: bool("adaptive"))
+    }
+}
+
+/// One certificate fingerprint: its name, a Copy button, and the value in a
+/// monospaced, selectable line.
+private struct FingerprintRow: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(label)
+                Spacer()
+                Button(L("Copy")) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(value, forType: .string)
+                }
+            }
+            Text(value)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

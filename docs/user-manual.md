@@ -110,8 +110,9 @@ and the port, **3390**. Connect to **`<address>:3390`**, for example `192.168.0.
 **The certificate prompt.** The first time, the client warns that it can't verify the remote
 computer's identity: macrdp uses its own certificate, named after your Mac. Accept it (most
 clients let you remember the choice). To be sure you're talking to your own Mac, compare the
-fingerprint the client shows with the one in
-`~/Library/Application Support/macrdp/cert.pem` (`openssl x509 -in cert.pem -noout -fingerprint -sha256`).
+fingerprint the client shows with the one under **Certificate** in the controller's
+[Connection](#connection) section: SHA-256 for most clients, SHA-1 for mstsc, whose certificate
+dialog calls it "Thumbprint".
 
 **One person at a time.** macOS has one desktop on screen at a time, so macrdp serves one
 session. If you connect from a second computer, it takes over the session and the first one is
@@ -164,6 +165,9 @@ bitrate, frame rate and network delay.
 - **Change Account Password…**: update the stored password after you change your Mac password.
   With `PASSWORD_FILE` in `config.env` the server reads the password from that file instead,
   and this section shows the file rather than the button.
+- **Certificate**: the fingerprints of the certificate the server uses (`TLS_CERT` if set, else
+  the one macrdp made on its first start), with **Copy** buttons, to check the client's warning
+  the first time it connects ([Connect](#connect)).
 - **Set Up Remote Desktop preset**: one click for the typical unattended setup (a virtual display,
   the Mac's own screen switched off while connected, H.264 video, the app switcher). Review the
   result, then Apply.

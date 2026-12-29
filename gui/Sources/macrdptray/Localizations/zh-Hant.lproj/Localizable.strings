@@ -315,3 +315,7 @@
 "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "伺服器不從鑰匙圈讀取密碼 (USE_KEYCHAIN=0)。";
 "Sharp text" = "清晰文字";
 "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "螢幕靜止時，以無損方式重新傳送文字和介面細節，使其清晰而不模糊。僅限 H.264；僅限單一顯示器的工作階段。";
+"Certificate" = "憑證";
+"SHA-1 (mstsc's “Thumbprint”)" = "SHA-1（mstsc 的「指紋」）";
+"RDP clients ask you to trust this certificate the first time they connect. Check that the fingerprint they show matches one of these." = "RDP 用戶端首次連線時會詢問是否信任此憑證。請確認用戶端顯示的指紋與這裡的其中一個相符。";
+"The server creates its certificate the first time it starts." = "伺服器第一次啟動時會建立憑證。";

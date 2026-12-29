@@ -53,6 +53,19 @@ final class SettingsModel: ObservableObject {
         isSample ? .notInstalled : controller.micDriverStatus()
     }
 
+    /// The fingerprints of the certificate the server uses, for checking the
+    /// client's first-connection warning; `nil` before its first start. The
+    /// sample shows fixed made-up values, not this Mac's certificate.
+    var certificateFingerprints: CertificateFingerprints? {
+        if isSample {
+            return CertificateFingerprints(
+                sha256: "3A:9F:12:C4:7E:55:0B:D8:61:A2:F3:4C:9E:07:B5:28:D1:6F:83:4A:C0:19:E7:5B:2D:94:AF:36:08:CE:71:B2",
+                sha1: "B4:21:9C:E0:5F:73:1A:D6:48:0E:C9:37:F2:85:6B:AD:13:90:7C:E4"
+            )
+        }
+        return macrdptray.certificateFingerprints(at: serverCertificateURL(draft, home: controller.home))
+    }
+
     init(controller: AppController) {
         self.controller = controller
         controller.ensureConfigExists()
