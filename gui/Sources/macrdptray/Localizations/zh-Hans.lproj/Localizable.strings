@@ -315,3 +315,5 @@
 "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "服务器不从钥匙串读取密码 (USE_KEYCHAIN=0)。";
 "Sharp text" = "清晰文字";
 "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "屏幕静止时，以无损方式重新发送文字和界面细节，使其清晰而不模糊。仅限 H.264；仅限单显示器会话。";
+"Only while an app records" = "仅在有应用录音时";
+"Turns the client’s microphone, and its “in use” light, on when a Mac app starts recording from “macrdp Microphone”, and off 5 seconds after the last one stops. The first moment of speech can be cut while it opens." = "当 Mac 上的应用开始从“macrdp Microphone”录音时打开客户端的麦克风（及其“使用中”指示灯），最后一个应用停止 5 秒后关闭。麦克风打开期间，开头的语音可能会被截掉。";

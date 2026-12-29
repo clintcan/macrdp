@@ -15,6 +15,7 @@
 
 use ironrdp_server::{AudinSampleSink, AudinServer, AudinServerFactory};
 
+pub mod on_demand;
 mod wav_dump;
 use wav_dump::WavDumpSink;
 
@@ -39,32 +40,43 @@ impl Default for MacAudin {
 
 impl AudinServerFactory for MacAudin {
     fn build_processor(&self) -> AudinServer {
-        // Sink selection:
-        //  * `MACRDP_MIC_DUMP=1` → WAV dump under `$TMPDIR` (debug: play it back to
-        //    verify the decode; the audio analogue of `MACRDP_CAMERA_DUMP`).
-        //    Overrides the feed.
-        //  * otherwise (macOS) → `SharedMemSink`, feeding the "macrdp Microphone"
-        //    plug-in. It creates nothing until the client negotiates the mic, so a
-        //    connection that never gets that far (including an unauthenticated
-        //    one — the channel can't open before the session is connected) leaves
-        //    no trace.
-        //  * non-macOS → `None` (there is no virtual mic to feed).
-        let sink: Option<Box<dyn AudinSampleSink>> = if mic_dump_enabled() {
-            tracing::info!(
-                "mic: MACRDP_MIC_DUMP set — dumping received PCM to WAV, NOT feeding the virtual mic"
-            );
-            Some(Box::new(WavDumpSink::new()))
-        } else {
-            #[cfg(target_os = "macos")]
-            {
-                Some(Box::new(shm_sink::SharedMemSink::new()))
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                None
-            }
-        };
-        AudinServer::new(sink)
+        AudinServer::new(build_sink(false))
+    }
+}
+
+/// The sink the received audio goes to. With `feed_now`, the virtual mic's
+/// feed is created at once rather than when the client negotiates a format
+/// (`--mic-on-demand`, where it must exist before the client's mic opens).
+pub(crate) fn build_sink(feed_now: bool) -> Option<Box<dyn AudinSampleSink>> {
+    // Sink selection:
+    //  * `MACRDP_MIC_DUMP=1` → WAV dump under `$TMPDIR` (debug: play it back to
+    //    verify the decode; the audio analogue of `MACRDP_CAMERA_DUMP`).
+    //    Overrides the feed.
+    //  * otherwise (macOS) → `SharedMemSink`, feeding the "macrdp Microphone"
+    //    plug-in. It creates nothing until the client negotiates the mic, so a
+    //    connection that never gets that far (including an unauthenticated
+    //    one — the channel can't open before the session is connected) leaves
+    //    no trace. With `feed_now` (on demand) it is created when an
+    //    authenticated session starts instead (`on_demand`).
+    //  * non-macOS → `None` (there is no virtual mic to feed).
+    if mic_dump_enabled() {
+        tracing::info!(
+            "mic: MACRDP_MIC_DUMP set — dumping received PCM to WAV, NOT feeding the virtual mic"
+        );
+        return Some(Box::new(WavDumpSink::new()));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut sink = shm_sink::SharedMemSink::new();
+        if feed_now {
+            sink.open_feed();
+        }
+        Some(Box::new(sink))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = feed_now;
+        None
     }
 }
 

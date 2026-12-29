@@ -2156,6 +2156,7 @@ dependencies = [
  "ironrdp-graphics",
  "ironrdp-pdu",
  "ironrdp-rdpdr",
+ "ironrdp-rdpeai",
  "ironrdp-rdpsnd",
  "ironrdp-server",
  "ironrdp-svc",

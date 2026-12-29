@@ -2993,3 +2993,215 @@ async fn a_client_without_avc_is_declined_and_stays_connected() -> anyhow::Resul
     assert!(still_served, "the declined client's connection ended");
     Ok(())
 }
+
+/// `--mic-on-demand` (#453) against a real IronRDP client carrying upstream's
+/// MS-RDPEAI client: the client's microphone opens only when an app records
+/// from the device, closes `IDLE_GRACE` after it stops, and opens again on the
+/// next recording. Core Audio is replaced by a switch and the virtual mic's feed
+/// by a recorder (the real one is system-wide).
+#[tokio::test]
+async fn the_microphone_opens_only_while_an_app_records() -> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use ironrdp_dvc::DrdynvcClient;
+    use ironrdp_pdu::mcs::McsMessage;
+    use ironrdp_pdu::x224::X224;
+    use ironrdp_rdpeai::client::{AudioPacketSink, RdpeaiCaptureHandler, RdpeaiClient};
+    use ironrdp_rdpsnd::pdu::{AudioFormat, WaveFormat};
+    use ironrdp_tokio::FramedWrite as _;
+
+    use crate::audin::on_demand::{MicOnDemand, IDLE_GRACE};
+
+    /// What the client's capture device was asked to do, in order.
+    type Calls = Arc<Mutex<Vec<&'static str>>>;
+
+    struct Capture {
+        formats: Vec<AudioFormat>,
+        calls: Calls,
+    }
+
+    impl RdpeaiCaptureHandler for Capture {
+        fn supported_formats(&self) -> &[AudioFormat] {
+            &self.formats
+        }
+        fn open(
+            &mut self,
+            _c: &AudioFormat,
+            _e: &AudioFormat,
+            _p: usize,
+            _s: AudioPacketSink,
+        ) -> i32 {
+            self.calls.lock().unwrap().push("open");
+            0
+        }
+        fn set_format(&mut self, _e: &AudioFormat, _p: usize) -> bool {
+            true
+        }
+        fn close(&mut self) {
+            self.calls.lock().unwrap().push("close");
+        }
+    }
+
+    /// The session's feed: counts the formats it was told about.
+    struct Feed(Arc<Mutex<u32>>);
+
+    impl ironrdp_server::AudinSampleSink for Feed {
+        fn on_format(&mut self, _format: &AudioFormat) {
+            *self.0.lock().unwrap() += 1;
+        }
+        fn on_data(&mut self, _data: &[u8]) {}
+    }
+
+    init_tracing();
+    let formats_fed = Arc::new(Mutex::new(0u32));
+    let feeds_made = Arc::new(Mutex::new(0u32));
+    let (fed, made) = (Arc::clone(&formats_fed), Arc::clone(&feeds_made));
+    let mic = MicOnDemand::with_feed(Box::new(move || {
+        *made.lock().unwrap() += 1;
+        Some(Box::new(Feed(Arc::clone(&fed))) as Box<dyn ironrdp_server::AudinSampleSink>)
+    }));
+    let recording = Arc::new(AtomicBool::new(false));
+
+    let server = RdpServer::builder()
+        .with_addr((Ipv4Addr::LOCALHOST, 3389))
+        .with_tls(server_tls_acceptor())
+        .with_input_handler(TestInput)
+        .with_display_handler(TestDisplay {
+            size: ServerDesktopSize {
+                width: 1024,
+                height: 768,
+            },
+        })
+        .with_sound_factory(Some(Box::new(KeepAliveSound { audio_sender: None })))
+        .with_bitmap_codecs(crate::bitmap_codecs())
+        .with_connection_handler(Some(Box::new(mic.hook())))
+        .build();
+    let switch = Arc::clone(&recording);
+    mic.start_with(
+        server.event_sender().clone(),
+        Box::new(move || Some(switch.load(Ordering::SeqCst))),
+    );
+
+    let calls: Calls = Arc::new(Mutex::new(Vec::new()));
+    let capture = Capture {
+        formats: vec![AudioFormat {
+            format: WaveFormat::PCM,
+            n_channels: 2,
+            n_samples_per_sec: 44_100,
+            n_avg_bytes_per_sec: 176_400,
+            n_block_align: 4,
+            bits_per_sample: 16,
+            data: None,
+        }],
+        calls: Arc::clone(&calls),
+    };
+
+    let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+    let mut server = server;
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async move {
+            let server_task = tokio::task::spawn_local(async move {
+                let _ = server.run_connection(server_io).await;
+            });
+
+            let drdynvc = DrdynvcClient::new().with_dynamic_channel(RdpeaiClient::new(
+                Box::new(capture),
+                Box::new(|_, _| Ok(())),
+            ));
+            let (result, mut framed) =
+                connect_client_with_setup(client_io, client_config(1024, 768), |c| {
+                    c.with_static_channel(drdynvc)
+                })
+                .await?;
+            let user_channel_id = result.user_channel_id;
+            let mut channels = result.static_channels;
+            let drdynvc_id = channels
+                .get_channel_id_by_type::<DrdynvcClient>()
+                .ok_or_else(|| anyhow::anyhow!("no DRDYNVC channel"))?;
+
+            // Pump the client's DRDYNVC until `calls` has `n` entries or `limit` has
+            // passed (the latter when checking that nothing happens).
+            let mut pump = async |n: usize, limit: Duration| -> anyhow::Result<()> {
+                let _ = tokio::time::timeout(limit, async {
+                    loop {
+                        if calls.lock().unwrap().len() >= n {
+                            return Ok::<(), anyhow::Error>(());
+                        }
+                        let (_action, frame) = framed.read_pdu().await?;
+                        let Ok(X224(McsMessage::SendDataIndication(data))) =
+                            ironrdp_core::decode::<X224<McsMessage<'_>>>(&frame)
+                        else {
+                            continue;
+                        };
+                        if data.channel_id != drdynvc_id {
+                            continue;
+                        }
+                        let svc = channels
+                            .get_by_channel_id_mut(drdynvc_id)
+                            .ok_or_else(|| anyhow::anyhow!("DRDYNVC disappeared"))?;
+                        let replies = svc.process(&data.user_data)?;
+                        if !replies.is_empty() {
+                            let bytes = ironrdp_svc::client_encode_svc_messages(
+                                replies,
+                                drdynvc_id,
+                                user_channel_id,
+                            )?;
+                            framed.write_all(&bytes).await?;
+                        }
+                    }
+                })
+                .await;
+                Ok(())
+            };
+
+            // Connected and idle: the feed exists, the microphone stays closed.
+            pump(1, Duration::from_secs(2)).await?;
+            assert_eq!(
+                *feeds_made.lock().unwrap(),
+                1,
+                "the feed is made when the session starts"
+            );
+            assert!(
+                calls.lock().unwrap().is_empty(),
+                "nothing records: the mic must stay closed"
+            );
+
+            // An app records: the client opens its microphone.
+            recording.store(true, Ordering::SeqCst);
+            pump(1, Duration::from_secs(10)).await?;
+            assert_eq!(*calls.lock().unwrap(), ["open"]);
+            assert_eq!(
+                *formats_fed.lock().unwrap(),
+                1,
+                "the feed got the negotiated format"
+            );
+
+            // It stops: the microphone stays open for the grace, then closes.
+            recording.store(false, Ordering::SeqCst);
+            pump(2, IDLE_GRACE - Duration::from_secs(1)).await?;
+            assert_eq!(
+                *calls.lock().unwrap(),
+                ["open"],
+                "closed before the grace ran out"
+            );
+            pump(2, Duration::from_secs(5)).await?;
+            assert_eq!(*calls.lock().unwrap(), ["open", "close"]);
+
+            // The next recording opens it again, on a new channel.
+            recording.store(true, Ordering::SeqCst);
+            pump(3, Duration::from_secs(10)).await?;
+            assert_eq!(*calls.lock().unwrap(), ["open", "close", "open"]);
+            assert_eq!(
+                *feeds_made.lock().unwrap(),
+                1,
+                "one feed for the whole session"
+            );
+
+            server_task.abort();
+            Ok(())
+        })
+        .await
+}
