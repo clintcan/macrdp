@@ -26,10 +26,14 @@ then delete; promote a parked item to *In flight* when work actually starts.
   (mouse deltas: the Cmd+Shift+5 selection resizes), #413 (a dead connection dropped after about
   10 s) and #440 (that default only with lock-on-disconnect: in shield mode without a lock, a 30 s
   outage otherwise showed the unlocked desktop for 30 s). Features are frozen until 1.0: #379, #435,
-  #409, #415, #425 and wakewon's others go to 1.0.x or 1.1. Left: #439 (CI), a 1.0.0 release
-  candidate on the mini for a 48 h soak, the review of `compatibility.md`'s lists against the code
-  (`macrdp --help`, `config.env.example`, the audit and stats fields), and the README ("v0") and
-  roadmap refresh. Then tag 1.0.0 from the soaked code, changing only the version and docs.
+  #409, #415, #425 and wakewon's others go to 1.0.x or 1.1. Since then: #439 (CI, harden-runner
+  v2.24.0), #441 and #442 merged; the review of `compatibility.md`'s lists against the code is #444,
+  to merge after the soak. **The soak:** main at 5e82abb on the mini since 2026-12-28 10:31 UTC,
+  ending about 2026-12-30 10:30 UTC; at 22 h (2026-12-29) 0 panics, 0 errors, 8 warnings of known
+  kinds, RSS 22–123 MB with no growth, threads 23–36, fds 29–46. Left: finish the soak, merge #444,
+  then the release PR (version 1.0.0, release history, the README ("v0") and roadmap refresh), and
+  tag 1.0.0 from the soaked code, changing only the version and docs. #463 (a controller text fix)
+  may go in too. Outside PRs opened during the freeze (#459, #460) wait for review after 1.0.
 - [ ] **The 2026-12-16 mini freeze: follow-up.** Root cause likely, not proven: the server runs on the
   main thread and a synchronous call there never returned (WindowServer logged `universalaccessd`
   failing its pings from the session's connect; on the mini it fails them all day, with or without a
@@ -202,6 +206,9 @@ then delete; promote a parked item to *In flight* when work actually starts.
 ## Deferred — scoped, not started
 
 - [ ] **After 1.0, in this order (from a comparison with another macOS RDP server, 2026-12-27):**
+  *Status 2026-12-29, all drafts: 1 is #461; 2 is #464, in Settings › Connection rather than the
+  setup guide; 3 is #465; 4 has its design agreed in #467 (for 1.1); 5 not started. Also drafted:
+  the on-demand microphone (#453) as #466, Title Case (#436) as #462.*
   1. **Mouse back/forward buttons.** IronRDP already advertises extended-mouse support and delivers
      `MouseButton::X1`/`X2`, but `input.rs` handles only left, right and middle, so the client's back
      and forward clicks go nowhere. Post them as macOS buttons 3 and 4 (other-mouse events with the
