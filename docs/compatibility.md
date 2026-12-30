@@ -111,9 +111,9 @@ notice.
    ignored with a warning; a flag stops the server with an error naming the replacement),
    never silently dropped.
 
-## Before 1.0
+## What 1.0 needed (done)
 
-What the promise above needs that 0.19 doesn't do yet:
+What the promise above needed that 0.19 didn't do yet, all done before v1.0.0:
 
 - [x] **Warn about unknown `config.env` keys at startup** (0.19.3). A key nothing reads
   (a typo, a removed key, or one from a newer release) is logged as a warning naming it,

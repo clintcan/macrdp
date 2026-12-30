@@ -4,6 +4,23 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v1.0.0 — the compatibility promise takes effect
+
+**What 1.0 means.** From this release on, macrdp keeps the promise in [compatibility.md](compatibility.md): the command-line flags, the `config.env` keys, the audit and stats outputs and the install paths keep working across 1.x. A setting that has to go is first deprecated (a warning at startup names its replacement) and removed only in the next major release. Experimental features and hidden flags are not covered. 1.0 is a promise about stability, not a claim that macrdp is finished.
+
+- **Screenshot selections can be resized again (#433, thanks @antonmos).** macOS's screenshot tool (Cmd+Shift+5) and other apps that drag by the mouse's movement saw every move from the client as no movement, so a selection couldn't be resized. Each move now carries how far the pointer went.
+- **A connection whose network is gone is dropped after about 10 seconds when the Mac locks on disconnect (#413, thanks @antonmos; #440).** Before, a client that vanished (sleep, a dropped Wi-Fi) kept its session until TCP gave up, often for many minutes, so the Mac stayed unlocked. This applies with `--lock-on-disconnect` and a blanking mode; elsewhere the old behaviour stays, because dropping early would show the unlocked desktop until the client returns. `TCP_DROP_SECS` sets the time.
+- **The controller lets you turn H.264 off while UDP video migration is on (#442, thanks @wakewon).** The switch used to be locked in that case.
+- **The controller describes "Report connection quality to the client" as it works since 0.19.5 (#463):** round-trip time from small probes, bandwidth from large pictures.
+- **Every command-line flag is now documented, and three `--help` texts are corrected (#444),** as part of checking the compatibility promise against the code.
+- CI: harden-runner v2.24.0, which fixes jobs that failed on a DNS lookup (#439), and the controller's video-settings tests now run (#452).
+
+**Verified before release**
+
+- **A 48-hour soak** of the release candidate on a Mac mini (49 h 47 m, with a Windows App or mstsc session connected 96% of the time): one server process throughout, no panics or errors, memory between 22 and 123 MB with no growth, threads and file descriptors steady.
+- #433, #413 and #440 live on the Mac mini before the soak.
+- fmt, clippy (stable and nightly), all 699 tests, the controller's 41 Swift tests, the translation check and the IronRDP pin check; CI green.
+
 ## v0.19.6 — memory that no longer grows with every keystroke and mouse move
 
 - **The server no longer keeps a little memory for every keystroke and mouse move (#431, thanks @jamesjss).** The threads that handle input never emptied macOS's autorelease pool, so each mouse or keyboard event left about 560 bytes behind for as long as the server ran, and reading the cursor through AppKit (a rare fallback) left hundreds of KB a read. A server that had been up for 28 days had reached 3.2 GB. Input events and the cursor fallback now run inside a pool. Measured with `heap` on a Mac mini: a one-minute session on v0.19.5 left 2,428 `CFData` objects behind (from 29); a session over twice as long with this fix left 72.

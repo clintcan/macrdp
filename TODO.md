@@ -15,25 +15,16 @@ then delete; promote a parked item to *In flight* when work actually starts.
   `-usb` DMG), and a full signed build with them was checked (the USB-entitled server and the
   controller launch). Notarized releases with it: v0.19.4, v0.19.5 and v0.19.6. The new certificate
   lasts 13 months, not 5 years: renew in December 2027, and regenerate the profiles again then.
-- [ ] **1.0** (`docs/production-readiness-roadmap.md`, "Road to 1.0"). The gates: (1) a couple of
-  weeks of only patch releases in real use: v0.19.0 shipped 2026-12-16, patches through v0.19.6
-  (2026-12-27); (2) the compatibility promise, drafted in `docs/compatibility.md`, and its code
-  prerequisites: done (unknown-key warnings and the deprecation mechanism, #410/#412); (3) a copy on
-  the client no longer aborts a file paste in progress: done (#422), live-verified 2026-12-20. The
-  three security advisories were published 2026-12-22; their CVE numbers are still pending (requested;
-  if none by early January, ask MITRE and give the GHSA as the existing advisory).
-  **Plan agreed 2026-12-27.** Merged for 1.0 after v0.19.6, each live-verified on the mini: #433
-  (mouse deltas: the Cmd+Shift+5 selection resizes), #413 (a dead connection dropped after about
-  10 s) and #440 (that default only with lock-on-disconnect: in shield mode without a lock, a 30 s
-  outage otherwise showed the unlocked desktop for 30 s). Features are frozen until 1.0: #379, #435,
-  #409, #415, #425 and wakewon's others go to 1.0.x or 1.1. Since then: #439 (CI, harden-runner
-  v2.24.0), #441 and #442 merged; the review of `compatibility.md`'s lists against the code is #444,
-  to merge after the soak. **The soak:** main at 5e82abb on the mini since 2026-12-28 10:31 UTC,
-  ending about 2026-12-30 10:30 UTC; at 22 h (2026-12-29) 0 panics, 0 errors, 8 warnings of known
-  kinds, RSS 22–123 MB with no growth, threads 23–36, fds 29–46. Left: finish the soak, merge #444,
-  then the release PR (version 1.0.0, release history, the README ("v0") and roadmap refresh), and
-  tag 1.0.0 from the soaked code, changing only the version and docs. #463 (a controller text fix)
-  may go in too. Outside PRs opened during the freeze (#459, #460) wait for review after 1.0.
+- [x] **1.0 — released as v1.0.0 (2026-12-30).** The gates held: weeks of only patch releases
+  (v0.19.0 on 2026-12-16, patches through v0.19.6); the compatibility promise
+  (`docs/compatibility.md`) with its code prerequisites (#410/#412) and its lists checked against the
+  code (#444); the paste fix (#422). Merged for 1.0 after v0.19.6, each live-verified on the mini:
+  #433, #413, #440; also #439, #441, #442, #452, #463. The release candidate (main at 5e82abb, server
+  code unchanged since apart from `--help` texts) ran a 48 h soak on the mini: 49 h 47 m, one process
+  throughout, 0 panics, 0 errors, 15 warnings of known kinds, memory 22–123 MB with no growth.
+  Still pending from before: the CVE numbers for the three published advisories (if none by early
+  January, ask MITRE and give the GHSA as the existing advisory). Next: the post-1.0 drafts below,
+  #459/#460 (1.0.1), and the held outside PRs (#379, #435, #409, #415, #425, wakewon's).
 - [ ] **The 2026-12-16 mini freeze: follow-up.** Root cause likely, not proven: the server runs on the
   main thread and a synchronous call there never returned (WindowServer logged `universalaccessd`
   failing its pings from the session's connect; on the mini it fails them all day, with or without a
