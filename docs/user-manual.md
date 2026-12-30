@@ -302,6 +302,11 @@ Notes:
   once: the device then appears while a client shares its microphone, stays while an app is still
   recording from it, and goes away a few seconds after both end. An app that reads its device list
   only when it starts may need the device picked again during a call.
+  **Only while an app records** (under Microphone redirection) opens the client's microphone only
+  while a Mac app records from "macrdp Microphone", and closes it 5 seconds after the last one
+  stops, so the client's "microphone in use" light is on only then and no network is used for it
+  otherwise. The device stays listed, and silent, for the whole session. The first moment of
+  speech can be cut while the client opens its microphone.
 - **Webcam**: after **Enable macrdp Camera…**, macOS asks you to allow it: **System Settings ›
   Privacy & Security**, "System software from … was blocked", **Allow**.
 - **Smart card**: macOS only loads the handler when a particular USB device is plugged in, so an

@@ -315,3 +315,5 @@
 "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0).";
 "Sharp text" = "Sharp text";
 "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions.";
+"Only while an app records" = "Only while an app records";
+"Turns the client’s microphone, and its “in use” light, on when a Mac app starts recording from “macrdp Microphone”, and off 5 seconds after the last one stops. The first moment of speech can be cut while it opens." = "Turns the client’s microphone, and its “in use” light, on when a Mac app starts recording from “macrdp Microphone”, and off 5 seconds after the last one stops. The first moment of speech can be cut while it opens.";

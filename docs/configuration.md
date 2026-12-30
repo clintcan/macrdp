@@ -260,6 +260,17 @@ packaging side, see [../packaging/README.md](../packaging/README.md).
                           `MACRDP_MIC_DUMP=1`) writes the received audio to a WAV
                           file under $TMPDIR instead of feeding the device.
                           macOS-only.
+--mic-on-demand           EXPERIMENTAL, with --enable-microphone-redirection
+                          (config `MIC_ON_DEMAND=1`, or the controller's "Only
+                          while an app records"). Open the client's microphone
+                          only while a Mac app records from "macrdp Microphone",
+                          and close it 5 s after the last one stops, as a Windows
+                          host does. The client's "microphone in use" light is then
+                          on only while something records, and no uplink is used
+                          otherwise. The device is listed, silent, for the whole
+                          session. The first moment of speech can be cut while the
+                          client opens its microphone. Ignored, with a warning,
+                          without --enable-microphone-redirection.
 --no-mute-on-minimize     Opt out of muting audio while the client window is
                           minimized (default ON). When the client sends the
                           standard `SuppressOutput` PDU on minimize, the server

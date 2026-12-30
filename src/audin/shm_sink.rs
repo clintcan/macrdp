@@ -276,6 +276,18 @@ impl SharedMemSink {
         Self::with_name(SHM_NAME)
     }
 
+    /// Create the feed now instead of at the first negotiated format, so the
+    /// "macrdp Microphone" device is listed (and silent) for the whole session
+    /// while the client's microphone is opened only on demand
+    /// (`--mic-on-demand`). The ring's format is fixed, so nothing about the
+    /// client is needed yet. Returns whether the feed exists.
+    pub fn open_feed(&mut self) -> bool {
+        if self.segment.is_none() {
+            self.segment = Segment::create(&self.name);
+        }
+        self.segment.is_some()
+    }
+
     fn with_name(name: &CStr) -> Self {
         Self {
             name: name.to_owned(),

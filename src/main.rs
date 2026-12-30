@@ -785,6 +785,18 @@ struct Args {
     #[arg(long)]
     enable_microphone_redirection: bool,
 
+    /// Opt-in (default OFF), with --enable-microphone-redirection. Open the
+    /// client's microphone only while a Mac app records from "macrdp
+    /// Microphone", and close it 5 s after the last one stops, as a Windows host
+    /// does; without it the client streams its microphone for the whole session.
+    /// The client's "microphone in use" indicator then shows only while
+    /// something records, and no uplink is spent otherwise. The device stays
+    /// listed (silent) for the whole session. Cost: the first moment of speech
+    /// can be cut while the client opens its microphone. Ignored, with a
+    /// warning, without --enable-microphone-redirection.
+    #[arg(long)]
+    mic_on_demand: bool,
+
     /// Opt-in (default OFF). Offer RDP UDP multitransport
     /// (MS-RDPEMT over reliable RDPEUDP) to clients that advertise it, and bind a
     /// UDP listener on the same address/port as TCP. On its own, EGFX stays on TCP
@@ -3005,6 +3017,9 @@ fn args_from_config_with_notes(path: &Path) -> Result<(Args, Vec<String>)> {
     if on("ENABLE_MICROPHONE_REDIRECTION", false) {
         argv.push("--enable-microphone-redirection".into());
     }
+    if on("MIC_ON_DEMAND", false) {
+        argv.push("--mic-on-demand".into());
+    }
     if on("ENABLE_UDP_MULTITRANSPORT", false) {
         argv.push("--enable-udp-multitransport".into());
     }
@@ -3395,6 +3410,7 @@ const CONFIG_KEYS: &[&str] = &[
     "MAP_CTRL_TO_CMD",
     "MAX_CLIENT_SIZE",
     "MIC_DUMP",
+    "MIC_ON_DEMAND",
     "MULTI_MONITOR",
     "MULTI_MONITOR_MAX",
     "NETWORK_AUTODETECT",
@@ -4753,8 +4769,15 @@ async fn async_main() -> Result<()> {
 
     // MS-RDPEAI microphone / audio-input redirection (Phase-0 gate). The AUDIO_INPUT
     // DVC is advertised only when the flag is set; inert (byte-identical) when off.
+    // With --mic-on-demand the channel isn't attached at connect: the
+    // on-demand controller creates and closes it as Mac apps record (#453).
+    if args.mic_on_demand && !args.enable_microphone_redirection {
+        warn!("--mic-on-demand has no effect without --enable-microphone-redirection");
+    }
+    let mic_on_demand = (args.enable_microphone_redirection && args.mic_on_demand)
+        .then(audin::on_demand::MicOnDemand::new);
     let audin_factory: Option<Box<dyn ironrdp_server::AudinServerFactory>> =
-        if args.enable_microphone_redirection {
+        if args.enable_microphone_redirection && mic_on_demand.is_none() {
             Some(Box::new(audin::MacAudin::new()))
         } else {
             None
@@ -4813,6 +4836,9 @@ async fn async_main() -> Result<()> {
         hooks.push(Box::new(conn_hooks::MonitorLayoutHook(
             session_layout.clone(),
         )));
+    }
+    if let Some(mic) = &mic_on_demand {
+        hooks.push(Box::new(mic.hook()));
     }
     // With --stats-endpoint, clear the per-session stats when a connection ends.
     if let Some(stats) = stats::global() {
@@ -4898,6 +4924,10 @@ async fn async_main() -> Result<()> {
         let _ = deferred
             .disconnect
             .set(server.error_info_disconnect_handle());
+    }
+
+    if let Some(mic) = &mic_on_demand {
+        mic.start(server.event_sender().clone());
     }
 
     // The server samples the kernel's smoothed TCP RTT for each accepted

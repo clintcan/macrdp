@@ -230,6 +230,11 @@ then delete; promote a parked item to *In flight* when work actually starts.
      Tailscale's 100.64.0.0/10, a ZeroTier network), applied to the relay socket's reported address too. Not a default: connecting over the internet on purpose
      must keep working under the compatibility promise. Log a warning when a connection comes from a
      public address while no allowlist is set.
+- [ ] **On-demand microphone (#453), after 1.0.** `--mic-on-demand` (config `MIC_ON_DEMAND`, the
+  controller's "Only while an app records"): open `AUDIO_INPUT` only while Core Audio reports a
+  process recording from "macrdp Microphone", close it 5 s after the last stops. In a draft PR;
+  verified with a real IronRDP client in `conn_test`; still to try live on mstsc, Windows App and
+  FreeRDP (and whether each client's mic light follows), then decide whether it becomes the default.
 - [ ] **Title Case for buttons, menu items and window titles (#436).** Settings labels stay in sentence
   case, as in System Settings. Not in Title Case today: "Add app…", "Clear list", "Refresh status",
   "Edit config.env directly…", "Keep default trigger", "Set Up Remote Desktop preset", and the window

@@ -42,6 +42,16 @@ cause a brief click.
 - **44.1 kHz only for now** (16-bit PCM). mstsc offers it. A client that can't
   gets no mic, and macrdp logs why.
 
+**Only while an app records** (experimental, `--mic-on-demand`, config
+`MIC_ON_DEMAND=1`, or the toggle under Microphone redirection): the client's
+microphone opens only while a Mac app records from "macrdp Microphone", and
+closes 5 seconds after the last one stops, as on a Windows host. Without it the
+client streams its microphone for the whole session, so its "microphone in use"
+light stays on and its audio uses the uplink even when nothing records. The
+device stays listed, and silent, for the whole session. The cost: the first
+moment of speech can be cut while the client opens its microphone (a few round
+trips).
+
 **Debugging:** `MIC_DUMP=1` in `config.env` (env `MACRDP_MIC_DUMP=1`) writes
 the received audio to a WAV file under `$TMPDIR` instead of feeding the device —
 play it back to check what the client actually sent.

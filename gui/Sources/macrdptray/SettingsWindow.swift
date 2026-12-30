@@ -562,6 +562,11 @@ private struct RedirectionTab: View {
                     return model.micDriverStatus
                 }()
                 Toggle(L("Microphone redirection"), isOn: model.boolBinding("ENABLE_MICROPHONE_REDIRECTION"))
+                Toggle(L("Only while an app records"), isOn: model.boolBinding("MIC_ON_DEMAND"))
+                    .disabled(!model.bool("ENABLE_MICROPHONE_REDIRECTION"))
+                Text(L("Turns the client’s microphone, and its “in use” light, on when a Mac app starts recording from “macrdp Microphone”, and off 5 seconds after the last one stops. The first moment of speech can be cut while it opens."))
+                    .font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button(status == .updateAvailable ? L("Update macrdp Microphone…")
                                : L("Install macrdp Microphone…")) {

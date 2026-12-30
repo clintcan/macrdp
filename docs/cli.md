@@ -431,7 +431,9 @@ MACRDP_TCP_DROP_SECS=10   # config TCP_DROP_SECS: drop an RDP connection after
                           #   computer; FreeRDP: /microphone).
                           #   Pipeline: PCM over AUDIO_INPUT → a shared-memory ring
                           #   (src/audin/shm_sink.rs, created only once the mic is
-                          #   negotiated, 0644, wiped + unlinked at session end) → a
+                          #   negotiated, or when an authenticated session starts
+                          #   with --mic-on-demand; 0644, wiped + unlinked at session
+                          #   end) → a
                           #   CoreAudio AudioServerPlugIn inside coreaudiod
                           #   (audioplugin/macrdp_mic.c) that reads it read-only.
                           #   Float32 stereo 44.1 kHz; ~100 ms latency bound; silence
@@ -448,6 +450,17 @@ MACRDP_TCP_DROP_SECS=10   # config TCP_DROP_SECS: drop an RDP connection after
                           #   Debug: MACRDP_MIC_DUMP=1 (config MIC_DUMP=1) writes the
                           #   received PCM to a WAV under $TMPDIR INSTEAD of feeding
                           #   the device. macOS-only (the device half).
+--mic-on-demand           # EXPERIMENTAL, opt-in (default OFF), with
+                          #   --enable-microphone-redirection (config MIC_ON_DEMAND=1).
+                          #   Don't open AUDIO_INPUT at connect: create it (upstream's
+                          #   ServerEvent::CreateDynamicChannel) when Core Audio reports
+                          #   a process recording from "macrdp Microphone"
+                          #   (kAudioDevicePropertyDeviceIsRunningSomewhere, polled
+                          #   4x/s), and close it (CloseDynamicChannel) 5 s after the
+                          #   last one stops; MS-RDPEAI has no close message of its
+                          #   own. The feed segment exists for the whole session, so
+                          #   the device stays listed. src/audin/on_demand.rs (#453).
+                          #   Ignored, with a warning, without mic redirection.
 --no-lazy-paste           # Opt out of lazy Windows→Mac file paste (default ON).
                           #   Lazy streams bytes on Cmd-V (NSFilePresenter) with native
                           #   "Preparing to paste" progress and lower chunk parallelism;

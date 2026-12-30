@@ -286,7 +286,7 @@ src/audin/        Microphone redirection (MS-RDPEAI) — presents the CLIENT's m
   mod.rs          real macOS input device (--enable-microphone-redirection,
   shm_sink.rs     EXPERIMENTAL, opt-in, default OFF). mod.rs is the MacAudin factory
   wav_dump.rs     (cross-platform) that picks the sink behind the vendored
-                  AudinSampleSink seam: SharedMemSink on macOS, or WavDumpSink with
+  on_demand.rs    AudinSampleSink seam: SharedMemSink on macOS, or WavDumpSink with
                   MACRDP_MIC_DUMP=1. shm_sink.rs writes the client's PCM (16-bit, mono
                   upmixed) into a POSIX shared-memory ring — created only once the
                   mic is negotiated, exclusively, mode 0644, with a random session id,
@@ -294,7 +294,10 @@ src/audin/        Microphone redirection (MS-RDPEAI) — presents the CLIENT's m
                   (audioplugin/macrdp_mic_ring.h), so the two layouts can't drift.
                   The protocol state machine is the vendored ironrdp-server's
                   src/audin.rs, to be replaced by upstream's ironrdp-rdpeai at the next
-                  IronRDP version bump.
+                  IronRDP version bump. on_demand.rs (--mic-on-demand) opens
+                  AUDIO_INPUT only while Core Audio reports a process recording
+                  from the device, and closes it 5 s after (upstream's Create/
+                  CloseDynamicChannel events); the feed then lives for the session.
 audioplugin/      "macrdp Microphone" — a CoreAudio AudioServerPlugIn (C, no Xcode,
   macrdp_mic.c    no entitlement) that coreaudiod loads from /Library/Audio/Plug-Ins/
   macrdp_mic_ring.h HAL. It opens the ring READ-ONLY (private read position),
