@@ -209,6 +209,16 @@ then delete; promote a parked item to *In flight* when work actually starts.
   *Status 2026-12-29, all drafts: 1 is #461; 2 is #464, in Settings › Connection rather than the
   setup guide; 3 is #465; 4 has its design agreed in #467 (for 1.1); 5 not started. Also drafted:
   the on-demand microphone (#453) as #466, Title Case (#436) as #462.*
+- [ ] **On-demand camera, after 1.0 (seen 2026-12-30).** With camera redirection on, the client streams
+  its camera for the whole session (its light stays on) even when no Mac app uses "macrdp Camera":
+  the device channel runs Activate → StartStreams at once, and the extension forwards whatever
+  arrives. Plan, as for the microphone (#466): the camera extension exposes how many apps watch its
+  output (a read-only custom property; the device's "running somewhere" can't be used, since
+  macrdp's own feed counts as running), macrdp polls it, and the camera code stops the client's
+  camera a few seconds after the last app stops and starts it again on the next (StopStreams /
+  StartStreams, or Deactivate / Activate if a client keeps its light on while merely activated:
+  to check live on mstsc and Windows App). Needs a camera-extension update (one approval, a
+  reboot per test round) and a small change in our own camera code in the IronRDP fork.
   1. **Mouse back/forward buttons.** IronRDP already advertises extended-mouse support and delivers
      `MouseButton::X1`/`X2`, but `input.rs` handles only left, right and middle, so the client's back
      and forward clicks go nowhere. Post them as macOS buttons 3 and 4 (other-mouse events with the
