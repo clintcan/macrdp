@@ -103,6 +103,9 @@ const K_CMIO_OBJECT_PROPERTY_NAME: u32 = u32::from_be_bytes(*b"lnam");
 const SINK_STREAM_NAME_MARKER: &str = "sink";
 
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+/// The extension's count of apps watching its source stream, a string
+/// (`gui/Sources/macrdpcamera`, `kViewersProperty`).
+const K_MACRDP_VIEWERS: u32 = u32::from_be_bytes(*b"mvwr");
 
 /// The queue-altered callback CMIO fires when the extension dequeues a buffer (the
 /// sink has room again). We flow-control with an explicit GetCount/GetCapacity guard
@@ -367,6 +370,28 @@ impl Drop for CameraFeed {
             dropped_full = self.dropped_full,
             "camera Phase-3b: sink feed closed"
         );
+    }
+}
+
+/// How many apps watch "macrdp Camera" now, from the extension's `mvwr`
+/// property. `None` when the device isn't there, or its extension is too old
+/// to publish the count (the camera then can't be opened on demand).
+pub fn viewers() -> Option<u32> {
+    // SAFETY: standard CMIO property-query FFI on live object ids.
+    unsafe {
+        let devices = get_object_array(
+            K_CMIO_OBJECT_SYSTEM_OBJECT,
+            K_CMIO_HARDWARE_PROPERTY_DEVICES,
+        )
+        .ok()?;
+        let device = devices.into_iter().find(|&d| {
+            cf_string_property(d, K_CMIO_DEVICE_PROPERTY_DEVICE_UID)
+                .is_some_and(|u| u.eq_ignore_ascii_case(MACRDP_CAMERA_DEVICE_UID))
+        })?;
+        cf_string_property(device, K_MACRDP_VIEWERS)?
+            .trim()
+            .parse()
+            .ok()
     }
 }
 

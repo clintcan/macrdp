@@ -43,7 +43,7 @@ enum ScreenshotRenderer {
     /// Height to draw each section at: tall enough for the longest forms.
     static func height(for section: SettingsSection) -> CGFloat {
         switch section {
-        case .media: return 1500
+        case .media: return 1650
         case .advanced: return 1740
         case .display: return 1080
         case .connection: return 620

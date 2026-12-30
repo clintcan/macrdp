@@ -3012,7 +3012,8 @@ async fn the_microphone_opens_only_while_an_app_records() -> anyhow::Result<()> 
     use ironrdp_rdpsnd::pdu::{AudioFormat, WaveFormat};
     use ironrdp_tokio::FramedWrite as _;
 
-    use crate::audin::on_demand::{MicOnDemand, IDLE_GRACE};
+    use crate::audin::on_demand::MicOnDemand;
+    use crate::on_demand::IDLE_GRACE;
 
     /// What the client's capture device was asked to do, in order.
     type Calls = Arc<Mutex<Vec<&'static str>>>;
@@ -3199,6 +3200,259 @@ async fn the_microphone_opens_only_while_an_app_records() -> anyhow::Result<()> 
                 1,
                 "one feed for the whole session"
             );
+
+            server_task.abort();
+            Ok(())
+        })
+        .await
+}
+
+/// `--camera-on-demand` against a real IronRDP client: the camera the client
+/// announces gets its channel only while an app watches "macrdp Camera",
+/// closed `IDLE_GRACE` after the last one stops, and opened again on the next.
+/// The client side is a minimal MS-RDPECAM client (it announces a camera and
+/// notes its device channel opening and closing); the extension's count is a
+/// switch.
+#[tokio::test]
+async fn the_camera_opens_only_while_an_app_watches() -> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use ironrdp_core::{Encode, EncodeResult, WriteCursor};
+    use ironrdp_dvc::DrdynvcClient;
+    use ironrdp_pdu::mcs::McsMessage;
+    use ironrdp_pdu::x224::X224;
+    use ironrdp_server::{
+        CameraDevice, RdCameraServer, RdCameraServerFactory, ServerEvent, ServerEventSender,
+    };
+    use ironrdp_tokio::FramedWrite as _;
+
+    use crate::camera::on_demand::CameraOnDemand;
+    use crate::on_demand::IDLE_GRACE;
+
+    /// Bytes sent as they are.
+    struct Raw(Vec<u8>);
+    impl Encode for Raw {
+        fn encode(&self, dst: &mut WriteCursor<'_>) -> EncodeResult<()> {
+            dst.write_slice(&self.0);
+            Ok(())
+        }
+        fn name(&self) -> &'static str {
+            "Raw"
+        }
+        fn size(&self) -> usize {
+            self.0.len()
+        }
+    }
+    impl ironrdp_dvc::DvcEncode for Raw {}
+
+    /// The client's enumerator: picks version 2 and announces one camera.
+    struct Enumerator;
+    impl ironrdp_dvc::DvcProcessor for Enumerator {
+        fn channel_name(&self) -> &str {
+            "RDCamera_Device_Enumerator"
+        }
+        fn start(&mut self, _id: u32) -> ironrdp_pdu::PduResult<Vec<ironrdp_dvc::DvcMessage>> {
+            let mut added = vec![2u8, 0x05]; // DEVICE_ADDED_NOTIFICATION
+            for unit in "Cam".encode_utf16().chain([0]) {
+                added.extend_from_slice(&unit.to_le_bytes());
+            }
+            added.extend_from_slice(b"RDCamera_Device_0\0");
+            Ok(vec![
+                Box::new(Raw(vec![2, 0x03])), // SELECT_VERSION_REQUEST
+                Box::new(Raw(added)),
+            ])
+        }
+        fn process(
+            &mut self,
+            _id: u32,
+            _payload: &[u8],
+        ) -> ironrdp_pdu::PduResult<Vec<ironrdp_dvc::DvcMessage>> {
+            Ok(Vec::new())
+        }
+    }
+    impl ironrdp_dvc::DvcClientProcessor for Enumerator {}
+    impl ironrdp_core::AsAny for Enumerator {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// What happened to the camera's device channel on the client, in order.
+    type Calls = Arc<Mutex<Vec<&'static str>>>;
+
+    /// The client's device channel: notes its opening and closing.
+    struct Device(Calls);
+    impl ironrdp_dvc::DvcProcessor for Device {
+        fn channel_name(&self) -> &str {
+            "RDCamera_Device_0"
+        }
+        fn start(&mut self, _id: u32) -> ironrdp_pdu::PduResult<Vec<ironrdp_dvc::DvcMessage>> {
+            self.0.lock().unwrap().push("open");
+            Ok(Vec::new())
+        }
+        fn process(
+            &mut self,
+            _id: u32,
+            _payload: &[u8],
+        ) -> ironrdp_pdu::PduResult<Vec<ironrdp_dvc::DvcMessage>> {
+            Ok(Vec::new())
+        }
+        fn close(&mut self, _id: u32) {
+            self.0.lock().unwrap().push("close");
+        }
+    }
+    impl ironrdp_dvc::DvcClientProcessor for Device {}
+    impl ironrdp_core::AsAny for Device {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// The camera factory as `MacCamera` with on-demand builds it, minus the
+    /// extension and the decoder.
+    struct Factory {
+        sender: Option<tokio::sync::mpsc::UnboundedSender<ServerEvent>>,
+        on_demand: CameraOnDemand,
+    }
+    impl ServerEventSender for Factory {
+        fn set_sender(&mut self, sender: tokio::sync::mpsc::UnboundedSender<ServerEvent>) {
+            self.sender = Some(sender);
+        }
+    }
+    impl RdCameraServerFactory for Factory {
+        fn build_processor(&self) -> RdCameraServer {
+            RdCameraServer::with_sender(self.sender.clone())
+        }
+        fn take_device(&self, device: CameraDevice) -> bool {
+            self.on_demand.take(device);
+            true
+        }
+        fn device_removed(&self, channel_name: &str) {
+            self.on_demand.removed(channel_name);
+        }
+    }
+
+    init_tracing();
+    let on_demand = CameraOnDemand::new();
+    let watching = Arc::new(AtomicBool::new(false));
+    let server = RdpServer::builder()
+        .with_addr((Ipv4Addr::LOCALHOST, 3389))
+        .with_tls(server_tls_acceptor())
+        .with_input_handler(TestInput)
+        .with_display_handler(TestDisplay {
+            size: ServerDesktopSize {
+                width: 1024,
+                height: 768,
+            },
+        })
+        .with_sound_factory(Some(Box::new(KeepAliveSound { audio_sender: None })))
+        .with_bitmap_codecs(crate::bitmap_codecs())
+        .with_camera_factory(Some(Box::new(Factory {
+            sender: None,
+            on_demand: on_demand.clone(),
+        })))
+        .with_connection_handler(Some(Box::new(on_demand.hook())))
+        .build();
+    let switch = Arc::clone(&watching);
+    on_demand.start_with(
+        server.event_sender().clone(),
+        Box::new(move || Some(u32::from(switch.load(Ordering::SeqCst)))),
+    );
+
+    let calls: Calls = Arc::new(Mutex::new(Vec::new()));
+    let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+    let mut server = server;
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async move {
+            let server_task = tokio::task::spawn_local(async move {
+                let _ = server.run_connection(server_io).await;
+            });
+
+            let drdynvc = DrdynvcClient::new()
+                .with_dynamic_channel(Enumerator)
+                .with_dynamic_channel(Device(Arc::clone(&calls)));
+            let (result, mut framed) =
+                connect_client_with_setup(client_io, client_config(1024, 768), |c| {
+                    c.with_static_channel(drdynvc)
+                })
+                .await?;
+            let user_channel_id = result.user_channel_id;
+            let mut channels = result.static_channels;
+            let drdynvc_id = channels
+                .get_channel_id_by_type::<DrdynvcClient>()
+                .ok_or_else(|| anyhow::anyhow!("no DRDYNVC channel"))?;
+
+            // Pump the client's DRDYNVC until `calls` has `n` entries or
+            // `limit` has passed (the latter when checking nothing happens).
+            let mut pump = async |n: usize, limit: Duration| -> anyhow::Result<()> {
+                let _ = tokio::time::timeout(limit, async {
+                    loop {
+                        if calls.lock().unwrap().len() >= n {
+                            return Ok::<(), anyhow::Error>(());
+                        }
+                        let (_action, frame) = framed.read_pdu().await?;
+                        let Ok(X224(McsMessage::SendDataIndication(data))) =
+                            ironrdp_core::decode::<X224<McsMessage<'_>>>(&frame)
+                        else {
+                            continue;
+                        };
+                        if data.channel_id != drdynvc_id {
+                            continue;
+                        }
+                        let svc = channels
+                            .get_by_channel_id_mut(drdynvc_id)
+                            .ok_or_else(|| anyhow::anyhow!("DRDYNVC disappeared"))?;
+                        let replies = svc.process(&data.user_data)?;
+                        if !replies.is_empty() {
+                            let bytes = ironrdp_svc::client_encode_svc_messages(
+                                replies,
+                                drdynvc_id,
+                                user_channel_id,
+                            )?;
+                            framed.write_all(&bytes).await?;
+                        }
+                    }
+                })
+                .await;
+                Ok(())
+            };
+
+            // Connected, camera announced, nobody watching: its channel stays shut.
+            pump(1, Duration::from_secs(3)).await?;
+            assert!(
+                calls.lock().unwrap().is_empty(),
+                "nobody watches: the camera channel must stay closed"
+            );
+
+            // An app watches: the client's camera channel opens.
+            watching.store(true, Ordering::SeqCst);
+            pump(1, Duration::from_secs(10)).await?;
+            assert_eq!(*calls.lock().unwrap(), ["open"]);
+
+            // It stops: open through the grace, then closed.
+            watching.store(false, Ordering::SeqCst);
+            pump(2, IDLE_GRACE - Duration::from_secs(1)).await?;
+            assert_eq!(
+                *calls.lock().unwrap(),
+                ["open"],
+                "closed before the grace ran out"
+            );
+            pump(2, Duration::from_secs(5)).await?;
+            assert_eq!(*calls.lock().unwrap(), ["open", "close"]);
+
+            // The next app opens it again.
+            watching.store(true, Ordering::SeqCst);
+            pump(3, Duration::from_secs(10)).await?;
+            assert_eq!(*calls.lock().unwrap(), ["open", "close", "open"]);
 
             server_task.abort();
             Ok(())

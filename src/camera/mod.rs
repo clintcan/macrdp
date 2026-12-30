@@ -33,13 +33,28 @@
 use tokio::sync::mpsc;
 
 use ironrdp_server::{
-    CameraSampleSink, RdCameraServer, RdCameraServerFactory, ServerEvent, ServerEventSender,
+    CameraDevice, CameraSampleSink, RdCameraServer, RdCameraServerFactory, ServerEvent,
+    ServerEventSender,
 };
 
 #[cfg(target_os = "macos")]
 mod decode;
 #[cfg(target_os = "macos")]
 mod feed;
+pub mod on_demand;
+
+/// How many apps watch "macrdp Camera" now; `None` when that can't be told
+/// (no device, an extension too old to say, or not macOS).
+pub(crate) fn viewers() -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        feed::viewers()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
 
 /// How often a camera stream's progress lines are logged: the first at info (the
 /// stream works), then an info summary once a minute; in between, a debug line at
@@ -234,11 +249,27 @@ impl CameraSampleSink for CameraSink {
 /// channel opens.
 pub struct MacCamera {
     sender: Option<mpsc::UnboundedSender<ServerEvent>>,
+    /// With `--camera-on-demand`: opens the cameras only while an app watches.
+    on_demand: Option<on_demand::CameraOnDemand>,
+    /// The extension's count was unavailable once (logged once).
+    warned_no_count: std::sync::atomic::AtomicBool,
 }
 
 impl MacCamera {
     pub fn new() -> Self {
-        Self { sender: None }
+        Self {
+            sender: None,
+            on_demand: None,
+            warned_no_count: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Cameras opened only while an app watches (`--camera-on-demand`).
+    pub fn with_on_demand(on_demand: on_demand::CameraOnDemand) -> Self {
+        Self {
+            on_demand: Some(on_demand),
+            ..Self::new()
+        }
     }
 }
 
@@ -260,7 +291,60 @@ impl RdCameraServerFactory for MacCamera {
     }
 
     fn build_sample_sink(&self) -> Option<Box<dyn CameraSampleSink>> {
-        Some(Box::new(CameraSink::new()))
+        let sink = Box::new(CameraSink::new());
+        Some(match &self.on_demand {
+            Some(on_demand) => Box::new(AnsweredSink {
+                inner: sink,
+                on_demand: on_demand.clone(),
+            }),
+            None => sink,
+        })
+    }
+
+    fn take_device(&self, device: CameraDevice) -> bool {
+        let Some(on_demand) = &self.on_demand else {
+            return false;
+        };
+        // An extension that can't say how many apps watch would leave the
+        // camera closed for good: open it at once instead, as without the flag.
+        if viewers().is_none() {
+            if !self
+                .warned_no_count
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                tracing::warn!(
+                    "--camera-on-demand: macrdp Camera doesn't report how many apps watch it \
+                     (its extension is older than this macrdp, or not enabled); the camera opens \
+                     at once instead. Update it: Settings > Media > Camera."
+                );
+            }
+            return false;
+        }
+        on_demand.take(device);
+        true
+    }
+
+    fn device_removed(&self, channel_name: &str) {
+        if let Some(on_demand) = &self.on_demand {
+            on_demand.removed(channel_name);
+        }
+    }
+}
+
+/// A camera sink that tells the on-demand controller when its stream starts.
+struct AnsweredSink {
+    inner: Box<dyn CameraSampleSink>,
+    on_demand: on_demand::CameraOnDemand,
+}
+
+impl CameraSampleSink for AnsweredSink {
+    fn on_media_type(&mut self, format: u8, width: u32, height: u32) {
+        self.on_demand.answered();
+        self.inner.on_media_type(format, width, height);
+    }
+
+    fn on_sample(&mut self, data: &[u8]) {
+        self.inner.on_sample(data);
     }
 }
 

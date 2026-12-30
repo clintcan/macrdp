@@ -79,7 +79,7 @@ notice.
 
 - **Experimental features**, marked EXPERIMENTAL in [cli.md](cli.md): `--multi-monitor`,
   `--lock-on-disconnect`, `--auto-unlock`, `--capture-nv12`, `--enable-usb-redirection`,
-  `--enable-microphone-redirection`, `--mic-on-demand` and `--udp-migrate-egfx` (and their `config.env`
+  `--enable-microphone-redirection`, `--mic-on-demand`, `--camera-on-demand` and `--udp-migrate-egfx` (and their `config.env`
   keys). When one becomes stable, the release notes say so, and from then on it is covered.
 - **Hidden flags** (`--enable-h264`, `--lazy-paste`, `--network-autodetect`,
   `--no-keyframe-on-change`): accepted so old command lines keep starting; they may do

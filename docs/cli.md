@@ -423,6 +423,18 @@ MACRDP_TCP_DROP_SECS=10   # config TCP_DROP_SECS: drop an RDP connection after
                           #   H.264 elementary stream (~10 MiB cap) + the first few
                           #   decoded frames as PNG to $TMPDIR and logs average luma
                           #   (off by default). macOS-only.
+--camera-on-demand        # EXPERIMENTAL, opt-in (default OFF), with
+                          #   --enable-camera-redirection (config CAMERA_ON_DEMAND=1).
+                          #   Don't open a camera's per-device channel when the client
+                          #   announces it: the factory takes it (fork (19)
+                          #   `take_device`) and src/camera/on_demand.rs opens it
+                          #   (`CameraDevice::open`) while the extension reports an
+                          #   app watching (its `mvwr` property, polled 4x/s), and
+                          #   closes it (CloseDynamicChannel) 5 s after the last one
+                          #   stops. Needs the camera extension from this release; an
+                          #   older one doesn't report the count, and the camera then
+                          #   opens at once (warned). Decisions shared with
+                          #   --mic-on-demand (src/on_demand.rs).
 --enable-microphone-redirection # EXPERIMENTAL, opt-in (default OFF). Microphone
                           #   redirection (MS-RDPEAI, the AUDIO_INPUT DVC): the client
                           #   redirects its MIC and macrdp presents it as a real macOS
