@@ -284,6 +284,13 @@ impl RdpeudpState {
     }
 
     fn handle(&mut self, dg: &Datagram, out: &mut StepOutput) {
+        // A server that hasn't had its client's SYN takes nothing else: the
+        // return-routability check runs in `SynReceived`, so data taken in
+        // `Listen` would skip it, and a spoofed source could reach the layers
+        // above without ever receiving a SYN+ACK.
+        if self.role == Role::Server && self.state == ConnState::Listen && dg.syn.is_none() {
+            return;
+        }
         // Learn the peer's first sequence number from its SYN / SYN+ACK.
         if let Some(syn) = &dg.syn {
             self.peer_recv_window = self.peer_recv_window.max(dg.fec.recv_window).max(1);
@@ -703,6 +710,26 @@ mod tests {
         );
         assert!(server.is_established());
         assert_eq!(out.delivered, vec![b"\x16\x03\x01hello".to_vec()]);
+    }
+
+    /// A listening server takes nothing but a SYN: data from a source that never
+    /// got a SYN+ACK (here after a SYN-flagged header the server couldn't
+    /// decode, which left it in `Listen`) is neither delivered nor answered.
+    #[test]
+    fn a_listening_server_takes_nothing_but_a_syn() {
+        let mut client = RdpeudpState::new(Role::Client, cfg(1000));
+        let syn = client.start(0).to_send.remove(0);
+        let mut server = RdpeudpState::new(Role::Server, cfg(0x5eed_0001));
+        assert!(server.step(0, Some(&syn[..8])).to_send.is_empty());
+        let out = server.step(1, Some(&data_with_ack(12345, 1001, b"\x16\x03\x01hello")));
+        assert!(
+            out.delivered.is_empty(),
+            "nothing may be delivered in Listen"
+        );
+        assert!(out.to_send.is_empty());
+        assert!(!server.is_established());
+        // The real SYN still opens it.
+        assert_eq!(server.step(2, Some(&syn)).to_send.len(), 1);
     }
 
     /// A duplicate SYN (a client retransmit) is answered again but doesn't open
