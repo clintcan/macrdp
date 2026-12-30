@@ -15,19 +15,20 @@ mod private_api;
 #[cfg(target_os = "macos")]
 pub use macos::{
     activate_without_windows, arrange_displays, arrange_displays_for_session,
-    is_hidpi_virtual_display, online_display, online_display_ids, restore_unmirrored,
-    right_edge_excluding, run_arrange_helper, run_select_mode_helper, screen_is_locked,
-    shield_keeps_physical_main, take_detach_reenable_failed, unmirrored_ago, wait_until_unmirrored,
-    CapturedPrimary, DetachedPrimary, PrimaryOverride, ShieldedPrimary, VirtualDisplay,
-    ARRANGE_ARG, FOR_SESSION_ARG, SELECT_MODE_ARG,
+    is_hidpi_virtual_display, mirror_stranded_panel, online_display, online_display_ids,
+    restore_unmirrored, right_edge_excluding, run_arrange_helper, run_select_mode_helper,
+    screen_is_locked, shield_keeps_physical_main, take_detach_reenable_failed, unmirrored_ago,
+    wait_until_unmirrored, CapturedPrimary, DetachedPrimary, PrimaryOverride, ShieldedPrimary,
+    VirtualDisplay, ARRANGE_ARG, FOR_SESSION_ARG, SELECT_MODE_ARG,
 };
 
 #[cfg(not(target_os = "macos"))]
 pub use stub::{
-    arrange_displays, arrange_displays_for_session, is_hidpi_virtual_display, online_display_ids,
-    restore_unmirrored, right_edge_excluding, screen_is_locked, take_detach_reenable_failed,
-    unmirrored_ago, wait_until_unmirrored, CapturedPrimary, DetachedPrimary, PrimaryOverride,
-    ShieldedPrimary, VirtualDisplay,
+    arrange_displays, arrange_displays_for_session, is_hidpi_virtual_display,
+    mirror_stranded_panel, online_display_ids, restore_unmirrored, right_edge_excluding,
+    screen_is_locked, shield_keeps_physical_main, take_detach_reenable_failed, unmirrored_ago,
+    wait_until_unmirrored, CapturedPrimary, DetachedPrimary, PrimaryOverride, ShieldedPrimary,
+    VirtualDisplay,
 };
 
 /// What [`VirtualDisplay::unmirror`] found.
@@ -50,6 +51,28 @@ fn unmirror_outcome(asked: Option<u32>, mirrors: u32) -> Unmirror {
         (Some(_), 0) => Unmirror::Done,
         (None, 0) => Unmirror::NotMirrored,
         _ => Unmirror::StillMirrored,
+    }
+}
+
+/// An online display other than the virtual one.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct OtherDisplay {
+    id: u32,
+    builtin: bool,
+    /// The display it mirrors (0: none).
+    mirrors: u32,
+}
+
+/// The built-in panel that should mirror the virtual display while no client
+/// is connected: it is the only other display, a screen of its own, and the
+/// virtual display is the main one. With another monitor there, the
+/// arrangement is the user's.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn stranded_panel(vd_is_main: bool, others: &[OtherDisplay]) -> Option<u32> {
+    match others {
+        [panel] if vd_is_main && panel.builtin && panel.mirrors == 0 => Some(panel.id),
+        _ => None,
     }
 }
 
@@ -2523,6 +2546,43 @@ mod macos {
         }
     }
 
+    /// Makes the built-in panel mirror the virtual display when it is a
+    /// separate screen beside a main virtual display. Opening a MacBook's lid
+    /// can leave it so instead of mirroring (seen live 2026-12-29); the lock
+    /// screen's password prompt is on the main display, so nobody at the Mac
+    /// could see it. For `--shield-primary` with no client connected; the next
+    /// connection breaks the mirror again. Returns whether it tried.
+    pub fn mirror_stranded_panel(vd_id: u32) -> bool {
+        let vd_id = super::current_id(vd_id);
+        let online = online_display_ids();
+        if !online.contains(&vd_id) {
+            return false;
+        }
+        let others: Vec<super::OtherDisplay> = online
+            .into_iter()
+            .filter(|id| *id != vd_id)
+            .map(|id| {
+                let d = CGDisplay::new(id);
+                super::OtherDisplay {
+                    id,
+                    builtin: d.is_builtin(),
+                    mirrors: d.mirrors_display(),
+                }
+            })
+            .collect();
+        let Some(panel) = super::stranded_panel(CGDisplay::new(vd_id).is_main(), &others) else {
+            return false;
+        };
+        tracing::info!(
+            panel,
+            display_id = vd_id,
+            "the built-in panel is a separate screen beside the main virtual display; \
+             mirroring it, so the lock screen's password prompt can be seen"
+        );
+        remirror_onto_vd(vd_id, &[panel]);
+        true
+    }
+
     impl ShieldedPrimary {
         pub fn install(virtual_display_id: u32) -> Result<Self> {
             let vd = CGDisplay::new(virtual_display_id);
@@ -3123,6 +3183,14 @@ mod stub {
     }
 
     pub fn wait_until_unmirrored(_display_id: u32) {}
+
+    pub fn mirror_stranded_panel(_vd_id: u32) -> bool {
+        false
+    }
+
+    pub fn shield_keeps_physical_main() -> bool {
+        true
+    }
 
     pub fn arrange_displays_for_session(_origins: &[(u32, i32, i32)]) -> Result<()> {
         Ok(())
@@ -3772,6 +3840,38 @@ mod tests {
         assert_eq!(current_id(90_017), 90_023);
         assert_eq!(current_id(90_021), 90_023);
         assert_eq!(current_id(90_023), 90_023);
+    }
+
+    #[test]
+    fn only_a_lone_builtin_panel_beside_a_main_vd_is_stranded() {
+        let panel = OtherDisplay {
+            id: 1,
+            builtin: true,
+            mirrors: 0,
+        };
+        assert_eq!(stranded_panel(true, &[panel]), Some(1));
+        // The panel is main: the lock screen is on it already.
+        assert_eq!(stranded_panel(false, &[panel]), None);
+        // Mirroring already; lid closed.
+        assert_eq!(
+            stranded_panel(
+                true,
+                &[OtherDisplay {
+                    mirrors: 22,
+                    ..panel
+                }]
+            ),
+            None
+        );
+        assert_eq!(stranded_panel(true, &[]), None);
+        // Someone's own arrangement with a monitor.
+        let monitor = OtherDisplay {
+            id: 2,
+            builtin: false,
+            mirrors: 0,
+        };
+        assert_eq!(stranded_panel(true, &[monitor]), None);
+        assert_eq!(stranded_panel(true, &[panel, monitor]), None);
     }
 
     /// Only an un-mirror that worked is recorded, so one macOS refused is

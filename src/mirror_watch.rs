@@ -13,8 +13,13 @@
 //! cover: modes with no overlay watcher (plain `--virtual-display`,
 //! `--make-primary`), and a connection that ended before it was counted or
 //! before its overlay was installed.
+//!
+//! The lid can also bring the panel back as a separate screen with the virtual
+//! display still main, which hides the lock screen's password prompt. With
+//! `--shield-primary` both restores then make the panel mirror the virtual
+//! display, its usual state between sessions.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -78,36 +83,52 @@ fn check(vd: &Mutex<VirtualDisplay>) -> bool {
     display.finish_unmirror() != Unmirror::StillMirrored
 }
 
-/// [`restore_if_idle`], unless overlay work is under way.
-fn restore(vd: &Mutex<VirtualDisplay>, tracker: &SessionTracker) {
+/// Whether the built-in panel should mirror the virtual display while no
+/// client is connected (`--shield-primary` keeping the panel visible).
+static MIRROR_PANEL: AtomicBool = AtomicBool::new(false);
+
+/// [`restore_if_idle`], unless overlay work is under way. Returns whether it
+/// changed, or tried to change, the panel's mirroring.
+fn restore(vd: &Mutex<VirtualDisplay>, tracker: &SessionTracker, unmirrored: bool) -> bool {
     // Overlay work (a connect, a teardown, a pending lock) holds a lease; its
     // own disconnect edge restores the mirror in the right order.
     let Ok(_idle) = tracker.overlay_work.try_write() else {
-        return;
+        return false;
     };
-    restore_if_idle(vd, tracker);
+    restore_now(vd, tracker, unmirrored)
 }
 
-/// Puts a broken mirror back unless a client is connected or connecting.
-/// Holds the display's lock across both, so a connection's capture start comes
-/// either before (and is seen) or after (and un-mirrors again).
+/// Puts a broken mirror back, and mirrors a panel that came back as a separate
+/// screen, unless a client is connected or connecting. Holds the display's lock
+/// throughout, so a connection's capture start comes either before (and is
+/// seen) or after (and un-mirrors again).
 pub fn restore_if_idle(vd: &Mutex<VirtualDisplay>, tracker: &SessionTracker) {
+    restore_now(vd, tracker, true);
+}
+
+fn restore_now(vd: &Mutex<VirtualDisplay>, tracker: &SessionTracker, unmirrored: bool) -> bool {
     let vd = lock(vd);
-    if !tracker.in_use() {
-        virtual_display::restore_unmirrored(vd.display_id());
+    if tracker.in_use() || (unmirrored && virtual_display::restore_unmirrored(vd.display_id())) {
+        return false;
     }
+    MIRROR_PANEL.load(Ordering::SeqCst) && virtual_display::mirror_stranded_panel(vd.display_id())
 }
 
 /// Starts the watch. Call once, from inside the tokio runtime.
-pub fn spawn(vd: Arc<Mutex<VirtualDisplay>>, tracker: SessionTracker) {
+pub fn spawn(vd: Arc<Mutex<VirtualDisplay>>, tracker: SessionTracker, mirror_panel: bool) {
+    MIRROR_PANEL.store(mirror_panel, Ordering::SeqCst);
     tokio::spawn(async move {
         let mut last_used = Instant::now();
         let mut backoff = Duration::ZERO;
         let mut next_check = Instant::now();
+        let mut was_used = false;
         loop {
             tokio::time::sleep(TICK).await;
             let vd = Arc::clone(&vd);
             if tracker.in_use() {
+                if !was_used {
+                    (was_used, backoff, next_check) = (true, Duration::ZERO, Instant::now());
+                }
                 last_used = Instant::now();
                 // Still connecting: capture start un-mirrors for itself.
                 if tracker.count.load(Ordering::SeqCst) == 0 || last_used < next_check {
@@ -124,17 +145,30 @@ pub fn spawn(vd: Arc<Mutex<VirtualDisplay>>, tracker: SessionTracker) {
                 };
                 next_check = Instant::now() + backoff;
             } else {
-                backoff = Duration::ZERO;
-                next_check = Instant::now();
-                let due = virtual_display::unmirrored_ago()
-                    .is_some_and(|ago| restore_due(last_used.elapsed(), ago));
-                if !due {
+                if was_used {
+                    (was_used, backoff, next_check) = (false, Duration::ZERO, Instant::now());
+                }
+                let idle = last_used.elapsed();
+                let unmirrored =
+                    virtual_display::unmirrored_ago().is_some_and(|ago| restore_due(idle, ago));
+                let panel = MIRROR_PANEL.load(Ordering::SeqCst)
+                    && idle >= IDLE_BEFORE_RESTORE
+                    && Instant::now() >= next_check;
+                if !unmirrored && !panel {
                     continue;
                 }
                 let tracker = tracker.clone();
-                if let Err(e) = tokio::task::spawn_blocking(move || restore(&vd, &tracker)).await {
+                let tried =
+                    tokio::task::spawn_blocking(move || restore(&vd, &tracker, unmirrored)).await;
+                if let Err(e) = &tried {
                     warn!(error = ?e, "putting the mirror back panicked");
                 }
+                // Back off after a try; one that worked needs no second.
+                backoff = match tried {
+                    Ok(false) => Duration::ZERO,
+                    _ => next_backoff(backoff),
+                };
+                next_check = Instant::now() + backoff;
             }
         }
     });

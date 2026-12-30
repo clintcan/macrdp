@@ -4079,7 +4079,11 @@ async fn async_main() -> Result<()> {
         };
 
     if let Some(vd) = &virtual_display {
-        mirror_watch::spawn(Arc::clone(vd), session_tracker.clone());
+        mirror_watch::spawn(
+            Arc::clone(vd),
+            session_tracker.clone(),
+            args.shield_primary && virtual_display::shield_keeps_physical_main(),
+        );
     }
 
     // --detach-primary / --capture-primary are lazy: the headless
