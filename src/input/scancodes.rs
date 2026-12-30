@@ -146,6 +146,7 @@ const fn build_scancode_extended() -> [u16; 256] {
     t[0x1C] = 0x4C; // numpad Enter → kVK_ANSI_KeypadEnter
     t[0x1D] = 0x3E; // right Ctrl → kVK_RightControl
     t[0x35] = 0x4B; // numpad / → kVK_ANSI_KeypadDivide
+    t[0x37] = 0x69; // Print Screen → kVK_F13, as macOS maps a PC keyboard's (#458)
     t[0x38] = 0x3D; // right Alt (Option) → kVK_RightOption
     t[0x47] = 0x73; // Home → kVK_Home
     t[0x48] = 0x7E; // Up arrow
@@ -297,11 +298,23 @@ mod tests {
     }
 
     #[test]
+    fn print_screen_is_f13() {
+        assert_eq!(scancode_to_cgkeycode(0x37, true), Some(0x69));
+        // Non-extended 0x37 is the keypad's `*`, unchanged.
+        assert_eq!(scancode_to_cgkeycode(0x37, false), Some(0x43));
+    }
+
+    #[test]
     fn no_two_scancodes_share_a_keycode() {
+        // Print Screen and F13 are meant to give the same key, as on a Mac.
+        let shared = [((0x37, true), 0x69)];
         let mut seen = std::collections::HashMap::new();
         for extended in [false, true] {
             for sc in 0u8..=0xFF {
                 if let Some(vk) = scancode_to_cgkeycode(sc, extended) {
+                    if shared.contains(&((sc, extended), vk)) {
+                        continue;
+                    }
                     let prev = seen.insert(vk, (sc, extended));
                     assert!(
                         prev.is_none(),
