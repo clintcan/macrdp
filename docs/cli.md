@@ -279,6 +279,8 @@ MACRDP_TCP_DROP_SECS=10   # config TCP_DROP_SECS: drop an RDP connection after
                           #   lock-on-disconnect note in known-quirks.md. Never fires
                           #   on server shutdown/kill, only on a genuine
                           #   last-client-disconnect. Config: LOCK_ON_DISCONNECT.
+                          #   With --shield-primary the shield stays up until the
+                          #   Mac is locked, so its screen is black for that time.
                           #   A client still reconnecting when the timer ends
                           #   holds the lock until it connects (capped at 30 s,
                           #   so an unauthenticated peer can only delay it).

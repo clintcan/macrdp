@@ -2783,22 +2783,23 @@ mod macos {
                 "ShieldedPrimary::drop running — lowering shields + restoring layout"
             );
 
-            // Lower the shields first so the panels are usable again even if
-            // the arrangement restore below fails.
+            // Restore any vd→physical mirror `install` broke, so the built-in
+            // panel shows the desktop again between sessions. The un-mirror was
+            // `ConfigureForAppOnly` (process-scoped), so it only self-reverts on
+            // process EXIT — a clean disconnect keeps the process alive, so we
+            // must re-mirror explicitly here or the built-in is left a separate,
+            // empty extended desktop. Done with the shields still up, so that
+            // empty desktop never shows.
+            remirror_onto_vd(super::current_id(self.virtual_id), &self.broke_mirror);
+
+            // Before the arrangement restore below, so the panels are usable
+            // again even if that fails.
             if let Err(e) = crate::shield::hide() {
                 tracing::warn!(
                     "could not lower the shield windows: {e:#} — they will vanish \
                      when the helper exits with this process"
                 );
             }
-
-            // Restore any vd→physical mirror `install` broke, so the built-in
-            // panel shows the desktop again between sessions. The un-mirror was
-            // `ConfigureForAppOnly` (process-scoped), so it only self-reverts on
-            // process EXIT — a clean disconnect keeps the process alive, so we
-            // must re-mirror explicitly here or the built-in is left a separate,
-            // empty extended desktop.
-            remirror_onto_vd(super::current_id(self.virtual_id), &self.broke_mirror);
 
             // In keep-physical-main mode `install` never moved the arrangement,
             // so there is nothing to restore — lowering the shields (and any

@@ -467,7 +467,9 @@ struct Args {
     /// "require password" set to Immediately; otherwise this just starts
     /// the screensaver. Heuristic, not a guarantee; see
     /// docs/known-quirks.md. Never fires on server shutdown/kill, only on a
-    /// genuine watcher-observed last-client-disconnect. macOS-only.
+    /// genuine watcher-observed last-client-disconnect. With
+    /// --shield-primary the shield stays up until the Mac is locked.
+    /// macOS-only.
     #[arg(long)]
     lock_on_disconnect: bool,
 
@@ -2301,6 +2303,225 @@ async fn install_overlay<T>(
     }
 }
 
+/// What came of a pending `--lock-on-disconnect` lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockOutcome {
+    /// The lock was requested. macOS may still be putting it up.
+    Requested,
+    /// Not locked: a client came back, a later disconnect took over, or it failed.
+    NotLocked,
+}
+
+/// The end of the `--lock-on-disconnect` buffer: locks the session, unless a
+/// client came back. Blocks while a reconnect holds the lock.
+fn lock_when_due(
+    label: &'static str,
+    tracker: &capture::SessionTracker,
+    activity: &lock_activity::ConnectionActivity,
+    generation: u64,
+    disconnect_ms: u64,
+) -> LockOutcome {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    // A client reconnecting late in the buffer only
+    // counts as live once FULLY connected (~10 s over
+    // ZeroTier), so hold the lock while a reconnect
+    // is still handshaking — capped, so a peer that
+    // merely opens connections can only delay it.
+    let due_ms = activity.now_ms();
+    let mut holding = false;
+    loop {
+        if LOCK_GENERATION.load(Ordering::SeqCst) != generation {
+            tracing::debug!(
+                label,
+                "lock-on-disconnect: superseded by a later disconnect"
+            );
+            return LockOutcome::NotLocked;
+        }
+        let live = tracker.count.load(Ordering::SeqCst) > 0;
+        match activity.decide(live, disconnect_ms, due_ms) {
+            lock_activity::LockDecision::Skip => {
+                info!(
+                    label,
+                    "lock-on-disconnect: session came back during \
+                     the safety buffer — skipping lock (treating \
+                     as a delayed reconnect/self-heal)"
+                );
+                return LockOutcome::NotLocked;
+            }
+            lock_activity::LockDecision::Hold => {
+                if !holding {
+                    info!(
+                        label,
+                        "lock-on-disconnect: a client is reconnecting — \
+                         holding the lock until it connects (capped)"
+                    );
+                    holding = true;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            lock_activity::LockDecision::Lock => break,
+        }
+    }
+    // Reset the auto-unlock submission budget/alert
+    // latch HERE, not just on an observed unlock —
+    // this is a point where the screen is USUALLY
+    // unlocked (we're about to lock it), and it's
+    // the fix for a real live-reproduced lockout:
+    // if a prior auto-unlock attempt actually
+    // succeeded but a too-tight detection window
+    // (see RETURN_ATTEMPT_BUDGET above) missed the
+    // `Some(false)` flip and reported a false
+    // BudgetExhausted, nothing would otherwise ever
+    // reset the shared budget — the NEXT lock
+    // cycle would start pre-exhausted and refuse to
+    // even attempt an unlock, indefinitely, on a
+    // Mac nobody is physically at to recover.
+    //
+    // GATED on a CONFIRMED `Some(false)` read —
+    // caught in review: an unconditional reset
+    // assumed the screen is unlocked here without
+    // checking, which breaks if it's actually
+    // already locked (e.g. the account password
+    // changed while macrdp kept running: RDP still
+    // accepts the cached old password via NLA, but
+    // auto-unlock keeps typing that same stale
+    // password and genuinely fails every time).
+    // Without the gate, every disconnect/reconnect
+    // cycle would hand that genuinely-failing
+    // attempt a fresh budget and burn 2 more real
+    // PAM submissions against a lock that will
+    // never clear — exactly the macOS
+    // escalating-lockout risk the cap exists to
+    // prevent. `Some(true)` (still locked) or
+    // `None` (unknown) leaves the budget/latch
+    // alone, so a persistently-wrong password
+    // stays given-up rather than retrying forever.
+    if virtual_display::screen_is_locked() == Some(false) {
+        use std::sync::atomic::Ordering as AtomicOrdering;
+        AUTO_UNLOCK_SUBMISSIONS.store(0, AtomicOrdering::SeqCst);
+        AUTO_UNLOCK_GAVE_UP.store(false, AtomicOrdering::SeqCst);
+    }
+    info!(label, "lock-on-disconnect: locking the local session");
+    if lock_session() {
+        LockOutcome::Requested
+    } else {
+        warn!(
+            label,
+            "lock-on-disconnect: failed to lock the session (see warning above)"
+        );
+        LockOutcome::NotLocked
+    }
+}
+
+/// `--shield-primary` with `--lock-on-disconnect`: waits out the buffer and
+/// locks with the shield still up, so the unlocked desktop is never shown or
+/// usable at the Mac in between. Returns false when a client came back, which
+/// needs the shield left up. True means lower it: the screen is locked, or
+/// couldn't be (then a black screen would only shut the user out). Blocking.
+fn lock_behind_shield(
+    label: &'static str,
+    tracker: &capture::SessionTracker,
+    activity: &lock_activity::ConnectionActivity,
+) -> bool {
+    use lock_activity::ShieldStep;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    const POLL: Duration = Duration::from_millis(250);
+    /// How long macOS gets to put the lock up once asked.
+    const LOCK_CONFIRM: Duration = Duration::from_secs(10);
+
+    let live = || tracker.count.load(Ordering::SeqCst) > 0;
+    let locked = || virtual_display::screen_is_locked() == Some(true);
+    let generation = LOCK_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let disconnect_ms = activity.now_ms();
+    let due = Instant::now() + Duration::from_millis(lock_on_disconnect_delay_ms());
+    info!(
+        label,
+        "lock-on-disconnect: keeping the shield up until the Mac is locked"
+    );
+    loop {
+        let left = due.saturating_duration_since(Instant::now());
+        match lock_activity::shield_step(live(), locked(), left.is_zero()) {
+            ShieldStep::KeepUp => {
+                info!(
+                    label,
+                    "lock-on-disconnect: a client came back; the shield stays up"
+                );
+                return false;
+            }
+            ShieldStep::Lower => {
+                info!(
+                    label,
+                    "lock-on-disconnect: already locked; lowering the shield"
+                );
+                return true;
+            }
+            ShieldStep::Wait => std::thread::sleep(POLL.min(left)),
+            ShieldStep::LockNow => break,
+        }
+    }
+    if lock_when_due(label, tracker, activity, generation, disconnect_ms) == LockOutcome::NotLocked
+    {
+        return !live();
+    }
+    let asked = Instant::now();
+    // Even if a client comes back now: its auto-unlock has to see the lock.
+    while !locked() {
+        if asked.elapsed() >= LOCK_CONFIRM {
+            warn!(
+                label,
+                "lock-on-disconnect: macOS didn't report the screen as locked; lowering \
+                 the shield anyway, so the desktop may be visible at the Mac"
+            );
+            return !live();
+        }
+        std::thread::sleep(POLL);
+    }
+    info!(
+        label,
+        after_ms = asked.elapsed().as_millis() as u64,
+        "lock-on-disconnect: the Mac is locked"
+    );
+    !live()
+}
+
+/// One auto-unlock attempt, logged. Blocks for its settle delays.
+fn run_auto_unlock(label: &'static str, password: &str) {
+    use std::sync::atomic::Ordering as AtomicOrdering;
+    match attempt_auto_unlock(password) {
+        AutoUnlockOutcome::NotLocked | AutoUnlockOutcome::SkippedUnsafe => {}
+        AutoUnlockOutcome::Unlocked => {
+            info!(label, "auto-unlock: succeeded");
+        }
+        AutoUnlockOutcome::BudgetExhausted => {
+            // Fire the loud alert exactly once per lock
+            // cycle — a client that keeps reconnecting
+            // while still locked and out of budget would
+            // otherwise re-trigger it on every attempt.
+            if !AUTO_UNLOCK_GAVE_UP.swap(true, AtomicOrdering::SeqCst) {
+                error!(
+                    label,
+                    max = AUTO_UNLOCK_MAX_SUBMISSIONS,
+                    "auto-unlock: exhausted its submission \
+                     budget for this lock without \
+                     unlocking the screen — giving up \
+                     until it's unlocked another way (or \
+                     macrdp restarts), to avoid tripping \
+                     macOS's password-retry lockout"
+                );
+                alert_auto_unlock_gave_up();
+            } else {
+                warn!(
+                    label,
+                    "auto-unlock: still locked and out of \
+                     submission budget for this lock"
+                );
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_primary_overlay_watcher<T: Send + 'static>(
     label: &'static str,
@@ -2319,6 +2540,8 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
     // REACTIVATION_GRACE poll above), holding it while a reconnect is still
     // handshaking (see lock_activity). None = feature off.
     lock_on_disconnect: Option<Arc<lock_activity::ConnectionActivity>>,
+    // Keep the overlay up until that lock is on (--shield-primary).
+    hold_until_locked: bool,
     // (--auto-unlock) When true, try to unlock the local session on
     // reconnect using the exact same validated credential used for RDP
     // auth. A no-op if the screen isn't locked.
@@ -2430,41 +2653,7 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                                 let task_work = overlay_work.clone();
                                 std::thread::spawn(move || {
                                     let _lease = task_work;
-                                    use std::sync::atomic::Ordering as AtomicOrdering;
-                                    match attempt_auto_unlock(password.as_str()) {
-                                        AutoUnlockOutcome::NotLocked
-                                        | AutoUnlockOutcome::SkippedUnsafe => {}
-                                        AutoUnlockOutcome::Unlocked => {
-                                            info!(label, "auto-unlock: succeeded");
-                                        }
-                                        AutoUnlockOutcome::BudgetExhausted => {
-                                            // Fire the loud alert exactly once per lock
-                                            // cycle — a client that keeps reconnecting
-                                            // while still locked and out of budget would
-                                            // otherwise re-trigger it on every attempt.
-                                            if !AUTO_UNLOCK_GAVE_UP
-                                                .swap(true, AtomicOrdering::SeqCst)
-                                            {
-                                                error!(
-                                                    label,
-                                                    max = AUTO_UNLOCK_MAX_SUBMISSIONS,
-                                                    "auto-unlock: exhausted its submission \
-                                                     budget for this lock without \
-                                                     unlocking the screen — giving up \
-                                                     until it's unlocked another way (or \
-                                                     macrdp restarts), to avoid tripping \
-                                                     macOS's password-retry lockout"
-                                                );
-                                                alert_auto_unlock_gave_up();
-                                            } else {
-                                                warn!(
-                                                    label,
-                                                    "auto-unlock: still locked and out of \
-                                                     submission budget for this lock"
-                                                );
-                                            }
-                                        }
-                                    }
+                                    run_auto_unlock(label, password.as_str());
                                 });
                             }
                         }
@@ -2512,6 +2701,35 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                                 "waiting for WindowServer to settle before disengaging"
                             );
                             tokio::time::sleep(wait).await;
+                        }
+                    }
+                    // (--shield-primary) Lock before lowering the shield. Only
+                    // the shield: a captured display can't show a lock screen
+                    // and a detached one is off, so those lock after teardown.
+                    let mut lock_pending = lock_on_disconnect.clone();
+                    let engaged = slot.lock().expect("overlay mutex poisoned").is_some();
+                    if hold_until_locked && engaged {
+                        if let Some(activity) = lock_pending.take() {
+                            let sessions = tracker.clone();
+                            let lower = tokio::task::spawn_blocking(move || {
+                                lock_behind_shield(label, &sessions, &activity)
+                            })
+                            .await
+                            .unwrap_or(true);
+                            if !lower {
+                                // `was_zero` stays false, as for a flap. The
+                                // connect arm is skipped, so unlock here in
+                                // case the lock went up as the client returned.
+                                if auto_unlock {
+                                    let password = Arc::clone(&password);
+                                    let task_work = overlay_work.clone();
+                                    std::thread::spawn(move || {
+                                        let _lease = task_work;
+                                        run_auto_unlock(label, password.as_str());
+                                    });
+                                }
+                                continue;
+                            }
                         }
                     }
                     // Take it out first: in an `if let`, the guard would stay
@@ -2608,7 +2826,7 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                         // watcher-observed last-client-disconnect, never on server
                         // shutdown/kill. Heuristic, not a guarantee — see
                         // docs/known-quirks.md.
-                        if let Some(activity) = lock_on_disconnect.clone() {
+                        if let Some(activity) = lock_pending {
                             let tracker_for_lock = tracker.clone();
                             // A later disconnect supersedes this one's pending
                             // lock (it arms its own, timed from ITS edge).
@@ -2619,93 +2837,13 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                                 let _lease = lock_work;
                                 let delay = Duration::from_millis(lock_on_disconnect_delay_ms());
                                 std::thread::sleep(delay);
-                                // A client reconnecting late in the buffer only
-                                // counts as live once FULLY connected (~10 s over
-                                // ZeroTier), so hold the lock while a reconnect
-                                // is still handshaking — capped, so a peer that
-                                // merely opens connections can only delay it.
-                                let due_ms = activity.now_ms();
-                                let mut holding = false;
-                                loop {
-                                    if LOCK_GENERATION.load(Ordering::SeqCst) != generation {
-                                        tracing::debug!(
-                                            label,
-                                            "lock-on-disconnect: superseded by a later disconnect"
-                                        );
-                                        return;
-                                    }
-                                    let live = tracker_for_lock.count.load(Ordering::SeqCst) > 0;
-                                    match activity.decide(live, disconnect_ms, due_ms) {
-                                        lock_activity::LockDecision::Skip => {
-                                            info!(
-                                                label,
-                                                "lock-on-disconnect: session came back during \
-                                                 the safety buffer — skipping lock (treating \
-                                                 as a delayed reconnect/self-heal)"
-                                            );
-                                            return;
-                                        }
-                                        lock_activity::LockDecision::Hold => {
-                                            if !holding {
-                                                info!(
-                                                    label,
-                                                    "lock-on-disconnect: a client is reconnecting — \
-                                                     holding the lock until it connects (capped)"
-                                                );
-                                                holding = true;
-                                            }
-                                            std::thread::sleep(Duration::from_millis(250));
-                                        }
-                                        lock_activity::LockDecision::Lock => break,
-                                    }
-                                }
-                                // Reset the auto-unlock submission budget/alert
-                                // latch HERE, not just on an observed unlock —
-                                // this is a point where the screen is USUALLY
-                                // unlocked (we're about to lock it), and it's
-                                // the fix for a real live-reproduced lockout:
-                                // if a prior auto-unlock attempt actually
-                                // succeeded but a too-tight detection window
-                                // (see RETURN_ATTEMPT_BUDGET above) missed the
-                                // `Some(false)` flip and reported a false
-                                // BudgetExhausted, nothing would otherwise ever
-                                // reset the shared budget — the NEXT lock
-                                // cycle would start pre-exhausted and refuse to
-                                // even attempt an unlock, indefinitely, on a
-                                // Mac nobody is physically at to recover.
-                                //
-                                // GATED on a CONFIRMED `Some(false)` read —
-                                // caught in review: an unconditional reset
-                                // assumed the screen is unlocked here without
-                                // checking, which breaks if it's actually
-                                // already locked (e.g. the account password
-                                // changed while macrdp kept running: RDP still
-                                // accepts the cached old password via NLA, but
-                                // auto-unlock keeps typing that same stale
-                                // password and genuinely fails every time).
-                                // Without the gate, every disconnect/reconnect
-                                // cycle would hand that genuinely-failing
-                                // attempt a fresh budget and burn 2 more real
-                                // PAM submissions against a lock that will
-                                // never clear — exactly the macOS
-                                // escalating-lockout risk the cap exists to
-                                // prevent. `Some(true)` (still locked) or
-                                // `None` (unknown) leaves the budget/latch
-                                // alone, so a persistently-wrong password
-                                // stays given-up rather than retrying forever.
-                                if virtual_display::screen_is_locked() == Some(false) {
-                                    use std::sync::atomic::Ordering as AtomicOrdering;
-                                    AUTO_UNLOCK_SUBMISSIONS.store(0, AtomicOrdering::SeqCst);
-                                    AUTO_UNLOCK_GAVE_UP.store(false, AtomicOrdering::SeqCst);
-                                }
-                                info!(label, "lock-on-disconnect: locking the local session");
-                                if !lock_session() {
-                                    warn!(
-                                        label,
-                                        "lock-on-disconnect: failed to lock the \
-                                         session (see warning above)"
-                                    );
-                                }
+                                lock_when_due(
+                                    label,
+                                    &tracker_for_lock,
+                                    &activity,
+                                    generation,
+                                    disconnect_ms,
+                                );
                             });
                         }
                     }
@@ -4172,6 +4310,7 @@ async fn async_main() -> Result<()> {
             args.restore_windows_on_disconnect,
             physical_main_id,
             lock_activity.clone(),
+            false,
             Arc::clone(&password),
             auto_unlock,
             None,
@@ -4192,6 +4331,7 @@ async fn async_main() -> Result<()> {
             args.restore_windows_on_disconnect,
             physical_main_id,
             lock_activity.clone(),
+            false,
             Arc::clone(&password),
             auto_unlock,
             None,
@@ -4212,6 +4352,7 @@ async fn async_main() -> Result<()> {
             args.restore_windows_on_disconnect,
             physical_main_id,
             lock_activity.clone(),
+            true,
             Arc::clone(&password),
             auto_unlock,
             None,
@@ -4247,6 +4388,7 @@ async fn async_main() -> Result<()> {
                 true,
                 physical_main_id,
                 None,
+                false,
                 Arc::clone(&password),
                 false,
                 Some(main_display::restore),
@@ -4261,6 +4403,7 @@ async fn async_main() -> Result<()> {
                 true,
                 physical_main_id,
                 None,
+                false,
                 Arc::clone(&password),
                 false,
                 None,
