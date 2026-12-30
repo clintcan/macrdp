@@ -19,7 +19,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 >   process model, audio rate). Read before adding a module or touching a cross-cutting path.
 > - `docs/cli.md` — build/run/test commands, the full CLI flag + env-var reference.
 >   Read before adding or changing a flag, or when a command/tunable is needed.
-> - `docs/compatibility.md` — the 1.0 compatibility promise (draft): which flags, `config.env` keys,
+> - `docs/compatibility.md` — the compatibility promise, in effect from v1.0.0: which flags, `config.env` keys,
 >   audit/stats fields and install paths are stable, and how deprecation works. Read before renaming or
 >   removing any of them, or changing a default.
 > - `docs/oss-rdp-server-comparison.md` — the verified evidence behind the "first OSS
@@ -29,8 +29,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Functional v0 — daily-driver usable on a trusted LAN and over the internet
-(VPN/ZeroTier). **Latest release: v0.19.6** (autorelease pools around input and the NSCursor fallback #431; v0.19.5: mic in stereo: mstsc 26100 sends half-rate mono #427/#432; display-only SCK queries #426;
+1.0 — daily-driver usable on a trusted LAN and over the internet (VPN/ZeroTier), under the
+compatibility promise (`docs/compatibility.md`). **Latest release: v1.0.0** (the promise takes effect;
+mouse deltas #433, dead-connection drop with lock-on-disconnect #413/#440, 48 h soak passed; v0.19.6: autorelease pools around input and the NSCursor fallback #431; v0.19.5: mic in stereo: mstsc 26100 sends half-rate mono #427/#432; display-only SCK queries #426;
 connect-time auto-detect off, IronRDP pin 85e4fa1d; v0.19.4: security release GHSA-w8w5-9q5x-4v5p: drive NFS mount token + bind at mount,
 Keychain password via `security -i` stdin; paste survives a client copy #422; Sharp text switch #421; v0.19.3: ClearCodec
 sequence across ResetGraphics #419, config.env read one way #410-#417; v0.16.0: security release, GHSA-hj29-c88f-pgxc and
