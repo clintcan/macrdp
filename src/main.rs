@@ -4076,22 +4076,37 @@ async fn async_main() -> Result<()> {
         };
     // (headless modes) After the last client leaves, put the virtual display
     // back at its configured size when the Mac's own screen mirrors it, so
-    // that screen (and its lock screen) isn't left at the last client's size.
+    // that screen (and its lock screen) isn't left at a phone's size.
     let vd_idle_restore: Option<Arc<dyn Fn() + Send + Sync>> = match (
         virtual_display.clone(),
         vd_configured,
     ) {
         (Some(vd), Some((w, h))) => {
             let ui_scale = if vd_hidpi.capable() { 2 } else { 1 };
+            let sessions = session_tracker.clone();
+            let last_size_path = last_size_path.clone();
             Some(Arc::new(move || {
+                // Held for the whole re-mode (usually about 2 s, up to ~15 s
+                // when macOS is slow to take it). A client connecting now
+                // waits for it in capture setup; one that got there first is
+                // seen by `in_use`, and keeps its size.
                 let mut vd = vd.lock().unwrap_or_else(|e| e.into_inner());
+                if sessions.in_use() {
+                    return;
+                }
                 match vd.restore_idle_size(u32::from(w), u32::from(h), ui_scale) {
-                    Ok(true) => info!(
-                        width = w,
-                        height = h,
-                        ui_scale,
-                        "virtual display back at its configured size while no client is connected"
-                    ),
+                    Ok(true) => {
+                        // So a restart doesn't bring the client's size back.
+                        if let Some(p) = last_size_path.as_deref() {
+                            last_size::save(p, w, h);
+                        }
+                        info!(
+                            width = w,
+                            height = h,
+                            ui_scale,
+                            "virtual display back at its configured size while no client is connected"
+                        );
+                    }
                     Ok(false) => {}
                     Err(e) => warn!(
                         error = format!("{e:#}"),

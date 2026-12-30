@@ -28,6 +28,15 @@ pub use stub::{
     DetachedPrimary, PrimaryOverride, ShieldedPrimary, VirtualDisplay,
 };
 
+/// Whether a display at `now` points would look wrong on a screen meant for
+/// `configured`: less than half its area (a phone's session, everything huge)
+/// or more than twice (tiny).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn far_from_size(now: (f64, f64), configured: (f64, f64)) -> bool {
+    let ratio = (now.0 * now.1) / (configured.0 * configured.1);
+    !(0.5..=2.0).contains(&ratio)
+}
+
 /// When the virtual display runs HiDPI (`--virtual-display-hidpi`).
 #[derive(Clone, Debug)]
 pub enum HidpiPolicy {
@@ -1182,13 +1191,16 @@ mod macos {
         }
 
         /// Puts the display back at `width`x`height` pixels and `ui_scale`
-        /// (its configured size) when another display mirrors it, so the Mac's
-        /// own screen doesn't stay at the last client's size while no one is
-        /// connected. On a MacBook with no external display the built-in panel
+        /// (its configured size) when another display mirrors it and the last
+        /// client left it at a very different size, so the Mac's own screen
+        /// isn't unreadable while no one is connected. On a MacBook with no external display the built-in panel
         /// mirrors the virtual display between sessions, at whatever size the
         /// last session left it (seen live 2026-12-18: 952x510 points after an
         /// iPhone client, lock screen included). Returns whether it re-moded.
-        /// The next connection re-modes for its client as usual.
+        /// The next connection re-modes for its client as usual. That costs a
+        /// returning client 2-3 s before its first frame (0.2-0.3 s without a
+        /// re-mode, measured over 86 connections), so a size near the
+        /// configured one is kept.
         pub fn restore_idle_size(
             &mut self,
             width: u32,
@@ -1199,7 +1211,11 @@ mod macos {
                 return Ok(false);
             }
             let ui_scale = if self.hidpi { ui_scale.max(1) } else { 1 };
-            if self.mode_px == (width, height) && self.ui_scale == ui_scale {
+            let configured_pts = (
+                f64::from(width) / f64::from(ui_scale),
+                f64::from(height) / f64::from(ui_scale),
+            );
+            if !super::far_from_size(self.size_pts, configured_pts) {
                 return Ok(false);
             }
             self.resize(width, height, ui_scale)?;
@@ -3528,5 +3544,18 @@ mod tests {
         assert_eq!(current_id(90_017), 90_023);
         assert_eq!(current_id(90_021), 90_023);
         assert_eq!(current_id(90_023), 90_023);
+    }
+
+    /// The Mac's own screen goes back to its configured size after a phone,
+    /// not after a client near that size, whose reconnect would then be slow.
+    #[test]
+    fn only_a_very_different_size_is_restored() {
+        let configured = (1728.0, 1084.0);
+        // Seen live 2026-12-18 after an iPhone client.
+        assert!(far_from_size((952.0, 510.0), configured));
+        assert!(far_from_size((3440.0, 1440.0), configured));
+        assert!(!far_from_size(configured, configured));
+        assert!(!far_from_size((1512.0, 949.0), configured));
+        assert!(!far_from_size((1920.0, 1080.0), configured));
     }
 }
