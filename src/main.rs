@@ -4088,6 +4088,9 @@ async fn async_main() -> Result<()> {
             session_tracker.clone(),
             args.shield_primary && virtual_display::shield_keeps_physical_main(),
         );
+        if args.shield_primary {
+            mirror_watch::spawn_shield_watch(shielded_primary.clone());
+        }
     }
 
     // --detach-primary / --capture-primary are lazy: the headless

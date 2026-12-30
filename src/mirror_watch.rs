@@ -18,6 +18,10 @@
 //! display still main, which hides the lock screen's password prompt. With
 //! `--shield-primary` both restores then make the panel mirror the virtual
 //! display, its usual state between sessions.
+//!
+//! [`spawn_shield_watch`] is the other half for `--shield-primary`: a panel that
+//! comes back as a mirror of the virtual display shows the session, unlocked,
+//! until it is separated and covered.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
@@ -26,7 +30,7 @@ use std::time::{Duration, Instant};
 use tracing::warn;
 
 use crate::capture::SessionTracker;
-use crate::virtual_display::{self, Unmirror, VirtualDisplay};
+use crate::virtual_display::{self, ShieldedPrimary, Unmirror, VirtualDisplay};
 
 const TICK: Duration = Duration::from_secs(1);
 
@@ -170,6 +174,43 @@ pub fn spawn(vd: Arc<Mutex<VirtualDisplay>>, tracker: SessionTracker, mirror_pan
                 };
                 next_check = Instant::now() + backoff;
             }
+        }
+    });
+}
+
+/// How often to look for a screen the shield doesn't cover yet. Short: until
+/// it is covered, it shows the session.
+const SHIELD_TICK: Duration = Duration::from_millis(250);
+
+/// Covers screens that appear while the shield is up, the wait for
+/// lock-on-disconnect included. Call once, from inside the tokio runtime.
+pub fn spawn_shield_watch(slot: Arc<Mutex<Option<ShieldedPrimary>>>) {
+    tokio::spawn(async move {
+        let mut backoff = Duration::ZERO;
+        loop {
+            tokio::time::sleep(SHIELD_TICK.max(backoff)).await;
+            // A slot in use is being changed; look again on the next tick.
+            let cover = match slot.try_lock() {
+                Ok(shield) => shield.as_ref().map(ShieldedPrimary::late_cover),
+                Err(_) => None,
+            };
+            let Some(cover) = cover else { continue };
+            // Display calls block; keep them off the runtime's workers.
+            backoff = match tokio::task::spawn_blocking(move || cover.cover()).await {
+                Ok(Ok(_)) => Duration::ZERO,
+                Ok(Err(e)) => {
+                    warn!(
+                        error = format!("{e:#}"),
+                        "couldn't cover a screen that appeared during the session; it may be \
+                         showing the desktop"
+                    );
+                    next_backoff(backoff)
+                }
+                Err(e) => {
+                    warn!(error = ?e, "covering a new screen panicked");
+                    next_backoff(backoff)
+                }
+            };
         }
     });
 }

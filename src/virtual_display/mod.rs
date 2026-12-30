@@ -77,6 +77,59 @@ fn stranded_panel(vd_is_main: bool, others: &[OtherDisplay]) -> Option<u32> {
     }
 }
 
+/// The screens showing the virtual display `vd` as a mirror of it, which a
+/// shield window can't cover: they share its picture.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn panels_mirroring(vd: u32, others: &[OtherDisplay]) -> Vec<u32> {
+    others
+        .iter()
+        .filter(|d| d.id != vd && d.mirrors == vd)
+        .map(|d| d.id)
+        .collect()
+}
+
+/// Screens `--shield-primary` separated from the virtual display after it
+/// engaged. The lock is held while separating them, so the teardown waits for
+/// it and then undoes it.
+#[derive(Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct LatePanels {
+    /// The shield is being taken down: separate nothing more.
+    ended: bool,
+    panels: Vec<u32>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl LatePanels {
+    /// Runs `separate` for the screens `find` returns and remembers them,
+    /// unless the shield is being taken down. Returns the new screens.
+    fn add<E>(
+        &mut self,
+        find: impl FnOnce() -> Vec<u32>,
+        separate: impl FnOnce(&[u32]) -> std::result::Result<(), E>,
+    ) -> std::result::Result<Vec<u32>, E> {
+        if self.ended {
+            return Ok(Vec::new());
+        }
+        let found = find();
+        if !found.is_empty() {
+            separate(&found)?;
+            for id in &found {
+                if !self.panels.contains(id) {
+                    self.panels.push(*id);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Ends it and hands over the screens to put back.
+    fn end(&mut self) -> Vec<u32> {
+        self.ended = true;
+        std::mem::take(&mut self.panels)
+    }
+}
+
 /// Whether the virtual display `vd` should be made a mirror of `master` again,
 /// the display it mirrored before a connection un-mirrored it. `master_mirrors`
 /// is what `master` mirrors now (0: nothing). `Err` says why not.
@@ -467,6 +520,7 @@ pub fn wake_displays_and_wait(timeout: std::time::Duration) {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::Unmirror;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use anyhow::{anyhow, Context, Result};
@@ -2559,6 +2613,118 @@ mod macos {
         /// mirror-break displace, or the vd-as-main arrangement), which a live
         /// re-mode re-places for the new width. Empty when nothing was moved.
         aside: Vec<u32>,
+        /// Screens that appeared after `install` (a lid opened mid-session).
+        late: Arc<Mutex<super::LatePanels>>,
+    }
+
+    /// Covers screens that appear while a [`ShieldedPrimary`] is up. Separate
+    /// from it so its slot isn't locked meanwhile: the RDP server's thread
+    /// takes that lock after a resize.
+    pub struct LateCover {
+        virtual_id: u32,
+        late: Arc<Mutex<super::LatePanels>>,
+    }
+
+    impl LateCover {
+        /// Separates and covers any screen that mirrors the virtual display.
+        /// `install` does this for the screens there at connect; opening a
+        /// MacBook's lid during a session adds one, showing the session
+        /// unlocked (seen live 2026-12-30). A screen that appears on its own,
+        /// not as a mirror, is covered by the helper itself. Returns whether
+        /// there was one. Blocks for a second or more when there is.
+        pub fn cover(&self) -> Result<bool> {
+            let vd = super::current_id(self.virtual_id);
+            if mirroring(vd).is_empty() {
+                return Ok(false);
+            }
+            let mut late = self.late.lock().unwrap_or_else(|e| e.into_inner());
+            let found = late.add(
+                || mirroring(vd),
+                |panels| {
+                    let unmirror: Vec<(u32, u32)> = panels.iter().map(|&id| (id, 0)).collect();
+                    mirror_displays(&unmirror)
+                },
+            )?;
+            if found.is_empty() {
+                return Ok(false);
+            }
+            for &id in &found {
+                wait_until_unmirrored(id);
+            }
+            tracing::info!(
+                panels = ?found,
+                "a screen appeared during the session as a mirror of the virtual display \
+                 (the lid was probably opened); separated it and covering it"
+            );
+            // The helper covers it on the screen change; from here on it is
+            // about where the panel and the windows sit, as in `install`.
+            match reposition_physicals_aside(vd, &found) {
+                Ok(_) => gather_after_displace(vd),
+                Err(e) => tracing::warn!(
+                    error = format!("{e:#}"),
+                    "could not move the covered screen aside; the client may see an empty \
+                     desktop until Ctrl+Alt+G gathers windows"
+                ),
+            }
+            std::thread::sleep(Duration::from_millis(600));
+            let mut covered = 0;
+            for _ in 0..4 {
+                covered = usize::from(crate::shield::show(&[vd])?);
+                if covered >= found.len() {
+                    tracing::info!(covered, "the new screen is covered");
+                    return Ok(true);
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            tracing::warn!(
+                covered,
+                expected = found.len(),
+                "the shield helper hasn't covered the new screen; the Mac's own screen may \
+                 be showing its desktop"
+            );
+            Ok(true)
+        }
+    }
+
+    /// The online screens that mirror the virtual display.
+    fn mirroring(vd: u32) -> Vec<u32> {
+        super::panels_mirroring(vd, &other_displays(vd))
+    }
+
+    /// The online displays other than the virtual one.
+    fn other_displays(vd: u32) -> Vec<super::OtherDisplay> {
+        online_display_ids()
+            .into_iter()
+            .filter(|id| *id != vd)
+            .map(|id| {
+                let d = CGDisplay::new(id);
+                super::OtherDisplay {
+                    id,
+                    builtin: d.is_builtin(),
+                    mirrors: d.mirrors_display(),
+                }
+            })
+            .collect()
+    }
+
+    /// Pulls windows that went aside with a displaced panel back onto the
+    /// virtual display, off-thread. Two sweeps: the WindowServer's relayout
+    /// after the displace can trail the first.
+    fn gather_after_displace(vd: u32) {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(900));
+            let first = crate::input::gather_windows_onto_display(vd);
+            std::thread::sleep(Duration::from_millis(1000));
+            let second = crate::input::gather_windows_onto_display(vd);
+            if first > 0 || second > 0 {
+                tracing::info!(
+                    first,
+                    second,
+                    display_id = vd,
+                    "gathered windows onto the vd after displacing the shielded panel"
+                );
+            }
+        });
     }
 
     /// Whether `--shield-primary` should keep the PHYSICAL panel as the system
@@ -2635,22 +2801,10 @@ mod macos {
     /// connection breaks the mirror again. Returns whether it tried.
     pub fn mirror_stranded_panel(vd_id: u32) -> bool {
         let vd_id = super::current_id(vd_id);
-        let online = online_display_ids();
-        if !online.contains(&vd_id) {
+        if !online_display_ids().contains(&vd_id) {
             return false;
         }
-        let others: Vec<super::OtherDisplay> = online
-            .into_iter()
-            .filter(|id| *id != vd_id)
-            .map(|id| {
-                let d = CGDisplay::new(id);
-                super::OtherDisplay {
-                    id,
-                    builtin: d.is_builtin(),
-                    mirrors: d.mirrors_display(),
-                }
-            })
-            .collect();
+        let others = other_displays(vd_id);
         let Some(panel) = super::stranded_panel(CGDisplay::new(vd_id).is_main(), &others) else {
             return false;
         };
@@ -3047,27 +3201,9 @@ mod macos {
                 // Deliberately HERE, after every fallible step: install has
                 // succeeded, so the windows can't be swept onto a vd the user
                 // ends up unable to see (a failed install re-mirrors instead).
-                // Detached + delayed so it runs after the displace has
-                // registered in the WindowServer and doesn't block this
-                // watcher-task's install. Two sweeps for the same reason
-                // capture.rs uses two: the WindowServer relayout from the
-                // displace has variable timing and can trail the first sweep.
-                // A no-op second sweep is cheap.
-                let vd_for_gather = virtual_display_id;
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(900));
-                    let first = crate::input::gather_windows_onto_display(vd_for_gather);
-                    std::thread::sleep(Duration::from_millis(1000));
-                    let second = crate::input::gather_windows_onto_display(vd_for_gather);
-                    if first > 0 || second > 0 {
-                        tracing::info!(
-                            first,
-                            second,
-                            display_id = vd_for_gather,
-                            "gathered windows onto the vd after displacing the shielded panel"
-                        );
-                    }
-                });
+                // Off-thread, so it runs after the displace has registered
+                // and doesn't block this install.
+                gather_after_displace(virtual_display_id);
             }
 
             // What install moved aside: every active shielded panel when the vd
@@ -3090,6 +3226,7 @@ mod macos {
                 moved_arrangement: !keep_physical_main,
                 broke_mirror,
                 aside,
+                late: Arc::default(),
             })
         }
 
@@ -3127,7 +3264,21 @@ mod macos {
         /// `reposition_physicals_aside`). A no-op in the default
         /// keep-physical-main mode on hardware where nothing was displaced.
         pub fn reposition_aside(&self) -> Result<bool> {
-            reposition_physicals_aside(super::current_id(self.virtual_id), &self.aside)
+            let mut aside = self.aside.clone();
+            // Being separated right now: it is placed there, and this runs on
+            // the RDP server's thread, so don't wait.
+            if let Ok(late) = self.late.try_lock() {
+                aside.extend(late.panels.iter().filter(|id| !self.aside.contains(id)));
+            }
+            reposition_physicals_aside(super::current_id(self.virtual_id), &aside)
+        }
+
+        /// What covers screens that appear from now on.
+        pub fn late_cover(&self) -> LateCover {
+            LateCover {
+                virtual_id: self.virtual_id,
+                late: Arc::clone(&self.late),
+            }
         }
     }
 
@@ -3137,6 +3288,11 @@ mod macos {
                 shielded_count = self.shielded.len(),
                 "ShieldedPrimary::drop running — lowering shields + restoring layout"
             );
+
+            // Waits for a screen being covered right now, then stops more.
+            let late = self.late.lock().unwrap_or_else(|e| e.into_inner()).end();
+            let mut broke_mirror = self.broke_mirror.clone();
+            broke_mirror.extend(late.iter().filter(|id| !self.broke_mirror.contains(id)));
 
             // Lower the shields first so the panels are usable again even if
             // the arrangement restore below fails.
@@ -3150,7 +3306,7 @@ mod macos {
             // Restore any vd→physical mirror `install` broke, so the built-in
             // panel shows the desktop again between sessions. Without it the built-in
             // is left a separate, empty extended desktop.
-            remirror_onto_vd(super::current_id(self.virtual_id), &self.broke_mirror);
+            remirror_onto_vd(super::current_id(self.virtual_id), &broke_mirror);
 
             // In keep-physical-main mode `install` never moved the arrangement,
             // so there is nothing to restore — lowering the shields (and any
@@ -3356,9 +3512,20 @@ mod stub {
         }
     }
 
+    pub struct LateCover;
+
+    impl LateCover {
+        pub fn cover(&self) -> Result<bool> {
+            Ok(false)
+        }
+    }
+
     pub struct ShieldedPrimary;
 
     impl ShieldedPrimary {
+        pub fn late_cover(&self) -> LateCover {
+            LateCover
+        }
         pub fn install(_virtual_display_id: u32) -> Result<Self> {
             Err(anyhow!("primary-display shielding is macOS-only"))
         }
@@ -3374,6 +3541,36 @@ mod stub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_screens_mirroring_the_virtual_display_need_separating() {
+        let d = |id, mirrors| OtherDisplay {
+            id,
+            builtin: id == 1,
+            mirrors,
+        };
+        // The lid opened during a session: the panel comes back as a mirror.
+        assert_eq!(panels_mirroring(23, &[d(1, 23)]), vec![1]);
+        // A screen of its own, or a mirror of another monitor.
+        assert_eq!(panels_mirroring(23, &[d(1, 0), d(5, 1)]), Vec::<u32>::new());
+        assert_eq!(panels_mirroring(23, &[]), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_screen_separated_late_is_put_back_and_none_after_the_end() {
+        let mut late = LatePanels::default();
+        // macOS refused: nothing to put back, and the next look tries again.
+        assert_eq!(late.add(|| vec![1], |_| Err("refused")), Err("refused"));
+        assert!(late.panels.is_empty());
+        // The lid opened twice in one session.
+        for _ in 0..2 {
+            assert_eq!(late.add(|| vec![1], |_| Ok::<_, ()>(())), Ok(vec![1]));
+        }
+        assert_eq!(late.end(), vec![1]);
+        let after = late.add(|| vec![1], |_| -> Result<(), ()> { panic!("separated") });
+        assert_eq!(after, Ok(vec![]));
+        assert!(late.end().is_empty());
+    }
 
     #[test]
     fn aside_origins_keep_dock_edges_and_corners_of_the_virtual_display_free() {
