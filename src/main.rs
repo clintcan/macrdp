@@ -5065,13 +5065,6 @@ async fn async_main() -> Result<()> {
         domain: None,
     }));
 
-    info!(
-        addr = %args.bind,
-        user = %username,
-        "macrdp listening — connect with: mstsc / xfreerdp at port {} as {}",
-        args.bind.port(),
-        username,
-    );
     // How soon a connection whose network is gone is dropped (TCP_DROP_SECS).
     // On by default only with lock-on-disconnect in effect (it needs a blanking
     // mode): there a dead connection keeps the Mac from locking. A blanking mode
@@ -5110,6 +5103,13 @@ async fn async_main() -> Result<()> {
             tcp_drop,
         )),
     };
+    info!(
+        addr = %args.bind,
+        user = %username,
+        "macrdp listening — connect with: mstsc / xfreerdp at port {} as {}",
+        args.bind.port(),
+        username,
+    );
     let serve = async {
         match (relay_source.as_mut(), tcp_source.as_mut()) {
             (Some(source), _) => server.serve(source).await,
