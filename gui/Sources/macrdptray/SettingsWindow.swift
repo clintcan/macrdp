@@ -536,8 +536,8 @@ private struct RedirectionTab: View {
                     return model.smartcardHandlerStatus
                 }()
                 Toggle(L("Smart-card redirection"), isOn: model.boolBinding("ENABLE_SMARTCARD_REDIRECTION"))
-                Button(status == .updateRequired ? L("Update smart-card handler…")
-                           : L("Install smart-card handler…")) {
+                Button(status == .updateRequired ? L("Update Smart-Card Handler…")
+                           : L("Install Smart-Card Handler…")) {
                     model.controller.installSmartcardHandler()
                     scardRefresh += 1
                 }

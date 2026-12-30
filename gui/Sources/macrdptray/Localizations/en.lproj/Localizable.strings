@@ -100,7 +100,7 @@
 "Install failed" = "Install failed";
 "Install macrdp Microphone…" = "Install macrdp Microphone…";
 "Install macrdp.app first, then run this again." = "Install macrdp.app first, then run this again.";
-"Install smart-card handler…" = "Install smart-card handler…";
+"Install Smart-Card Handler…" = "Install Smart-Card Handler…";
 "Installer not found" = "Installer not found";
 "It no longer appears as an input device." = "It no longer appears as an input device.";
 "Italian" = "Italian";
@@ -266,7 +266,7 @@
 "Update Password" = "Update Password";
 "Update macrdp Microphone to use this." = "Update macrdp Microphone to use this.";
 "Update macrdp Microphone…" = "Update macrdp Microphone…";
-"Update smart-card handler…" = "Update smart-card handler…";
+"Update Smart-Card Handler…" = "Update Smart-Card Handler…";
 "Update the Mac login password in your Keychain." = "Update the Mac login password in your Keychain.";
 "Update the smart-card handler" = "Update the smart-card handler";
 "Update…" = "Update…";

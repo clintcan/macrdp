@@ -100,7 +100,7 @@
 "Install failed" = "インストールできませんでした";
 "Install macrdp Microphone…" = "macrdp Microphone をインストール…";
 "Install macrdp.app first, then run this again." = "先に macrdp.app をインストールして、もう一度お試しください。";
-"Install smart-card handler…" = "スマートカードドライバをインストール…";
+"Install Smart-Card Handler…" = "スマートカードドライバをインストール…";
 "Installer not found" = "インストーラが見つかりません";
 "It no longer appears as an input device." = "入力デバイスの一覧に表示されなくなりました。";
 "Italian" = "イタリア語";
@@ -266,7 +266,7 @@
 "Update Password" = "パスワードを更新";
 "Update macrdp Microphone to use this." = "macrdp Microphone を更新してください。";
 "Update macrdp Microphone…" = "macrdp Microphone を更新…";
-"Update smart-card handler…" = "スマートカードドライバを更新…";
+"Update Smart-Card Handler…" = "スマートカードドライバを更新…";
 "Update the Mac login password in your Keychain." = "キーチェーン内の Mac のログインパスワードを更新してください。";
 "Update the smart-card handler" = "スマートカードドライバをアップデート";
 "Update…" = "アップデート…";

@@ -100,7 +100,7 @@
 "Install failed" = "安装失败";
 "Install macrdp Microphone…" = "安装 macrdp Microphone…";
 "Install macrdp.app first, then run this again." = "请先安装 macrdp.app，然后重试。";
-"Install smart-card handler…" = "安装智能卡驱动…";
+"Install Smart-Card Handler…" = "安装智能卡驱动…";
 "Installer not found" = "找不到安装程序";
 "It no longer appears as an input device." = "输入设备列表中将不再显示它。";
 "Italian" = "意大利语";
@@ -266,7 +266,7 @@
 "Update Password" = "更新密码";
 "Update macrdp Microphone to use this." = "请先更新 macrdp Microphone。";
 "Update macrdp Microphone…" = "更新 macrdp Microphone…";
-"Update smart-card handler…" = "更新智能卡驱动…";
+"Update Smart-Card Handler…" = "更新智能卡驱动…";
 "Update the Mac login password in your Keychain." = "请更新钥匙串中的 Mac 登录密码。";
 "Update the smart-card handler" = "更新智能卡驱动";
 "Update…" = "更新…";
