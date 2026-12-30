@@ -623,8 +623,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Whether the handler is installed, and whether it speaks an older bridge
-    /// protocol than the one macrdp.app bundles. An outdated handler can't reach
-    /// macrdp at all, so smart cards silently stop working until it's updated.
+    /// protocol than the one macrdp.app bundles. A protocol-1 handler can't reach
+    /// macrdp at all; a protocol-2 one does, but sends a reset as a power-on, so
+    /// the client's card keeps a verified PIN.
     func smartcardHandlerStatus() -> SmartcardHandlerStatus {
         guard let installed = ifdBridgeProtocol(at: Self.ifdInstalledPath) else { return .notInstalled }
         let bundled = locateServerApp()
@@ -640,7 +641,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
               smartcardHandlerStatus() == .updateRequired else { return }
         let a = NSAlert()
         a.messageText = L("Update the smart-card handler")
-        a.informativeText = L("macrdp now uses a more private connection to the smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once.")
+        a.informativeText = L("This version of macrdp comes with an updated smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once.")
         a.addButton(withTitle: L("Update…"))
         a.addButton(withTitle: L("Later"))
         NSApp.activate(ignoringOtherApps: true)

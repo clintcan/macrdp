@@ -77,6 +77,19 @@ const CMD_POWER_ON: u8 = 1;
 const CMD_POWER_OFF: u8 = 2;
 const CMD_TRANSMIT: u8 = 3;
 const CMD_PRESENCE: u8 = 4;
+/// (bridge protocol 3) Reset the card on the client and power it on again.
+const CMD_RESET: u8 = 5;
+
+/// The bridge command for an `IFDHPowerICC` action that powers the card on:
+/// a reset must reach the client's card as a reset, so a verified PIN or a
+/// selected applet doesn't outlive it. `None` for the other actions.
+fn power_on_command(action: Dword) -> Option<u8> {
+    match action {
+        IFD_POWER_UP => Some(CMD_POWER_ON),
+        IFD_RESET => Some(CMD_RESET),
+        _ => None,
+    }
+}
 
 /// The bridge's socket, under the console user's home — must match
 /// `src/rdpdr/smartcard.rs` in macrdp.
@@ -318,8 +331,11 @@ pub extern "C" fn IFDHPowerICC(
     let mut s = state().lock().unwrap();
     match Action {
         IFD_POWER_UP | IFD_RESET => {
+            let Some(command) = power_on_command(Action) else {
+                return IFD_NOT_SUPPORTED;
+            };
             let result = with_conn(&mut s, |c| {
-                c.write_all(&[CMD_POWER_ON])?;
+                c.write_all(&[command])?;
                 let status = read_u8(c)?;
                 if status != 0 {
                     return Ok(None); // no card
@@ -458,6 +474,15 @@ pub extern "C" fn IFDHICCPresence(_Lun: Dword) -> ResponseCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reset reaches the client's card as a reset (bridge protocol 3), not
+    /// as a power-on that would keep a verified PIN.
+    #[test]
+    fn a_reset_is_sent_as_a_reset() {
+        assert_eq!(power_on_command(IFD_POWER_UP), Some(CMD_POWER_ON));
+        assert_eq!(power_on_command(IFD_RESET), Some(CMD_RESET));
+        assert_eq!(power_on_command(IFD_POWER_DOWN), None);
+    }
 
     #[test]
     fn a_socket_pairs_peer_is_this_user() {

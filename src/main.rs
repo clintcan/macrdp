@@ -1863,6 +1863,42 @@ static LOCK_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 /// own private allowance of retries. That distinction is load-bearing — see
 /// [`AUTO_UNLOCK_MAX_SUBMISSIONS`].
 static AUTO_UNLOCK_SUBMISSIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Set while an auto-unlock attempt runs. Each reconnect starts an attempt on
+/// its own thread, so two reconnects close together would otherwise type over
+/// each other: both submissions wrong, and the budget spent.
+static AUTO_UNLOCK_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Holds a flag such as [`AUTO_UNLOCK_IN_FLIGHT`] for one attempt, and clears it
+/// when dropped (on every return path).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct InFlight<'a>(&'a std::sync::atomic::AtomicBool);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl<'a> InFlight<'a> {
+    /// `None` when an attempt already holds the flag.
+    fn take(flag: &'a std::sync::atomic::AtomicBool) -> Option<Self> {
+        use std::sync::atomic::Ordering::SeqCst;
+        flag.compare_exchange(false, true, SeqCst, SeqCst)
+            .ok()
+            .map(|_| Self(flag))
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Whether auto-unlock may send its next key: only while the screen is still
+/// confirmed locked. If someone unlocks the Mac at the keyboard mid-attempt,
+/// or the lock can't be read, the rest of the Backspaces, the password and
+/// Return would land in whatever app is in front.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn may_keep_typing(locked: Option<bool>) -> bool {
+    locked == Some(true)
+}
 /// Whether the "gave up" alert has already fired for the current lock cycle
 /// (reset alongside [`AUTO_UNLOCK_SUBMISSIONS`]) — so a client that keeps
 /// reconnecting after the budget is spent gets one loud alert, not one per
@@ -1921,6 +1957,10 @@ enum AutoUnlockOutcome {
     /// until the lock cycle resets (screen observed unlocked) or macrdp
     /// restarts.
     BudgetExhausted,
+    /// Typing stopped partway because the screen was no longer confirmed
+    /// locked (someone unlocked it at the Mac, or its state couldn't be
+    /// read), or another attempt was already running.
+    StoppedTyping,
 }
 
 /// Best-effort, loud alert that auto-unlock has given up for this lock —
@@ -1998,6 +2038,10 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
     // in the keyboard-layout translation notes in known-quirks.md).
     const VK_RETURN: u16 = 0x24;
 
+    let Some(_in_flight) = InFlight::take(&AUTO_UNLOCK_IN_FLIGHT) else {
+        tracing::info!("auto-unlock: an attempt is already running; not starting another");
+        return AutoUnlockOutcome::StoppedTyping;
+    };
     match virtual_display::screen_is_locked() {
         Some(true) => {}
         Some(false) => {
@@ -2109,7 +2153,19 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
     // type. Backspace on an empty field is a harmless no-op, which is why
     // this is safe to do unconditionally.
     const VK_DELETE: u16 = 0x33;
+    // Before every key below: stop the moment the screen isn't confirmed
+    // locked any more (see `may_keep_typing`).
+    let stopped = |stage: &str| {
+        tracing::info!(
+            stage,
+            "auto-unlock: the screen is no longer confirmed locked; stopped typing"
+        );
+        AutoUnlockOutcome::StoppedTyping
+    };
     for _ in 0..(plan.len() + 4).min(64) {
+        if !may_keep_typing(virtual_display::screen_is_locked()) {
+            return stopped("clearing the field");
+        }
         if let Ok(down) = CGEvent::new_keyboard_event(source.clone(), VK_DELETE, true) {
             down.post(CGEventTapLocation::HID);
         }
@@ -2142,6 +2198,12 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
         f
     };
     for (vk, shift, option) in &plan {
+        if !may_keep_typing(virtual_display::screen_is_locked()) {
+            if shift_held || option_held {
+                post_flags(CGEventFlags::empty());
+            }
+            return stopped("typing");
+        }
         let (shift, option) = (*shift, *option);
         if shift != shift_held || option != option_held {
             post_flags(flags_for(shift, option));
@@ -2202,6 +2264,18 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
     const RETURN_ATTEMPT_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
     const UNLOCK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
     loop {
+        match virtual_display::screen_is_locked() {
+            Some(true) => {}
+            // Unlocked since the last look: by the last Return after its poll
+            // window, or by someone at the Mac. Either way, done.
+            Some(false) => {
+                use std::sync::atomic::Ordering as AtomicOrdering;
+                AUTO_UNLOCK_SUBMISSIONS.store(0, AtomicOrdering::SeqCst);
+                AUTO_UNLOCK_GAVE_UP.store(false, AtomicOrdering::SeqCst);
+                return AutoUnlockOutcome::Unlocked;
+            }
+            None => return stopped("submitting"),
+        }
         if !try_reserve_submission(&AUTO_UNLOCK_SUBMISSIONS, AUTO_UNLOCK_MAX_SUBMISSIONS) {
             tracing::debug!(
                 "auto-unlock: submission budget exhausted — stopping without a \
@@ -2431,7 +2505,8 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                                     use std::sync::atomic::Ordering as AtomicOrdering;
                                     match attempt_auto_unlock(password.as_str()) {
                                         AutoUnlockOutcome::NotLocked
-                                        | AutoUnlockOutcome::SkippedUnsafe => {}
+                                        | AutoUnlockOutcome::SkippedUnsafe
+                                        | AutoUnlockOutcome::StoppedTyping => {}
                                         AutoUnlockOutcome::Unlocked => {
                                             info!(label, "auto-unlock: succeeded");
                                         }
@@ -5284,6 +5359,30 @@ mod auto_unlock_submission_budget_tests {
     fn zero_budget_never_reserves() {
         let counter = AtomicU32::new(0);
         assert!(!try_reserve_submission(&counter, 0));
+    }
+
+    /// Only a confirmed lock lets the next key go: unlocked (someone at the
+    /// Mac) or unknown stops the attempt.
+    #[test]
+    fn typing_goes_on_only_while_confirmed_locked() {
+        assert!(super::may_keep_typing(Some(true)));
+        assert!(!super::may_keep_typing(Some(false)));
+        assert!(!super::may_keep_typing(None));
+    }
+
+    /// One attempt at a time; the next can start once the first ends,
+    /// whichever way it returned.
+    #[test]
+    fn one_attempt_at_a_time() {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let first = super::InFlight::take(&flag).expect("the first attempt runs");
+        assert!(
+            super::InFlight::take(&flag).is_none(),
+            "a second must not start"
+        );
+        drop(first);
+        let again = super::InFlight::take(&flag);
+        assert!(again.is_some(), "free again once the first ended");
     }
 }
 
