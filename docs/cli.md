@@ -656,16 +656,63 @@ MACRDP_TCP_DROP_SECS=10   # config TCP_DROP_SECS: drop an RDP connection after
 --no-network-autodetect   # Don't report network characteristics to the client (on by
                           #   default; NETWORK_AUTODETECT=0 in config.env). By default
                           #   macrdp uses IronRDP's AutoDetectManager (MS-RDPBCGR 2.2.14
-                          #   auto-detect): a 256 KiB bandwidth burst and an RTT probe
-                          #   while the client logs in, then an RTT probe each second,
-                          #   bandwidth measurements over ordinary traffic, and a
-                          #   Network Characteristics Result at most once a second,
-                          #   e.g. for the Windows connection-quality dialog. Without
+                          #   auto-detect): an RTT probe each second once the session
+                          #   runs, bandwidth measured from the first large picture
+                          #   (and later large ones), and a Network Characteristics
+                          #   Result at most once a second, the first as soon as the
+                          #   client has answered, e.g. for the Windows
+                          #   connection-quality dialog. Until 0.19.5 a 256 KiB burst
+                          #   was also sent while the client logged in; it delayed the
+                          #   first picture and is now off (clintcan/IronRDP#13). Without
                           #   them mstsc and Windows App can warn "Your network might
                           #   be slow" on a fast LAN. Only clients that open the MCS
                           #   message channel take part (mstsc and Windows App do).
                           #   The old opt-in flag --network-autodetect is still
                           #   accepted and does nothing. Idea from #235.
+--config FILE             # Read every setting from a `key=value` file (the config.env
+                          #   the controller writes) instead of from flags; every other
+                          #   flag is then ignored. This is how the LaunchAgent starts
+                          #   the signed binary. Keys: packaging/config.env.example; an
+                          #   unknown key is logged as a warning.
+--keychain                # Read the password from the Keychain (service `macrdp`,
+                          #   account = the user) instead of prompting, so launchd can
+                          #   start macrdp. Config key USE_KEYCHAIN, on by default in
+                          #   config.env.
+--allow-sleep             # Don't run `caffeinate`: keep the Mac's normal sleep and
+                          #   auto-lock. Command line only.
+--alt-tab-switch          # Also take Option+Tab (Alt+Tab from the client) as the app
+                          #   switcher, beside Cmd+Tab; Option+Shift+Tab goes back. For
+                          #   clients that forward Alt+Tab but not Win+Tab (mstsc
+                          #   windowed). Off by default; ALT_TAB_SWITCH.
+--alt-backtick-switch     # Also take Option+` as the window cycle, beside Cmd+`. Off by
+                          #   default; ALT_BACKTICK_SWITCH.
+--alt-space-spotlight     # Also take Option+Space as Spotlight, beside Cmd+Space (a Mac
+                          #   client keeps Cmd+Space for itself). Off by default;
+                          #   ALT_SPACE_SPOTLIGHT.
+--app-switcher-hud        # Show an app-switcher panel during Cmd+Tab / Option+Tab, drawn
+                          #   by a small helper process. A Tab press then moves only the
+                          #   highlight, and the app switches on release. Off by
+                          #   default; APP_SWITCHER_HUD.
+--unminimize-on-switch    # Also restore minimized windows of the apps passed through
+                          #   while Cmd+Tab is held. The app you release on is restored
+                          #   either way. Off by default; UNMINIMIZE.
+--no-mute-on-minimize     # Keep sending sound while the client is minimized. By
+                          #   default it pauses, so mstsc doesn't play a backlog late
+                          #   when restored. Command line only.
+--h264-frames-in-flight N # H.264 frames in the encode/ship pipeline before capture
+                          #   skips to the latest frame (default 2). Lower: snappier
+                          #   under load, more skipped frames; 3-4 if video skips under
+                          #   heavy motion. Command line only.
+--keyframe-on-change      # Force an H.264 keyframe when much of the screen changes at
+                          #   once, and briefly after a click. Off by default: the
+                          #   periodic keyframe and --flush-frames already cover mstsc.
+                          #   Command line only, with its thresholds:
+                          #   --keyframe-change-pct (default 20, percent of the frame),
+                          #   --keyframe-click-pct (default 5, after a click) and
+                          #   --keyframe-click-window-ms (default 400).
+--verbose                 # Debug-level logs from macrdp, IronRDP and rustls, including
+                          #   lines that are filtered as noise otherwise. Command line
+                          #   only; RUST_LOG works too.
 ```
 
 Auth hardening (env-only, **on by default**). macrdp rate-limits and briefly
