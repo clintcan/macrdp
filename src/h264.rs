@@ -1481,10 +1481,13 @@ fn idr_backoff_decision(loss: bool, new_target: u32, ceiling: u32, backed_off: b
 /// loss, given the per-interval `tolerance`. The tunnel retransmits on *any* packet
 /// loss and a wireless link (WiFi) has near-continuous low-level loss, so a single
 /// retransmit must NOT read as congestion — only `retransmit_delta > tolerance` does.
-/// `tolerance == 0` restores the old "any retransmit = loss" behaviour. Pure +
-/// unit-tested. See [`Gfx::adaptive_bitrate_step`] and the `adaptive_retx_tolerance` field.
-fn retransmit_is_lossy(retransmit_delta: u64, tolerance: u64) -> bool {
-    retransmit_delta > tolerance
+/// `tolerance == 0` restores the old "any retransmit = loss" behaviour. Only when
+/// this connection's video is on the UDP tunnel (`on_udp`): the counter is shared
+/// by the whole listener, so on TCP its retransmits are someone else's flow.
+/// Pure + unit-tested. See [`Gfx::adaptive_bitrate_step`] and the
+/// `adaptive_retx_tolerance` field.
+fn retransmit_is_lossy(on_udp: bool, retransmit_delta: u64, tolerance: u64) -> bool {
+    on_udp && retransmit_delta > tolerance
 }
 
 /// How many queue-delay samples (one per control interval) each half of the
@@ -1989,7 +1992,8 @@ pub struct Gfx {
     /// bitrate can still climb under low background loss, while *sustained* loss
     /// (delta above the tolerance every interval) still backs off. Default 2;
     /// `MACRDP_UDP_ADAPTIVE_RETX_TOLERANCE` overrides (0 = the old "any retransmit"
-    /// behaviour). Only the UDP path produces retransmits, so this never affects TCP.
+    /// behaviour). Applied only while this connection's video is on the UDP tunnel:
+    /// the counter counts the listener's retransmits, not this session's.
     adaptive_retx_tolerance: u64,
     /// P2a IDR backoff: the normal periodic-keyframe interval (frames, from
     /// `--keyframe-interval`) restored on recovery, and the stretched value used to
@@ -3706,7 +3710,8 @@ impl Gfx {
         // congestion. Without this, any single retransmit forced a multiplicative
         // decrease while an increase needed a zero-retransmit interval (rare on WiFi)
         // → the bitrate ratcheted down with no recovery.
-        let retransmit_lossy = retransmit_is_lossy(retransmit_delta, self.adaptive_retx_tolerance);
+        let retransmit_lossy =
+            retransmit_is_lossy(on_udp, retransmit_delta, self.adaptive_retx_tolerance);
         // Congestion signal: STANDING QUEUE DELAY in ms — the latest frame's
         // ship→ack round trip minus the windowed-minimum RTT (sampled in
         // `on_frame_ack`; see `ConnectionContext::queue_delay_ms`). Time-based,
@@ -5823,19 +5828,23 @@ mod tests {
         );
     }
 
-    // retransmit_is_lossy(retransmit_delta, tolerance)
+    // retransmit_is_lossy(on_udp, retransmit_delta, tolerance)
     #[test]
     fn retransmit_tolerance_ignores_sporadic_wireless_loss() {
         // Default tolerance 2: up to 2 retransmits/interval is background wireless loss,
         // NOT congestion — so a sporadic single/double retransmit no longer ratchets the
         // bitrate down, and the controller can still climb under it.
-        assert!(!retransmit_is_lossy(0, 2));
-        assert!(!retransmit_is_lossy(1, 2));
-        assert!(!retransmit_is_lossy(2, 2)); // at tolerance → still tolerated
-        assert!(retransmit_is_lossy(3, 2)); // above tolerance → real loss → back off
-                                            // tolerance 0 restores the old "any retransmit = loss" behaviour.
-        assert!(!retransmit_is_lossy(0, 0));
-        assert!(retransmit_is_lossy(1, 0));
+        assert!(!retransmit_is_lossy(true, 0, 2));
+        assert!(!retransmit_is_lossy(true, 1, 2));
+        assert!(!retransmit_is_lossy(true, 2, 2)); // at tolerance → still tolerated
+        assert!(retransmit_is_lossy(true, 3, 2)); // above tolerance → real loss → back off
+                                                  // Video on TCP: the listener's retransmits are another flow's, whatever
+                                                  // their number (an unauthenticated peer's, say).
+        assert!(!retransmit_is_lossy(false, 128, 2));
+        assert!(!retransmit_is_lossy(false, 1, 0));
+        // tolerance 0 restores the old "any retransmit = loss" behaviour.
+        assert!(!retransmit_is_lossy(true, 0, 0));
+        assert!(retransmit_is_lossy(true, 1, 0));
     }
 
     // congested_hysteresis(ewma_lag, high, low, ceiling, trend, retransmit_lossy, acks_usable, currently)
@@ -6620,7 +6629,7 @@ mod tests {
         // The WiFi-ratchet fix end-to-end: low background loss (delta=1) is below the
         // default tolerance → retransmit_lossy=false → with a low smoothed lag the
         // controller still INCREASES instead of being pinned in decrease.
-        let lossy = retransmit_is_lossy(1, 2);
+        let lossy = retransmit_is_lossy(true, 1, 2);
         assert!(!lossy);
         assert_eq!(
             rate_action(
@@ -6635,7 +6644,7 @@ mod tests {
             RateAction::Increase
         );
         // But sustained loss (delta=5) crosses the tolerance → back off.
-        let lossy = retransmit_is_lossy(5, 2);
+        let lossy = retransmit_is_lossy(true, 5, 2);
         assert!(lossy);
         assert_eq!(
             rate_action(
