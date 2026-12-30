@@ -16,10 +16,11 @@ mod private_api;
 pub use macos::{
     activate_without_windows, arrange_displays, arrange_displays_for_session,
     is_hidpi_virtual_display, mirror_stranded_panel, online_display, online_display_ids,
-    restore_unmirrored, right_edge_excluding, run_arrange_helper, run_select_mode_helper,
-    screen_is_locked, shield_keeps_physical_main, take_detach_reenable_failed, unmirrored_ago,
-    wait_until_unmirrored, CapturedPrimary, DetachedPrimary, PrimaryOverride, ShieldedPrimary,
-    VirtualDisplay, ARRANGE_ARG, FOR_SESSION_ARG, SELECT_MODE_ARG,
+    restore_unmirrored, right_edge_excluding, run_arrange_helper, run_mirror_helper,
+    run_select_mode_helper, screen_is_locked, shield_keeps_physical_main,
+    take_detach_reenable_failed, unmirrored_ago, wait_until_unmirrored, CapturedPrimary,
+    DetachedPrimary, PrimaryOverride, ShieldedPrimary, VirtualDisplay, ARRANGE_ARG,
+    FOR_SESSION_ARG, MIRROR_ARG, SELECT_MODE_ARG,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -303,6 +304,27 @@ pub fn pick_display_id(
         .or_else(|| unique(&|d| !d.builtin && d.size_px == size_px && !another_macrdp(d)))
 }
 
+/// The mirror helper's argument: `id:master,...` (see `mirror_displays`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mirror_spec(mirrors: &[(u32, u32)]) -> String {
+    mirrors
+        .iter()
+        .map(|(id, master)| format!("{id}:{master}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Reads [`mirror_spec`] back; `None` when any part of it is malformed.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_mirror_spec(spec: &str) -> Option<Vec<(u32, u32)>> {
+    spec.split(',')
+        .map(|item| {
+            let (id, master) = item.split_once(':')?;
+            Some((id.parse().ok()?, master.parse().ok()?))
+        })
+        .collect()
+}
+
 /// Where to put the physical panels while the virtual display sits at (0,0)
 /// as main: stacked ABOVE it. `vd_width` is the virtual display's width and
 /// `panels` is `(id, width, height)`, both in points; the result is
@@ -497,7 +519,7 @@ mod macos {
     /// virtual display, taking a Dock edge). Returns whether anything moved;
     /// with every display already in place it opens no transaction, since a
     /// reconfiguration resets the capture-primary gamma blanking.
-    fn reposition_physicals_aside(vd: u32, physicals: &[u32]) -> Result<bool> {
+    pub(super) fn reposition_physicals_aside(vd: u32, physicals: &[u32]) -> Result<bool> {
         if physicals.is_empty() {
             return Ok(false);
         }
@@ -642,30 +664,19 @@ mod macos {
     /// Stops `display_id` (the virtual display) mirroring another display.
     /// Opening a MacBook's lid can make the virtual display a hardware mirror
     /// of the built-in panel, and ScreenCaptureKit lists only a mirror set's
-    /// master, so a mirrored virtual display can't be captured. App-scoped,
-    /// so it reverts if macrdp exits; [`restore_unmirrored`] puts it back
-    /// when the last client leaves. Called through [`VirtualDisplay::unmirror`]
+    /// master, so a mirrored virtual display can't be captured.
+    /// [`restore_unmirrored`] puts it back when the last client leaves. Called through [`VirtualDisplay::unmirror`]
     /// and `begin_unmirror`, which keep the display's recorded state in step.
     /// Returns the display it was mirroring, `None` when it mirrored nothing.
-    /// The change is queued, not applied: see [`wait_until_unmirrored`].
+    /// This process may see the change a moment later: see
+    /// [`wait_until_unmirrored`].
     fn request_unmirror(display_id: u32) -> Result<Option<u32>> {
         let vd = CGDisplay::new(display_id);
         let master = vd.mirrors_display();
         if master == 0 {
             return Ok(None);
         }
-        let config = vd
-            .begin_configuration()
-            .map_err(|e| anyhow!("CGBeginDisplayConfiguration (unmirror vd): CGError {e}"))?;
-        // kCGNullDirectDisplay as the master = mirror nothing.
-        if let Err(e) = vd.configure_display_mirror_of_display(&config, &CGDisplay::new(0)) {
-            vd.cancel_configuration(&config).ok();
-            return Err(anyhow!(
-                "CGConfigureDisplayMirrorOfDisplay(unmirror vd {display_id}): CGError {e}"
-            ));
-        }
-        vd.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
-            .map_err(|e| anyhow!("CGCompleteDisplayConfiguration (unmirror vd): CGError {e}"))?;
+        mirror_displays(&[(display_id, 0)]).context("un-mirroring the virtual display")?;
         Ok(Some(master))
     }
 
@@ -723,22 +734,7 @@ mod macos {
             );
             return false;
         }
-        let vd = CGDisplay::new(vd_id);
-        let restore = || -> Result<()> {
-            let config = vd
-                .begin_configuration()
-                .map_err(|e| anyhow!("CGBeginDisplayConfiguration (re-mirror vd): CGError {e}"))?;
-            if let Err(e) = vd.configure_display_mirror_of_display(&config, &CGDisplay::new(master))
-            {
-                vd.cancel_configuration(&config).ok();
-                return Err(anyhow!(
-                    "CGConfigureDisplayMirrorOfDisplay(vd {vd_id} of {master}): CGError {e}"
-                ));
-            }
-            vd.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
-                .map_err(|e| anyhow!("CGCompleteDisplayConfiguration (re-mirror vd): CGError {e}"))
-        };
-        match restore() {
+        match mirror_displays(&[(vd_id, master)]) {
             Ok(()) => {
                 tracing::info!(
                     master,
@@ -829,6 +825,12 @@ mod macos {
     /// lifetime (see `arrange_displays_for_session`).
     pub const FOR_SESSION_ARG: &str = "--for-session";
 
+    /// Carry the same arguments to a test binary acting as the helper.
+    #[cfg(test)]
+    pub(super) const TEST_ARRANGE_ENV: &str = "MACRDP_TEST_ARRANGE";
+    #[cfg(test)]
+    pub(super) const TEST_ARRANGE_FOR_SESSION_ENV: &str = "MACRDP_TEST_ARRANGE_FOR_SESSION";
+
     /// Body of the arrange helper process. Returns its exit code.
     pub fn run_arrange_helper(spec: &str, for_session: bool) -> i32 {
         let parsed: Option<Vec<(u32, i32, i32)>> = spec
@@ -890,31 +892,120 @@ mod macos {
             .map(|(id, x, y)| format!("{id}:{x}:{y}"))
             .collect::<Vec<_>>()
             .join(",");
-        #[cfg(test)]
-        {
-            let _ = spec;
-            arrange_in_process(origins, for_session)
-        }
+        let exe = std::env::current_exe().context("locating the macrdp binary")?;
+        let mut cmd = std::process::Command::new(exe);
         #[cfg(not(test))]
         {
-            let exe = std::env::current_exe().context("locating the macrdp binary")?;
-            let mut cmd = std::process::Command::new(exe);
             cmd.arg(ARRANGE_ARG).arg(&spec);
             if for_session {
                 cmd.arg(FOR_SESSION_ARG);
             }
-            let out = crate::command::run_with_timeout(cmd, DISPLAY_HELPER_TIMEOUT)
-                .map_err(|e| anyhow!("display-arrange helper: {e}"))?;
-            if out.status.success() {
-                Ok(())
-            } else {
-                Err(anyhow!(
-                    "display-arrange helper failed ({}): {}",
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ))
+        }
+        #[cfg(test)]
+        cmd.args([
+            "--exact",
+            "virtual_display::tests::arrange_helper",
+            "--ignored",
+        ])
+        .env(TEST_ARRANGE_ENV, &spec)
+        .env(TEST_ARRANGE_FOR_SESSION_ENV, for_session.to_string());
+        let out = crate::command::run_with_timeout(cmd, DISPLAY_HELPER_TIMEOUT)
+            .map_err(|e| anyhow!("display-arrange helper: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(anyhow!(
+                "display-arrange helper failed ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    }
+
+    /// First argument that turns the binary into a one-shot helper: set what
+    /// the displays in the next argument (`id:master,...`, master 0 = mirror
+    /// nothing) mirror, and exit. See `mirror_displays`.
+    pub const MIRROR_ARG: &str = "--mirror-displays";
+
+    /// Carries the same spec to a test binary acting as the helper.
+    #[cfg(test)]
+    pub(super) const TEST_MIRROR_ENV: &str = "MACRDP_TEST_MIRROR";
+
+    /// Body of the mirror helper process. Returns its exit code.
+    pub fn run_mirror_helper(spec: &str) -> i32 {
+        let Some(mirrors) = super::parse_mirror_spec(spec) else {
+            eprintln!("{MIRROR_ARG}: expected id:master,..., got {spec:?}");
+            return 2;
+        };
+        match mirror_in_process(&mirrors) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{MIRROR_ARG}: {e:#}");
+                1
             }
         }
+    }
+
+    /// Makes each `(display id, master)` mirror its master (0 = nothing), in
+    /// one transaction, in a short-lived helper process.
+    ///
+    /// Another process, like `arrange_displays`: a mirror change made in
+    /// macrdp's own process freezes its view of the displays. It then read the
+    /// virtual display at its old size after every re-mode, so clicks landed
+    /// in the wrong place, and it couldn't break the mirror for the shield
+    /// (seen live 2026-12-29; `mirror_changes_keep_the_view_live`). For the
+    /// login session, since an app-scoped change would end with the helper.
+    /// After a crash the virtual display is gone and its mirrors with it.
+    pub(super) fn mirror_displays(mirrors: &[(u32, u32)]) -> Result<()> {
+        if mirrors.is_empty() {
+            return Ok(());
+        }
+        let spec = super::mirror_spec(mirrors);
+        let exe = std::env::current_exe().context("locating the macrdp binary")?;
+        let mut cmd = std::process::Command::new(exe);
+        #[cfg(not(test))]
+        cmd.arg(MIRROR_ARG).arg(&spec);
+        #[cfg(test)]
+        cmd.args([
+            "--exact",
+            "virtual_display::tests::mirror_helper",
+            "--ignored",
+        ])
+        .env(TEST_MIRROR_ENV, &spec);
+        let out = crate::command::run_with_timeout(cmd, DISPLAY_HELPER_TIMEOUT)
+            .map_err(|e| anyhow!("display-mirror helper: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(anyhow!(
+                "display-mirror helper failed ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    }
+
+    fn mirror_in_process(mirrors: &[(u32, u32)]) -> Result<()> {
+        let Some(&(first, _)) = mirrors.first() else {
+            return Ok(());
+        };
+        let any = CGDisplay::new(first);
+        let config = any
+            .begin_configuration()
+            .map_err(|e| anyhow!("CGBeginDisplayConfiguration (mirror): CGError {e}"))?;
+        for &(id, master) in mirrors {
+            // CGDisplay 0 is kCGNullDirectDisplay: mirror nothing.
+            if let Err(e) = CGDisplay::new(id)
+                .configure_display_mirror_of_display(&config, &CGDisplay::new(master))
+            {
+                let _ = any.cancel_configuration(&config);
+                return Err(anyhow!(
+                    "CGConfigureDisplayMirrorOfDisplay({id} of {master}): CGError {e}"
+                ));
+            }
+        }
+        any.complete_configuration(&config, CGConfigureOption::ConfigureForSession)
+            .map_err(|e| anyhow!("CGCompleteDisplayConfiguration (mirror): CGError {e}"))
     }
 
     fn arrange_in_process(origins: &[(u32, i32, i32)], for_session: bool) -> Result<()> {
@@ -1413,8 +1504,7 @@ mod macos {
         /// as the mirror master with the virtual display mirroring it (seen
         /// live 2026-12-16), and ScreenCaptureKit then lists only the master,
         /// so every connection failed at display setup until a restart.
-        /// App-scoped, so it reverts if macrdp exits. A no-op when the display
-        /// mirrors nothing, or is itself the master (SCK lists the master).
+        /// A no-op when the display mirrors nothing, or is itself the master (SCK lists the master).
         ///
         /// Waits up to a second. The mid-session check (`mirror_watch.rs`)
         /// uses the two halves, so it doesn't hold the display's lock through
@@ -2502,48 +2592,39 @@ mod macos {
     /// and both of `install`'s post-mirror-break failure paths (SHOW-exhaust
     /// and a failed arrangement tx). The failure paths matter as much as Drop:
     /// they `return Err` before `Self` exists, so Drop never runs — without an
-    /// explicit re-mirror there, the `ConfigureForAppOnly` break would persist
-    /// for the PROCESS lifetime (macrdp keeps serving after a failed install),
+    /// explicit re-mirror there, the break would persist (macrdp keeps serving
+    /// after a failed install),
     /// leaving the local user an un-mirrored, displaced, empty desktop panel.
     /// Re-mirroring also subsumes the displace-tx's origin change — a mirrored
     /// panel has no independent origin — so no separate restore is needed.
     /// Best-effort by contract (callers are teardown paths): failures are
-    /// logged, and the ForAppOnly scope still self-reverts on process exit.
-    fn remirror_onto_vd(vd_id: u32, panels: &[u32]) {
+    /// logged.
+    pub(super) fn remirror_onto_vd(vd_id: u32, panels: &[u32]) {
         if panels.is_empty() {
             return;
         }
-        let vd = CGDisplay::new(vd_id);
-        match vd.begin_configuration() {
-            Ok(config) => {
-                for id in panels {
-                    let _ = CGDisplay::new(*id).configure_display_mirror_of_display(&config, &vd);
-                }
-                if let Err(e) =
-                    vd.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
-                {
-                    tracing::warn!(
-                        "re-mirror tx failed (CGError {e}); the built-in panel stays a \
-                         separate display until the next connect or process exit"
-                    );
-                } else {
-                    // The mirror now goes panel -> vd, so a lid opened during
-                    // the session must not also make the vd mirror the panel
-                    // (`restore_unmirrored`). Forgotten here rather than read
-                    // back there: this transaction may not show yet.
-                    let mut unmirrored = unmirrored();
-                    if unmirrored.is_some_and(|(master, _)| panels.contains(&master)) {
-                        *unmirrored = None;
-                    }
-                    drop(unmirrored);
-                    tracing::info!(
-                        remirrored_count = panels.len(),
-                        "restored the vd→physical mirror"
-                    );
-                }
-            }
-            Err(e) => tracing::warn!("could not begin re-mirror tx (CGError {e})"),
+        let mirrors: Vec<(u32, u32)> = panels.iter().map(|&id| (id, vd_id)).collect();
+        if let Err(e) = mirror_displays(&mirrors) {
+            tracing::warn!(
+                error = format!("{e:#}"),
+                "re-mirroring failed; the built-in panel stays a separate display until \
+                 the next connect"
+            );
+            return;
         }
+        // The mirror now goes panel -> vd, so a lid opened during the session
+        // must not also make the vd mirror the panel (`restore_unmirrored`).
+        // Forgotten here rather than read back there: this process may not see
+        // the change yet.
+        let mut unmirrored = unmirrored();
+        if unmirrored.is_some_and(|(master, _)| panels.contains(&master)) {
+            *unmirrored = None;
+        }
+        drop(unmirrored);
+        tracing::info!(
+            remirrored_count = panels.len(),
+            "restored the vd→physical mirror"
+        );
     }
 
     /// Makes the built-in panel mirror the virtual display when it is a
@@ -2668,10 +2749,9 @@ mod macos {
             // panel is the SAME framebuffer as the vd, so a black window can't
             // hide one without hiding what the client sees. Un-mirroring makes
             // the physical its own independent display the helper can cover while
-            // the vd stays visible to the client. `ConfigureForAppOnly` keeps it
-            // process-scoped (SIGKILL/crash auto-reverts, like capture's gamma
-            // and detach's disable); `Drop` restores the mirror on a clean
-            // disconnect. A no-op on hardware where the vd extends rather than
+            // the vd stays visible to the client. `Drop` restores the mirror on a
+            // clean disconnect; after a crash the vd is gone and the panel is
+            // the only screen again. A no-op on hardware where the vd extends rather than
             // mirrors (no target reports `mirrors_display() == vd`).
             let broke_mirror: Vec<u32> = targets
                 .iter()
@@ -2684,29 +2764,10 @@ mod macos {
             // they cannot see locally.
             let mut displaced = false;
             if !broke_mirror.is_empty() {
-                let any = CGDisplay::new(virtual_display_id);
-                // kCGNullDirectDisplay (id 0) as the mirror master = "mirror
-                // nothing" = break the mirror.
-                let null_master = CGDisplay::new(0);
-                let unmirror = || -> Result<()> {
-                    let config = any.begin_configuration().map_err(|e| {
-                        anyhow!("CGBeginDisplayConfiguration (unmirror-tx): CGError {e}")
-                    })?;
-                    for id in &broke_mirror {
-                        CGDisplay::new(*id)
-                            .configure_display_mirror_of_display(&config, &null_master)
-                            .map_err(|e| {
-                                anyhow!(
-                                    "CGConfigureDisplayMirrorOfDisplay(break {id}): CGError {e}"
-                                )
-                            })?;
-                    }
-                    any.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
-                        .map_err(|e| {
-                            anyhow!("CGCompleteDisplayConfiguration (unmirror-tx): CGError {e}")
-                        })
-                };
-                unmirror().context(
+                // In a helper process, like every mirror change (see
+                // `mirror_displays`).
+                let unmirror: Vec<(u32, u32)> = broke_mirror.iter().map(|&id| (id, 0)).collect();
+                mirror_displays(&unmirror).context(
                     "could not break the vd↔physical mirror — refusing to engage \
                      --shield-primary rather than shield a display that shares the \
                      client's framebuffer",
@@ -2714,8 +2775,11 @@ mod macos {
                 tracing::info!(
                     unmirrored_count = broke_mirror.len(),
                     "broke the vd→physical mirror so the built-in panel is a \
-                     separate, shieldable display (reverts on disconnect / exit)"
+                     separate, shieldable display (reverts on disconnect)"
                 );
+                for &id in &broke_mirror {
+                    wait_until_unmirrored(id);
+                }
 
                 // Displace the newly-separate physical(s) OFF the vd's origin —
                 // load-bearing on single-panel auto-mirror hardware, and the fix
@@ -2734,9 +2798,8 @@ mod macos {
                 // sole ownership of (0,0): the windows travel with the physical,
                 // land off the vd, and the gather then relocates them onto the vd
                 // unambiguously — exactly how the keep_physical_main=false
-                // `arrange()` path already works. ForAppOnly so a SIGKILL/crash
-                // auto-reverts (like the mirror-break itself); Drop's re-mirror
-                // resets the origin regardless, so no extra restore is needed.
+                // `arrange()` path already works. Drop's re-mirror resets
+                // the origin, so no extra restore is needed.
                 // Only fires when a mirror was actually broken, so multi-panel
                 // hardware (physicals already at their own origins) is untouched.
                 //
@@ -2752,45 +2815,20 @@ mod macos {
                 // if it matters for a deployment, test ⌃⌘Q on a live shielded
                 // session before relying on it (see the shield notes in
                 // docs/known-quirks.md).
-                let displace = || -> Result<()> {
-                    let any = CGDisplay::new(virtual_display_id);
-                    let config = any.begin_configuration().map_err(|e| {
-                        anyhow!("CGBeginDisplayConfiguration (displace-tx): CGError {e}")
-                    })?;
-                    // Pin the vd at (0,0) so it owns the origin the client sees…
-                    vd.configure_display_origin(&config, 0, 0)
-                        .map_err(|e| anyhow!("CGConfigureDisplayOrigin(vd, 0, 0): CGError {e}"))?;
-                    // …and move each unmirrored physical above it,
-                    // off every edge the Dock can use.
-                    configure_physicals_aside(
-                        &config,
-                        virtual_display_id,
-                        broke_mirror.iter().copied(),
-                    )?;
-                    // ConfigureForSession, NOT ForAppOnly — the #161/#162 lesson
-                    // replayed on this path, from a live re-strand (2026-07-22):
-                    // with ForAppOnly the WindowServer's session store never
-                    // learns the displaced arrangement, and a TRAILING relayout
-                    // re-derives window placement from the stale store — a
-                    // window the connect-time gather had already parked on the
-                    // vd was observed re-stranded onto the physical's region
-                    // minutes later ("chrome window is not showing"), exactly
-                    // the whack-a-mole `CapturedPrimary` hit before its
-                    // ForSession fix. Crash-safety holds by the same #162
-                    // argument: if macrdp dies, the vd vanishes and the lone
-                    // physical auto-anchors at (0,0) regardless of the store (a
-                    // single display always anchors the arrangement), and Drop's
-                    // re-mirror makes the stored origin moot on a clean
-                    // disconnect (a mirrored panel has no independent origin).
-                    any.complete_configuration(&config, CGConfigureOption::ConfigureForSession)
-                        .map_err(|e| {
-                            anyhow!("CGCompleteDisplayConfiguration (displace-tx): CGError {e}")
-                        })
-                };
+                // For the login session, not app-scoped — the #161/#162 lesson
+                // replayed on this path, from a live re-strand (2026-07-22):
+                // app-scoped, the WindowServer's session store never learns the
+                // displaced arrangement, and a TRAILING relayout re-derives
+                // window placement from the stale store: a window the
+                // connect-time gather had already parked on the vd was
+                // re-stranded onto the physical's region minutes later. If
+                // macrdp dies, the vd vanishes and the lone physical
+                // auto-anchors at (0,0); on a clean disconnect Drop's re-mirror
+                // makes the stored origin moot (a mirrored panel has none).
                 // Non-fatal: if the displace fails the shield still covers the
                 // panel (privacy intact); the only loss is the client seeing an
                 // empty vd until a manual Ctrl+Alt+G. Don't strand the session.
-                if let Err(e) = displace() {
+                if let Err(e) = reposition_physicals_aside(virtual_display_id, &broke_mirror) {
                     tracing::warn!(
                         error = %e,
                         "could not displace the shielded physical off the vd origin — the \
@@ -2893,9 +2931,9 @@ mod macos {
                 let _ = crate::shield::hide();
                 // Undo the mirror-break (which also undoes the displace) — we
                 // return before `Self` exists, so Drop will never do it, and
-                // the ForAppOnly break would otherwise outlive this failed
-                // engage for the whole process lifetime: an un-mirrored,
-                // displaced, empty panel in front of the local user.
+                // the break would otherwise outlive this failed engage: an
+                // un-mirrored, displaced, empty panel in front of the local
+                // user.
                 remirror_onto_vd(virtual_display_id, &broke_mirror);
                 return Err(last_err
                     .unwrap_or_else(|| anyhow!("shield show failed"))
@@ -3110,11 +3148,8 @@ mod macos {
             }
 
             // Restore any vd→physical mirror `install` broke, so the built-in
-            // panel shows the desktop again between sessions. The un-mirror was
-            // `ConfigureForAppOnly` (process-scoped), so it only self-reverts on
-            // process EXIT — a clean disconnect keeps the process alive, so we
-            // must re-mirror explicitly here or the built-in is left a separate,
-            // empty extended desktop.
+            // panel shows the desktop again between sessions. Without it the built-in
+            // is left a separate, empty extended desktop.
             remirror_onto_vd(super::current_id(self.virtual_id), &self.broke_mirror);
 
             // In keep-physical-main mode `install` never moved the arrangement,
@@ -3569,6 +3604,96 @@ mod tests {
                 px == Some(u64::from(2 * (w / scale)))
             );
         }
+    }
+
+    #[test]
+    fn mirror_spec_round_trips_and_rejects_malformed_input() {
+        let mirrors = vec![(1, 9), (3, 0)];
+        assert_eq!(mirror_spec(&mirrors), "1:9,3:0");
+        assert_eq!(parse_mirror_spec("1:9,3:0"), Some(mirrors));
+        for bad in ["", "1", "1:", "1:9,", "1:-1", "1:2:3"] {
+            assert_eq!(parse_mirror_spec(bad), None, "{bad:?}");
+        }
+    }
+
+    /// Not a test: the helper process `mirror_displays` starts when the caller
+    /// is a test binary. Does nothing unless asked to.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn mirror_helper() {
+        if let Ok(spec) = std::env::var(macos::TEST_MIRROR_ENV) {
+            std::process::exit(macos::run_mirror_helper(&spec));
+        }
+    }
+
+    /// Not a test: the helper process `arrange_displays` starts when the caller
+    /// is a test binary. Does nothing unless asked to.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn arrange_helper() {
+        if let Ok(spec) = std::env::var(macos::TEST_ARRANGE_ENV) {
+            let for_session =
+                std::env::var(macos::TEST_ARRANGE_FOR_SESSION_ENV).as_deref() == Ok("true");
+            std::process::exit(macos::run_arrange_helper(&spec, for_session));
+        }
+    }
+
+    /// Every mirror change macrdp makes, each followed by a re-mode: this
+    /// process must go on seeing the display's real size. Made in this
+    /// process, a mirror change froze it at the old one, and clicks landed in
+    /// the wrong place. Needs a built-in panel that is on (lid open), and
+    /// rearranges the displays, so run it only on a Mac nobody is connected to:
+    /// `cargo test mirror_changes_keep_the_view_live -- --ignored --nocapture`
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "creates a real virtual display and re-mirrors the built-in panel"]
+    fn mirror_changes_keep_the_view_live() {
+        use core_graphics::display::CGDisplay;
+        let settle = || std::thread::sleep(std::time::Duration::from_millis(700));
+        let panel = online_display_ids()
+            .into_iter()
+            .find(|&id| CGDisplay::new(id).is_builtin())
+            .expect("a built-in panel that is on");
+        let mut vd = VirtualDisplay::new(2304, 1426, 60, true, 2).unwrap();
+        let id = vd.display_id();
+        settle();
+        let mut check = |what: &str| {
+            for (w, h) in [(3456, 2168), (2304, 1426)] {
+                vd.resize(w, h, 2)
+                    .unwrap_or_else(|e| panic!("{what}: {w}x{h}: {e:#}"));
+                let size = CGDisplay::new(id).bounds().size;
+                let want = (f64::from(w / 2), f64::from(h / 2));
+                assert_eq!((size.width, size.height), want, "{what}");
+            }
+        };
+        let mirrors = |id: u32| CGDisplay::new(id).mirrors_display();
+        for round in 0..2 {
+            macos::remirror_onto_vd(id, &[panel]);
+            settle();
+            assert_eq!(mirrors(panel), id, "round {round}");
+            check("the panel mirrors the virtual display");
+            // What the shield does when a client connects.
+            macos::mirror_displays(&[(panel, 0)]).unwrap();
+            macos::wait_until_unmirrored(panel);
+            macos::reposition_physicals_aside(id, &[panel]).unwrap();
+            settle();
+            check("shield up");
+            assert_eq!(
+                mirrors(panel),
+                0,
+                "a re-mode must not bring the mirror back"
+            );
+        }
+        // The lid making the virtual display a mirror of the panel.
+        macos::mirror_displays(&[(id, panel)]).unwrap();
+        settle();
+        assert_eq!(mirrors(id), panel);
+        macos::mirror_displays(&[(id, 0)]).unwrap();
+        macos::wait_until_unmirrored(id);
+        settle();
+        check("un-mirrored");
     }
 
     /// Not a test: the helper process `select_mode_out_of_process` starts

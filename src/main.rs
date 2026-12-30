@@ -2787,6 +2787,10 @@ fn main() -> Result<()> {
                 let for_session = argv.next().as_deref() == Some(virtual_display::FOR_SESSION_ARG);
                 std::process::exit(virtual_display::run_arrange_helper(&spec, for_session));
             }
+            Some(virtual_display::MIRROR_ARG) => {
+                let spec = argv.next().unwrap_or_default();
+                std::process::exit(virtual_display::run_mirror_helper(&spec));
+            }
             _ => {}
         }
     }
