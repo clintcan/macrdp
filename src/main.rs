@@ -2295,7 +2295,7 @@ async fn install_overlay<T>(
 #[allow(clippy::too_many_arguments)]
 fn spawn_primary_overlay_watcher<T: Send + 'static>(
     label: &'static str,
-    vd_id: u32,
+    vd: Arc<std::sync::Mutex<virtual_display::VirtualDisplay>>,
     tracker: capture::SessionTracker,
     slot: Arc<std::sync::Mutex<Option<T>>>,
     install: fn(u32) -> Result<T>,
@@ -2319,6 +2319,7 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
     // guard was installed. None: nothing to undo.
     on_flap: Option<fn()>,
 ) {
+    let vd_id = vd.lock().unwrap_or_else(|e| e.into_inner()).display_id();
     tokio::spawn(async move {
         use std::sync::atomic::Ordering;
         use std::time::{Duration, Instant};
@@ -2522,8 +2523,14 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                         // macOS draws the lock screen on the main display, and
                         // the lock below must land where it can be seen. After
                         // the drop, which may have set a mirror of its own.
-                        // Without an overlay, mirror_watch does this.
-                        virtual_display::restore_unmirrored(vd_id);
+                        // Without an overlay, or with a client connecting
+                        // again already, mirror_watch does this.
+                        let (vd, sessions) = (Arc::clone(&vd), tracker.clone());
+                        tokio::task::spawn_blocking(move || {
+                            mirror_watch::restore_if_idle(&vd, &sessions);
+                        })
+                        .await
+                        .ok();
 
                         // #168: on --detach-primary, macOS 26.x can't re-enable
                         // the physical panel in-process — only process exit
@@ -4097,15 +4104,14 @@ async fn async_main() -> Result<()> {
         warn!("--auto-unlock has no effect under --skip-auth; ignoring");
     }
     if args.detach_primary {
-        let vd_id = virtual_display
-            .as_ref()
-            .expect("checked above when --detach-primary")
-            .lock()
-            .expect("virtual display mutex poisoned")
-            .display_id();
+        let vd = Arc::clone(
+            virtual_display
+                .as_ref()
+                .expect("checked above when --detach-primary"),
+        );
         spawn_primary_overlay_watcher(
             "detach",
-            vd_id,
+            vd,
             session_tracker.clone(),
             detached_primary.clone(),
             virtual_display::DetachedPrimary::install,
@@ -4117,15 +4123,14 @@ async fn async_main() -> Result<()> {
             None,
         );
     } else if args.capture_primary {
-        let vd_id = virtual_display
-            .as_ref()
-            .expect("checked above when --capture-primary")
-            .lock()
-            .expect("virtual display mutex poisoned")
-            .display_id();
+        let vd = Arc::clone(
+            virtual_display
+                .as_ref()
+                .expect("checked above when --capture-primary"),
+        );
         spawn_primary_overlay_watcher(
             "capture",
-            vd_id,
+            vd,
             session_tracker.clone(),
             captured_primary.clone(),
             virtual_display::CapturedPrimary::install,
@@ -4137,15 +4142,14 @@ async fn async_main() -> Result<()> {
             None,
         );
     } else if args.shield_primary {
-        let vd_id = virtual_display
-            .as_ref()
-            .expect("checked above when --shield-primary")
-            .lock()
-            .expect("virtual display mutex poisoned")
-            .display_id();
+        let vd = Arc::clone(
+            virtual_display
+                .as_ref()
+                .expect("checked above when --shield-primary"),
+        );
         spawn_primary_overlay_watcher(
             "shield",
-            vd_id,
+            vd,
             session_tracker.clone(),
             shielded_primary.clone(),
             virtual_display::ShieldedPrimary::install,
@@ -4165,19 +4169,18 @@ async fn async_main() -> Result<()> {
         // the main display back on disconnect (src/main_display.rs; the session
         // arrangement itself happens when its displays are set up). Lock and
         // auto-unlock stay headless-only.
-        let vd_id = virtual_display
-            .as_ref()
-            .expect("checked: --virtual-display")
-            .lock()
-            .expect("virtual display mutex poisoned")
-            .display_id();
+        let vd = Arc::clone(
+            virtual_display
+                .as_ref()
+                .expect("checked: --virtual-display"),
+        );
         fn no_overlay(_vd_id: u32) -> Result<()> {
             Ok(())
         }
         if args.main_display_while_connected {
             spawn_primary_overlay_watcher(
                 "windows",
-                vd_id,
+                vd,
                 session_tracker.clone(),
                 Arc::new(std::sync::Mutex::new(None::<main_display::Guard>)),
                 main_display::Guard::install,
@@ -4194,7 +4197,7 @@ async fn async_main() -> Result<()> {
         } else {
             spawn_primary_overlay_watcher(
                 "windows",
-                vd_id,
+                vd,
                 session_tracker.clone(),
                 Arc::new(std::sync::Mutex::new(None::<()>)),
                 no_overlay,
@@ -4557,8 +4560,6 @@ async fn async_main() -> Result<()> {
         // disconnect so the local Mac mouse isn't stranded.
         warp_cursor_home: virtual_display.is_some(),
         cursor_scale: args.cursor_scale,
-        // Only attach the tracker when the watchdog needs it. Saves
-        // a useless atomic increment/decrement per session otherwise.
         // Every --virtual-display mode counts sessions: for its overlay or
         // windows watcher if it has one, and for mirror_watch.
         session_tracker: args.virtual_display.then(|| session_tracker.clone()),
