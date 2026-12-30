@@ -4089,7 +4089,16 @@ async fn async_main() -> Result<()> {
             args.shield_primary && virtual_display::shield_keeps_physical_main(),
         );
         if args.shield_primary {
-            mirror_watch::spawn_shield_watch(shielded_primary.clone());
+            mirror_watch::spawn_cover_watch(shielded_primary.clone(), |shield| {
+                let late = shield.late_cover();
+                move || late.cover()
+            });
+        }
+        if args.capture_primary {
+            mirror_watch::spawn_cover_watch(captured_primary.clone(), |captured| {
+                let cover = captured.cover();
+                move || cover.cover()
+            });
         }
     }
 
