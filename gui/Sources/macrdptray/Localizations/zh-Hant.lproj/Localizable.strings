@@ -317,3 +317,5 @@
 "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "螢幕靜止時，以無損方式重新傳送文字和介面細節，使其清晰而不模糊。僅限 H.264；僅限單一顯示器的工作階段。";
 "Only while an app records" = "僅在有 App 錄音時";
 "Turns the client’s microphone, and its “in use” light, on when a Mac app starts recording from “macrdp Microphone”, and off 5 seconds after the last one stops. The first moment of speech can be cut while it opens." = "當 Mac 上的 App 開始從「macrdp Microphone」錄音時開啟用戶端的麥克風（及其「使用中」指示燈），最後一個 App 停止 5 秒後關閉。麥克風開啟期間，開頭的語音可能會被截掉。";
+"Only while an app watches" = "僅在有 App 使用時";
+"Turns the client’s camera, and its light, on when a Mac app starts using “macrdp Camera”, and off 5 seconds after the last one stops. Apps see a test pattern for about a second while it starts. Needs the macrdp Camera from this version (Enable macrdp Camera… updates it)." = "當 Mac 上的 App 開始使用「macrdp Camera」時開啟用戶端的攝影機（及其指示燈），最後一個 App 停止 5 秒後關閉。攝影機啟動期間，App 會看到約 1 秒的測試圖案。需要此版本的 macrdp Camera（可透過「啟用 macrdp Camera…」更新）。";

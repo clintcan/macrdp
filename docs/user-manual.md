@@ -309,6 +309,11 @@ Notes:
   speech can be cut while the client opens its microphone.
 - **Webcam**: after **Enable macrdp Camera…**, macOS asks you to allow it: **System Settings ›
   Privacy & Security**, "System software from … was blocked", **Allow**.
+  **Only while an app watches** (under Camera redirection) turns the client's camera, and its
+  light, on only while a Mac app uses "macrdp Camera", and off 5 seconds after the last one
+  stops. Apps see a test pattern for about a second while it starts. It needs the macrdp Camera
+  from the same macrdp version: after updating macrdp, choose **Enable macrdp Camera…** again
+  (and restart the Mac if the old camera stays in use).
 - **Smart card**: macOS only loads the handler when a particular USB device is plugged in, so an
   unattended Mac needs one left attached. See [Smart-card redirection](smart-card-redirection.md).
 - **USB**: experimental; mass storage and game controllers work. For a webcam, use the camera

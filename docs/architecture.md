@@ -282,6 +282,10 @@ src/camera/       Camera redirection (MS-RDPECAM) — presents the CLIENT's webc
                   SampleResponse pull loop) lives in the vendored ironrdp-server
                   (src/rdcamera.rs, divergence 19). The virtual camera itself is a
                   separate process: gui/Sources/macrdpcamera (see the gui note above).
+                  on_demand.rs (--camera-on-demand) takes the cameras the client
+                  announces and opens their channels only while the extension
+                  reports an app watching, closing them 5 s after; its decisions
+                  are src/on_demand.rs, shared with the microphone's.
 src/audin/        Microphone redirection (MS-RDPEAI) — presents the CLIENT's mic as a
   mod.rs          real macOS input device (--enable-microphone-redirection,
   shm_sink.rs     EXPERIMENTAL, opt-in, default OFF). mod.rs is the MacAudin factory

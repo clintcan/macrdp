@@ -47,6 +47,7 @@ mod main_display;
 mod monitor_layout;
 mod multi_monitor;
 mod multitransport;
+mod on_demand;
 #[cfg(any(target_os = "macos", test))]
 mod permissions;
 mod proxy_v2;
@@ -762,6 +763,17 @@ struct Args {
     /// docs/camera-extension-setup.md.
     #[arg(long)]
     enable_camera_redirection: bool,
+
+    /// Opt-in (default OFF), with --enable-camera-redirection. Open the
+    /// client's camera only while a Mac app watches "macrdp Camera", and close
+    /// it 5 s after the last one stops; without it the client streams its
+    /// camera (light on) for the whole session. An app sees the extension's test
+    /// pattern for about a second while the client starts its camera. Needs the
+    /// camera extension from this release or later (one that reports how many
+    /// apps watch); with an older one the camera opens at once, with a warning.
+    /// Ignored, with a warning, without --enable-camera-redirection.
+    #[arg(long)]
+    camera_on_demand: bool,
 
     /// EXPERIMENTAL, opt-in (default OFF). Microphone / audio-input redirection
     /// (MS-RDPEAI, the `AUDIO_INPUT` DVC) — the client redirects its MICROPHONE (a
@@ -3016,6 +3028,9 @@ fn args_from_config_with_notes(path: &Path) -> Result<(Args, Vec<String>)> {
     if on("ENABLE_CAMERA_REDIRECTION", false) {
         argv.push("--enable-camera-redirection".into());
     }
+    if on("CAMERA_ON_DEMAND", false) {
+        argv.push("--camera-on-demand".into());
+    }
     if on("ENABLE_MICROPHONE_REDIRECTION", false) {
         argv.push("--enable-microphone-redirection".into());
     }
@@ -3370,6 +3385,7 @@ const CONFIG_KEYS: &[&str] = &[
     "BLANK_RECOVERY_REACTIVATE",
     "BLANK_RECOVERY_RETRY_MS",
     "CAMERA_DUMP",
+    "CAMERA_ON_DEMAND",
     "CAPTURE_NV12",
     "CAPTURE_PRIMARY",
     "CONN_GUARD",
@@ -4762,9 +4778,17 @@ async fn async_main() -> Result<()> {
     // gate. Installs the MS-RDPECAM enumeration processor that advertises
     // RDCamera_Device_Enumerator and logs the client's camera announcement. Ships
     // inert when the flag is off.
+    if args.camera_on_demand && !args.enable_camera_redirection {
+        warn!("--camera-on-demand has no effect without --enable-camera-redirection");
+    }
+    let camera_on_demand = (args.enable_camera_redirection && args.camera_on_demand)
+        .then(camera::on_demand::CameraOnDemand::new);
     let camera_factory: Option<Box<dyn ironrdp_server::RdCameraServerFactory>> =
         if args.enable_camera_redirection {
-            Some(Box::new(camera::MacCamera::new()))
+            Some(Box::new(match &camera_on_demand {
+                Some(on_demand) => camera::MacCamera::with_on_demand(on_demand.clone()),
+                None => camera::MacCamera::new(),
+            }))
         } else {
             None
         };
@@ -4841,6 +4865,9 @@ async fn async_main() -> Result<()> {
     }
     if let Some(mic) = &mic_on_demand {
         hooks.push(Box::new(mic.hook()));
+    }
+    if let Some(camera) = &camera_on_demand {
+        hooks.push(Box::new(camera.hook()));
     }
     // With --stats-endpoint, clear the per-session stats when a connection ends.
     if let Some(stats) = stats::global() {
@@ -4930,6 +4957,9 @@ async fn async_main() -> Result<()> {
 
     if let Some(mic) = &mic_on_demand {
         mic.start(server.event_sender().clone());
+    }
+    if let Some(camera) = &camera_on_demand {
+        camera.start(server.event_sender().clone());
     }
 
     // The server samples the kernel's smoothed TCP RTT for each accepted

@@ -40,6 +40,14 @@ private let kHeight: Int32 = 720
 // the extension forwards to the source with NO conversion. CMIO does not transcode,
 // so the advertised stream format MUST equal the format of the buffers sent.
 private let kPixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+
+// How many apps watch the source stream, as a string (`"0"`, `"1"`, …): a
+// read-only custom device property macrdp polls to open the client's camera
+// only while an app watches (`--camera-on-demand`; `src/camera/feed.rs`,
+// `viewers`). The device's own "running somewhere" can't say this, because
+// macrdp feeding the sink counts as running. Selector `mvwr`, global scope,
+// main element.
+private let kViewersProperty = CMIOExtensionProperty(rawValue: "4cc_mvwr_glob_0000")
 private let logger = OSLog(subsystem: "com.clintcan.macrdp.camera", category: "extension")
 
 
@@ -160,7 +168,16 @@ final class MacrdpCameraDeviceSource: NSObject, CMIOExtensionDeviceSource {
     }
 
     var availableProperties: Set<CMIOExtensionProperty> {
-        [.deviceTransportType, .deviceModel]
+        [.deviceTransportType, .deviceModel, kViewersProperty]
+    }
+
+    private func viewersState() -> CMIOExtensionPropertyState<AnyObject> {
+        CMIOExtensionPropertyState(value: String(_streamingCounter) as NSString)
+    }
+
+    // Tell clients the count changed, so a cached value isn't read.
+    private func notifyViewers() {
+        device.notifyPropertiesChanged([kViewersProperty: viewersState()])
     }
 
     func deviceProperties(forProperties properties: Set<CMIOExtensionProperty>) throws
@@ -173,6 +190,9 @@ final class MacrdpCameraDeviceSource: NSObject, CMIOExtensionDeviceSource {
         if properties.contains(.deviceModel) {
             props.model = "macrdp Camera"
         }
+        if properties.contains(kViewersProperty) {
+            props.setPropertyState(viewersState(), forProperty: kViewersProperty)
+        }
         return props
     }
 
@@ -183,6 +203,7 @@ final class MacrdpCameraDeviceSource: NSObject, CMIOExtensionDeviceSource {
     func startStreaming() {
         guard _bufferPool != nil else { return }
         _streamingCounter += 1
+        notifyViewers()
         if _timer != nil { return }
         let timer = DispatchSource.makeTimerSource(flags: .strict, queue: _timerQueue)
         timer.schedule(
@@ -202,6 +223,7 @@ final class MacrdpCameraDeviceSource: NSObject, CMIOExtensionDeviceSource {
             _timer = nil
             os_log(.info, log: logger, "streaming stopped")
         }
+        notifyViewers()
     }
 
     // MARK: sink (producer → source) — Phase 3b

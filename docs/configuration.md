@@ -235,6 +235,16 @@ packaging side, see [../packaging/README.md](../packaging/README.md).
                           to $TMPDIR and logs average luma; off by default.
                           macOS-only. See
                           [camera-extension-setup.md](camera-extension-setup.md).
+--camera-on-demand        EXPERIMENTAL, with --enable-camera-redirection (config
+                          `CAMERA_ON_DEMAND=1`, or the controller's "Only while an
+                          app watches"). Open the client's camera only while a Mac
+                          app watches "macrdp Camera", and close it 5 s after the
+                          last one stops; without it the client's camera, and its
+                          light, stay on for the whole session. Apps see the
+                          extension's test pattern for about a second while the
+                          client starts its camera. Needs the camera extension from
+                          this release (Enable macrdp Camera… updates it); with an
+                          older one the camera opens at once, with a warning.
 --enable-microphone-redirection  EXPERIMENTAL. Let the connecting client redirect
                           its MICROPHONE; macrdp presents it as a real macOS input
                           device — "macrdp Microphone" appears in System Settings →

@@ -317,3 +317,5 @@
 "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "画面が静止しているとき、文字やインターフェイスの細部を圧縮せずに送り直し、ぼやけずにくっきり表示します。H.264 のみ。モニター 1 台のセッションのみ。";
 "Only while an app records" = "アプリが録音しているときだけ";
 "Turns the client’s microphone, and its “in use” light, on when a Mac app starts recording from “macrdp Microphone”, and off 5 seconds after the last one stops. The first moment of speech can be cut while it opens." = "Mac のアプリが「macrdp Microphone」から録音を始めるとクライアントのマイク（と「使用中」ランプ）をオンにし、最後のアプリが止めてから 5 秒後にオフにします。マイクが開くまでの間、話し始めが途切れることがあります。";
+"Only while an app watches" = "アプリが使用しているときだけ";
+"Turns the client’s camera, and its light, on when a Mac app starts using “macrdp Camera”, and off 5 seconds after the last one stops. Apps see a test pattern for about a second while it starts. Needs the macrdp Camera from this version (Enable macrdp Camera… updates it)." = "Mac のアプリが「macrdp Camera」を使い始めるとクライアントのカメラ（とランプ）をオンにし、最後のアプリが止めてから 5 秒後にオフにします。カメラが起動するまでの約 1 秒間、アプリにはテストパターンが表示されます。このバージョンの macrdp Camera が必要です（「macrdp Camera を有効にする…」で更新できます）。";

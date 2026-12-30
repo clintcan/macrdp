@@ -552,6 +552,11 @@ private struct RedirectionTab: View {
             }
             Section(L("Camera")) {
                 Toggle(L("Camera redirection"), isOn: model.boolBinding("ENABLE_CAMERA_REDIRECTION"))
+                Toggle(L("Only while an app watches"), isOn: model.boolBinding("CAMERA_ON_DEMAND"))
+                    .disabled(!model.bool("ENABLE_CAMERA_REDIRECTION"))
+                Text(L("Turns the client’s camera, and its light, on when a Mac app starts using “macrdp Camera”, and off 5 seconds after the last one stops. Apps see a test pattern for about a second while it starts. Needs the macrdp Camera from this version (Enable macrdp Camera… updates it)."))
+                    .font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Button(L("Enable macrdp Camera…")) { model.controller.enableCameraRedirection() }
                 Text(L("Presents the client's webcam as a “macrdp Camera” in Photo Booth / Zoom / FaceTime. The system extension must be enabled once."))
                     .font(.caption).foregroundColor(.secondary)

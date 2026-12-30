@@ -120,6 +120,19 @@ frames and then once a minute (every ~90 frames with `RUST_LOG=macrdp::camera=de
 `dropped_full=0` with `enqueued` climbing means the extension is draining (working);
 `enqueued` frozen at the queue capacity means it is **not**.
 
+## The viewer count (`--camera-on-demand`)
+
+The device publishes a read-only custom property, selector `mvwr` (global scope, main
+element; `CMIOExtensionProperty(rawValue: "4cc_mvwr_glob_0000")` in
+`gui/Sources/macrdpcamera/main.swift`): how many apps consume the **source** stream, as a
+string (`"0"`, `"1"`, …), with a `notifyPropertiesChanged` on every change.
+`src/camera/feed.rs::viewers` reads it with the same CFString reader as the device UID.
+macrdp's own sink producer doesn't count, which is why this exists: the device's
+"running somewhere" is true whenever macrdp feeds the sink. An extension without the
+property reads as `None`, and `--camera-on-demand` then opens the camera at once.
+**Not yet checked on a real install** (string-valued custom property as the reader
+expects; verify with Photo Booth that the count goes 0 → 1 → 0).
+
 ## Dev iteration & teardown
 
 - **Replacing a running extension usually needs a reboot** (a running, in-use camera
