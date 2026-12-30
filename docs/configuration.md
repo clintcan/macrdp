@@ -452,6 +452,40 @@ ESTABLISHED_MIN_QOE, ESTABLISHED_MAX_WAIT_MS, ESTABLISHED_WALL_REPORTS}` — tol
 brief zero-EDR windows a healthy client produces mid-session; see the blank-recovery
 notes in `docs/known-quirks.md` for the full story and the tuning history.
 
+## Per-monitor scaling
+
+Enable **Use all of the client's monitors** and **Scale each remote monitor** in
+Display, or set `VIRTUAL_DISPLAY=1`, `MULTI_MONITOR=1` and `ENABLE_MONITOR_SCALE=1`.
+The default remains 100% for multi-monitor sessions. The equivalent command-line
+option is `--monitor-scale auto` or `--monitor-scale PROFILE` with `--multi-monitor`.
+
+RDP can carry scale factors at connection time. The pinned IronRDP acceptor
+currently exposes initial monitor rectangles without those individual scales.
+A fallback profile can fill that gap until a Display Control update arrives.
+For example, for two
+top-aligned displays with the primary on the left, enter this fallback layout
+
+```ini
+MONITOR_SCALE_PROFILE=1920x1080:0:0@125,2560x1440:1920:0@150
+```
+
+Each entry gives pixel width and height, left and top in pixels relative to the
+primary (negative to the left or above), and a whole percentage from 100 to
+200. Look for `multi-monitor UI scale` in the server log for the rectangle keys.
+A profile applies only if all the rectangles match, in any order. Leave it
+empty for client updates only. A valid display-control update takes priority,
+including 100%. Unsupported scales above 200% use 100%.
+
+macrdp keeps the original pixel resolution on the network. Scaling uses
+additional GPU memory for Retina backing surfaces. Each scaled display requests
+a 2x backing. macOS can choose another mode depending on the display density.
+macrdp checks the resulting point size and tries a 1x backing if the Retina
+mode would move an edge. Text can be softer at 1x. A monitor at 100% uses its
+native size. Single-monitor connections keep the existing HiDPI setting.
+If the point layout would
+overlap, has disconnected edges or needs a side outside 200–4096 points,
+macrdp falls back to the original layout. The built-in panel keeps its scale.
+
 ## Headless mode
 
 `--virtual-display --width W --height H` allocates a headless display via undocumented `CGVirtualDisplay*` private API and serves it over RDP instead of mirroring the Mac's panel. Behaves like plugging in an external monitor — the remote session gets its own desktop at the requested resolution, and you keep using the Mac locally as normal. Add `--make-primary` to give the virtual display the menu bar so new app windows open there.

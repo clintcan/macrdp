@@ -1,7 +1,12 @@
 "%@ MB (%@% of RAM)" = "%@ MB（占总内存的 %@%）";
 "%@ Mbps (ceiling %@)" = "%@ Mbps（上限 %@）";
 "%@ of 3 complete" = "已完成 %@ / 3";
-"A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display. Multi-monitor sessions run at 1x; with a HiDPI virtual display, one-monitor Retina clients still get a 2x desktop." = "在 mstsc 或 Windows App 中启用多显示器后，每台客户端显示器对应一块虚拟屏。多屏会话使用 1 倍缩放。虚拟屏启用 HiDPI 时，单屏视网膜客户端仍可使用 2 倍缩放。";
+"A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display." = "在 mstsc 或 Windows App 中启用多显示器后，每台客户端显示器对应一块虚拟屏。";
+"Scale each remote monitor" = "分别缩放每块远程屏幕";
+"Follow client scale updates. Use the saved percentages only for a matching layout when the client omits them." = "跟随客户端的缩放比例。仅在客户端未提供比例且布局匹配时使用已保存的值。";
+"Invalid layout. Include the primary at 0:0 and at least one more monitor." = "布局无效。需要位于 0:0 的主屏幕和至少一块其他屏幕。";
+"Fallback layout" = "备用布局";
+"Leave blank for automatic scaling or enter widthxheight:X:Y@percent (100–200) for each monitor." = "留空可自动缩放，或按 宽x高:X:Y@百分比（100–200）输入每块屏幕的信息。";
 "AAC audio" = "AAC 音频";
 "About macrdp" = "关于 macrdp";
 "Accept connections from a local relay" = "接受本机中继转发的连接";

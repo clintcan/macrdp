@@ -481,27 +481,23 @@ mod macos {
     static DETACH_REENABLE_FAILED: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
 
-    /// Display id of the HiDPI virtual display (0 = none). The capture path
-    /// needs the display's backing pixel size, and `CGDisplayCopyDisplayMode`
-    /// returns nothing for a virtual display, so the scale is recorded here
-    /// when the display is created. Process-global because there is at most
-    /// one macrdp virtual display per process.
-    static HIDPI_DISPLAY_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    // CGDisplayCopyDisplayMode can return nothing for virtual displays.
+    // Keep the backing density for each live virtual display.
+    static HIDPI_DISPLAYS: std::sync::Mutex<std::collections::BTreeSet<u32>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-    /// Whether `display_id` is macrdp's virtual display running HiDPI (2×
-    /// pixels per point) via `--virtual-display-hidpi`.
     pub fn is_hidpi_virtual_display(display_id: u32) -> bool {
-        display_id != 0 && HIDPI_DISPLAY_ID.load(std::sync::atomic::Ordering::Relaxed) == display_id
+        HIDPI_DISPLAYS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&display_id)
     }
 
-    /// Drops `display_id` from the HiDPI registry (it was replaced).
     fn forget_scale(display_id: u32) {
-        let _ = HIDPI_DISPLAY_ID.compare_exchange(
-            display_id,
-            0,
-            std::sync::atomic::Ordering::Relaxed,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        HIDPI_DISPLAYS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&display_id);
     }
 
     /// First argument that turns the binary into a one-shot helper: select
@@ -805,7 +801,7 @@ mod macos {
         size_pts: (f64, f64),
         /// Created HiDPI (`--virtual-display-hidpi`): every mode is applied
         /// with `hiDPI=1` and only the point size changes. Whether macOS
-        /// actually chose the scaled mode is recorded in `HIDPI_DISPLAY_ID`,
+        /// actually chose the scaled mode is recorded in `HIDPI_DISPLAYS`,
         /// which the capture path reads.
         hidpi: bool,
         /// Session pixels per UI point: 2 for a Retina client (the UI is laid
@@ -914,6 +910,16 @@ mod macos {
         let doubled = (mode.0.checked_mul(2)?, mode.1.checked_mul(2)?);
         let half = (mode.0.div_ceil(2), mode.1.div_ceil(2));
         (hidpi && bounds == doubled && half.0 > 0 && half.1 > 0).then_some(half)
+    }
+
+    impl Drop for VirtualDisplay {
+        fn drop(&mut self) {
+            // recreate() already unregistered the released handle. Its
+            // replacement may have obtained the very same display id.
+            if self.handle.is_some() {
+                forget_scale(self.display_id);
+            }
+        }
     }
 
     impl VirtualDisplay {
@@ -1092,15 +1098,13 @@ mod macos {
                 && points_w == mode_w
                 && self.pixel_width().is_none_or(|px| px == 2 * points_w);
             if scaled {
-                HIDPI_DISPLAY_ID.store(self.display_id, std::sync::atomic::Ordering::Relaxed);
+                HIDPI_DISPLAYS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(self.display_id);
                 return;
             }
-            let _ = HIDPI_DISPLAY_ID.compare_exchange(
-                self.display_id,
-                0,
-                std::sync::atomic::Ordering::Relaxed,
-                std::sync::atomic::Ordering::Relaxed,
-            );
+            forget_scale(self.display_id);
             if self.hidpi && !one_to_one_by_choice {
                 tracing::warn!(
                     requested_points = ?(mode_w, self.size_pts.1),
@@ -1234,6 +1238,78 @@ mod macos {
             )?;
             self.mode_px = (0, 0);
             super::record_id_change(before, self.display_id);
+            Ok(())
+        }
+
+        /// A live CGVirtualDisplay cannot switch safely between 1x and
+        /// Retina. Build the replacement before releasing its predecessor.
+        /// Bit 31 is unused by both main and extra serials (at most 16
+        /// monitors). Switching back restores the original identity.
+        fn replace_density(
+            &mut self,
+            width: u32,
+            height: u32,
+            ui_scale: u32,
+            hidpi: bool,
+        ) -> Result<()> {
+            let alternate = 1 << 31;
+            let next = Self::new_with_identity(
+                width,
+                height,
+                self.refresh_hz,
+                hidpi,
+                ui_scale,
+                self.serial ^ alternate,
+                self.product.map(|p| p ^ alternate),
+            )?;
+            if self.product.is_none() {
+                super::record_id_change(self.display_id, next.display_id);
+                super::DISPLAY_SERIAL.store(next.serial, std::sync::atomic::Ordering::Relaxed);
+            }
+            *self = next;
+            Ok(())
+        }
+
+        /// Only an opted-in multi-monitor session supplies a point mode.
+        /// For a single monitor the caller restores its original HiDPI policy.
+        pub fn sync_mode(
+            &mut self,
+            size: (u32, u32),
+            ui_scale: u32,
+            density: Option<bool>,
+            points: bool,
+        ) -> Result<()> {
+            let (w, h) = size;
+            if let Some(hidpi) = density.filter(|&d| d != self.hidpi) {
+                self.replace_density(w, h, ui_scale, hidpi)?;
+            } else if self.mode_px() != size || self.ui_scale() != ui_scale {
+                self.resize(w, h, ui_scale)?;
+            }
+            if density.is_some() && (points || !self.hidpi) {
+                self.refresh_bounds();
+                let expected = (f64::from(w), f64::from(h));
+                // The density band varies by Mac and OS. Inspect CG bounds
+                // rather than rejecting a 4388-pixel backing that works on
+                // some systems. A doubled 1:1 duplicate would move the seam.
+                if self.hidpi && self.size_pts() != expected {
+                    tracing::warn!(?size, actual=?self.size_pts(), "Retina mode changed the point size; using a 1x backing");
+                    self.replace_density(w, h, 1, false)?;
+                    self.refresh_bounds();
+                }
+                if self.size_pts() != expected && !self.hidpi {
+                    // A new non-Retina display can start on a remembered
+                    // half-size mode, even though mode_px is already set.
+                    self.resize(w, h, 1)?;
+                    self.refresh_bounds();
+                }
+                if self.size_pts() != expected {
+                    return Err(anyhow!(
+                        "virtual display size {:?} differs from requested points {:?}",
+                        self.size_pts(),
+                        size
+                    ));
+                }
+            }
             Ok(())
         }
 
@@ -2923,6 +2999,15 @@ mod stub {
         pub fn recreate(&mut self) -> Result<()> {
             Err(anyhow!("virtual display is macOS-only"))
         }
+        pub fn sync_mode(
+            &mut self,
+            _size: (u32, u32),
+            _ui_scale: u32,
+            _density: Option<bool>,
+            _points: bool,
+        ) -> Result<()> {
+            Err(anyhow!("virtual display is macOS-only"))
+        }
         pub fn refresh_bounds(&mut self) {}
         pub fn origin_pts(&self) -> (f64, f64) {
             (0.0, 0.0)
@@ -3089,7 +3174,56 @@ mod tests {
     /// Live check of the HiDPI re-mode rules against the real WindowServer.
     /// Creates (and destroys) a virtual display under a test-only identity,
     /// so it can't disturb a running macrdp:
-    ///   cargo test --release hidpi_switching_live -- --ignored --nocapture
+    ///   cargo test monitor_scale_density_live -- --ignored --nocapture
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "creates a real virtual display"]
+    fn monitor_scale_density_live() {
+        // Dedicated serial and product so a developer's server keeps its
+        // identity. Exercise 4K, fractional primary, 4K fallback, one screen.
+        let mut vd = VirtualDisplay::new_with_identity(
+            3840,
+            2160,
+            60,
+            false,
+            1,
+            0x4000_90d1,
+            Some(0x646d_6d31),
+        )
+        .unwrap();
+        let mut second = VirtualDisplay::new_with_identity(
+            1707,
+            1067,
+            60,
+            true,
+            1,
+            0x4000_90d2,
+            Some(0x646d_6d32),
+        )
+        .unwrap();
+        second.sync_mode((1707, 1067), 1, Some(true), true).unwrap();
+        let extra_id = second.display_id();
+        for (size, dense, points) in [
+            ((3840, 2160), false, false),
+            ((2194, 1234), true, true),
+            ((2560, 1440), true, true),
+            ((3840, 2160), false, true),
+            ((2194, 1234), true, true),
+            ((3840, 2160), false, false),
+        ] {
+            vd.sync_mode(size, 1, Some(dense), points).unwrap();
+            let actual = is_hidpi_virtual_display(vd.display_id());
+            eprintln!("points={:?} retina={actual} multi={points}", vd.size_pts());
+            assert_eq!(vd.size_pts(), (f64::from(size.0), f64::from(size.1)));
+            if !dense {
+                assert!(!actual);
+            }
+            assert_eq!(second.display_id(), extra_id);
+        }
+        drop(second);
+        assert!(!is_hidpi_virtual_display(extra_id));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "creates a real virtual display"]

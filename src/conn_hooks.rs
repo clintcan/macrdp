@@ -203,14 +203,20 @@ impl ConnectionHandler for DesktopScaleHook {
 /// (`ConnectionInfo::monitor_layout`, from acceptor divergence 8), or `None`
 /// for a single-monitor client, for the display to serve each monitor. Runs at
 /// `client_accepted`, before the display's `updates()`.
-pub struct MonitorLayoutHook(pub crate::multi_monitor::SessionLayout);
+pub struct MonitorLayoutHook(
+    pub crate::multi_monitor::SessionLayout,
+    pub Option<crate::monitor_scale::Policy>,
+);
 
 impl ConnectionHandler for MonitorLayoutHook {
     fn on_connection_info(&mut self, info: &ConnectionInfo) {
-        let layout = info
+        let mut layout = info
             .monitor_layout
             .as_deref()
             .and_then(crate::monitor_layout::Layout::from_client);
+        if let Some(initial) = &mut layout {
+            initial.scale(self.1.as_ref(), &[]);
+        }
         match &layout {
             Some(l) => tracing::info!(
                 monitors = l.monitors().len(),
@@ -389,6 +395,49 @@ mod tests {
         hooks.on_connection_info(&linux);
         assert_eq!(cell.klid.load(Ordering::SeqCst), 0x040C);
         assert!(!cell.mac_client.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn reconnect_rebuilds_the_profile_and_a_single_monitor_clears_it() {
+        use ironrdp_pdu::gcc::{Monitor, MonitorFlags};
+        let cell: crate::multi_monitor::SessionLayout = Arc::default();
+        let profile = "3840x2160:0:0@175,2560x1600:3840:235@150".parse().unwrap();
+        let mut hooks = ConnectionHooks::new(vec![Box::new(MonitorLayoutHook(
+            cell.clone(),
+            Some(profile),
+        ))]);
+        let mut multi = info(0x0409);
+        // A connection-wide hint cannot describe these two scales.
+        multi.desktop_scale_factor = Some(200);
+        multi.monitor_layout = Some(vec![
+            Monitor {
+                left: 3840,
+                top: 235,
+                right: 6399,
+                bottom: 1834,
+                flags: MonitorFlags::empty(),
+            },
+            Monitor {
+                left: 0,
+                top: 0,
+                right: 3839,
+                bottom: 2159,
+                flags: MonitorFlags::PRIMARY,
+            },
+        ]);
+        for _ in 0..2 {
+            hooks.on_connection_info(&multi);
+            let layout = cell.lock().unwrap().clone().unwrap();
+            let points = layout.point_monitors();
+            assert_eq!(
+                (points[0].width, points[0].height, points[0].x, points[0].y),
+                (1707, 1067, 2194, 58)
+            );
+            assert_eq!((points[1].width, points[1].height), (2194, 1234));
+            assert_eq!(layout.desktop(), (6400, 2160));
+            hooks.on_connection_info(&info(0x0409));
+            assert!(cell.lock().unwrap().is_none());
+        }
     }
 
     #[test]

@@ -60,6 +60,7 @@ pub struct Layout {
     /// The client's rectangles as it sent them, for the messages that carry
     /// them unchanged (Monitor Layout PDU, EGFX `RESET_GRAPHICS`).
     client: Vec<Monitor>,
+    points: Option<Vec<SessionMonitor>>,
 }
 
 impl Layout {
@@ -90,6 +91,7 @@ impl Layout {
             monitors,
             desktop,
             client: monitors_in.to_vec(),
+            points: None,
         })
     }
 
@@ -170,7 +172,7 @@ impl Layout {
     /// top-left lands at `anchor`, and `points_per_pixel` converts the
     /// client's pixels (0.5 on a 2x HiDPI display, 1.0 otherwise).
     pub fn display_origins(&self, anchor: (f64, f64), points_per_pixel: f64) -> Vec<(f64, f64)> {
-        self.monitors
+        self.point_monitors()
             .iter()
             .map(|m| {
                 (
@@ -179,6 +181,37 @@ impl Layout {
                 )
             })
             .collect()
+    }
+}
+
+impl Layout {
+    pub fn scale(
+        &mut self,
+        policy: Option<&crate::monitor_scale::Policy>,
+        reported: &[Option<u32>],
+    ) {
+        self.points = policy.map(|policy| {
+            policy
+                .resolve(self, reported)
+                .unwrap_or_else(|| self.monitors.clone())
+        });
+    }
+
+    pub fn point_monitors(&self) -> &[SessionMonitor] {
+        self.points.as_deref().unwrap_or(&self.monitors)
+    }
+
+    /// None leaves the original display policy intact. 100% uses a
+    /// native backing even alongside a fractional monitor.
+    pub fn density(&self, i: usize) -> Option<bool> {
+        self.points
+            .as_ref()
+            .map(|p| p[i].width != self.monitors[i].width || p[i].height != self.monitors[i].height)
+    }
+
+    #[cfg(test)]
+    pub fn scaled(&self) -> bool {
+        self.point_monitors() != self.monitors
     }
 }
 
@@ -208,6 +241,79 @@ mod tests {
             height,
             primary,
         }
+    }
+
+    #[test]
+    fn fractional_dpi_follows_geometry_not_the_order_on_the_wire() {
+        let p = mon(0, 0, 3840, 2160, true);
+        let r = mon(3840, 235, 2560, 1600, false);
+        let policy = "3840x2160:0:0@175,2560x1600:3840:235@150".parse().unwrap();
+        let mut l = Layout::from_client(&[r.clone(), p.clone()]).unwrap();
+        let pixels = l.clone();
+        l.scale(Some(&policy), &[]);
+        assert_eq!(l.monitors(), pixels.monitors());
+        assert_eq!(l.desktop(), (6400, 2160));
+        let [right, main] = l.point_monitors() else {
+            panic!()
+        };
+        assert_eq!((main.width, main.height), (2194, 1234));
+        assert_eq!((right.x, right.width, right.height), (2194, 1707, 1067));
+        assert_eq!(l.monitor_at(3839, 1100), 1);
+        assert_eq!(l.monitor_at(3840, 1100), 0);
+        let mut changed = l.clone();
+        changed.scale(Some(&policy), &[Some(125), None]);
+        assert_ne!(changed, l);
+        assert_eq!(changed.point_monitors()[0].width, 2048);
+        assert_eq!(changed.point_monitors()[1].width, 2194);
+        let mut reverse = Layout::from_client(&[p, r]).unwrap();
+        reverse.scale(Some(&policy), &[]);
+        assert_eq!(reverse.point_monitors()[0], *main);
+        reverse.scale(Some(&policy), &[Some(100), Some(100)]);
+        assert!(!reverse.scaled());
+    }
+
+    #[test]
+    fn a_different_layout_does_not_inherit_saved_dpi() {
+        let mut layout = Layout::from_client(&[
+            mon(0, 0, 3840, 2160, true),
+            mon(-2560, 235, 2560, 1600, false),
+        ])
+        .unwrap();
+        let policy = "3840x2160:0:0@175,2560x1600:3840:235@150".parse().unwrap();
+        layout.scale(Some(&policy), &[]);
+        assert!(!layout.scaled());
+        layout.scale(Some(&policy), &[Some(175), Some(150)]);
+        assert_eq!(layout.point_monitors()[0].x, 1707);
+        assert_eq!(layout.point_monitors()[1].x, 0);
+        layout.scale(None, &[Some(175), Some(150)]);
+        assert!(!layout.scaled());
+    }
+
+    #[test]
+    fn monitor_scale_profile_requires_a_complete_layout() {
+        for invalid in [
+            "",
+            "1920x1080:0:0@150",
+            "1920x1080:0:0@201,1920x1080:1920:0@125",
+            "1920x1080:0:0@125,2560x1440:0:0@150",
+            "1920x1080:0:0@150,1920x1080:0:0@150",
+        ] {
+            assert!(invalid.parse::<crate::monitor_scale::Policy>().is_err());
+        }
+        let auto = "auto".parse().unwrap();
+        let mut stacked = Layout::from_client(&[
+            mon(0, 0, 1920, 1080, true),
+            mon(0, -1440, 2560, 1440, false),
+        ])
+        .unwrap();
+        stacked.scale(Some(&auto), &[Some(150), Some(200)]);
+        assert_eq!(stacked.point_monitors()[0].y, 720);
+        assert_eq!(stacked.point_monitors()[0].width, 1280);
+        let mut gap =
+            Layout::from_client(&[mon(0, 0, 1920, 1080, true), mon(1930, 0, 1920, 1080, false)])
+                .unwrap();
+        gap.scale(Some(&auto), &[Some(150), Some(125)]);
+        assert!(!gap.scaled());
     }
 
     #[test]

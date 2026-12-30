@@ -1,7 +1,12 @@
 "%@ MB (%@% of RAM)" = "%@ MB（メモリ全体の %@%）";
 "%@ Mbps (ceiling %@)" = "%@ Mbps（上限 %@）";
 "%@ of 3 complete" = "3 項目中 %@ 項目完了";
-"A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display. Multi-monitor sessions run at 1x; with a HiDPI virtual display, one-monitor Retina clients still get a 2x desktop." = "mstsc や Windows App で複数画面を有効にすると、クライアントの各画面に仮想ディスプレイを 1 台ずつ割り当てます。複数画面では等倍、HiDPI 有効時に Retina 画面が 1 台なら 2 倍で表示します。";
+"A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display." = "mstsc や Windows App で複数画面を有効にすると、クライアントの各画面に仮想ディスプレイを 1 台ずつ割り当てます。";
+"Scale each remote monitor" = "リモート画面ごとに拡大率を設定";
+"Follow client scale updates. Use the saved percentages only for a matching layout when the client omits them." = "クライアントの拡大率に従います。指定がなく、配置が一致するときだけ保存済みの値を使います。";
+"Invalid layout. Include the primary at 0:0 and at least one more monitor." = "配置が無効です。0:0 の主画面と、ほかに 1 台以上の画面が必要です。";
+"Fallback layout" = "予備の配置";
+"Leave blank for automatic scaling or enter widthxheight:X:Y@percent (100–200) for each monitor." = "空欄なら自動。各画面を 幅x高さ:X:Y@拡大率（100～200）で指定します。";
 "AAC audio" = "AAC オーディオ";
 "About macrdp" = "macrdp について";
 "Accept connections from a local relay" = "この Mac の中継サービスからの接続を許可";

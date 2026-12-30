@@ -107,16 +107,14 @@ impl Relayout {
             .virtual_display
             .lock()
             .map_err(|_| anyhow!("virtual display mutex poisoned"))?;
-        let p = layout.monitors()[layout.primary()];
+        let p = layout.point_monitors()[layout.primary()];
         let size = (u32::from(p.width), u32::from(p.height));
         // At UI scale 1 (see capture::session_ui_scale): a HiDPI main display
         // last used at 2x for a one-monitor client has the same pixels at a
         // different scale.
         let ui_scale = crate::capture::session_ui_scale(true, vd.ui_scale());
-        if vd.mode_px() != size || vd.ui_scale() != ui_scale {
-            vd.resize(size.0, size.1, ui_scale)
-                .context("re-moding the main display")?;
-        }
+        vd.sync_mode(size, ui_scale, layout.density(layout.primary()), true)
+            .context("re-moding the main display")?;
         let mut extras = self
             .extra_displays
             .lock()
@@ -174,7 +172,8 @@ async fn open_streams(
             display_id = id,
             "multi-monitor: SCK listed the display; starting its capture"
         );
-        // Captured 1:1 at the monitor's own size: no scaling, no letterbox.
+        // Always deliver the original pixel rectangle. SCK resamples the
+        // backing surface when macOS uses a different point size.
         let config = SCStreamConfiguration::new()
             .with_width(u32::from(m.width))
             .with_height(u32::from(m.height))
