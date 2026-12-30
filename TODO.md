@@ -218,7 +218,8 @@ then delete; promote a parked item to *In flight* when work actually starts.
   camera a few seconds after the last app stops and starts it again on the next (StopStreams /
   StartStreams, or Deactivate / Activate if a client keeps its light on while merely activated:
   to check live on mstsc and Windows App). Needs a camera-extension update (one approval, a
-  reboot per test round) and a small change in our own camera code in the IronRDP fork.
+  reboot per test round) and a small change in our own camera code in the IronRDP fork. Drafted
+  as #470 (stacked on #466) with clintcan/IronRDP#16; the live checks above are still to do.
   1. **Mouse back/forward buttons.** IronRDP already advertises extended-mouse support and delivers
      `MouseButton::X1`/`X2`, but `input.rs` handles only left, right and middle, so the client's back
      and forward clicks go nowhere. Post them as macOS buttons 3 and 4 (other-mouse events with the
