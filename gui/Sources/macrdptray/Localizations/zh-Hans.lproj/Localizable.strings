@@ -291,7 +291,7 @@
 "macOS needs your approval for the camera extension. In System Settings → Privacy & Security, find the system software message for your developer and click Allow. Reconnect the client with webcam redirection enabled." = "macOS 需要你批准摄像头扩展。请前往“系统设置 → 隐私与安全性”，找到对应开发者的系统软件提示，点“允许”。在客户端开启摄像头重定向后重新连接。";
 "macrdp Camera enabled" = "已启用 macrdp Camera";
 "macrdp Settings" = "macrdp 设置";
-"macrdp now uses a more private connection to the smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once." = "macrdp 现已改用更注重隐私的方式连接智能卡驱动。请更新驱动以继续使用重定向的智能卡。macOS 会请求一次管理员授权。";
+"This version of macrdp comes with an updated smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once." = "此版本的 macrdp 附带了更新的智能卡驱动。请更新驱动以继续使用重定向的智能卡。macOS 会请求一次管理员授权。";
 "macrdp server app" = "macrdp 服务端应用";
 "macrdp uses your Mac account to verify RDP sign-ins. To start in the background, it stores your password in your login Keychain on this Mac only." = "macrdp 使用你的 Mac 账户验证 RDP 登录。为了在后台启动，它会将密码保存在登录钥匙串中。密码只保存在这台 Mac 上。";
 "macrdp will listen on all interfaces (0.0.0.0), so other devices on your network can connect. Access still requires TLS and your macOS account password — enable only on a network you trust." = "macrdp 将在所有网络接口（0.0.0.0）上监听，同一网络中的其他设备都可尝试连接。连接仍需 TLS 和你的 macOS 账户密码。请仅在可信网络上开启。";

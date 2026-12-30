@@ -291,7 +291,7 @@
 "macOS needs your approval for the camera extension. In System Settings → Privacy & Security, find the system software message for your developer and click Allow. Reconnect the client with webcam redirection enabled." = "カメラ機能拡張には承認が必要です。「システム設定 → プライバシーとセキュリティ」で該当する開発元のシステムソフトウェアに関するメッセージを探し、「許可」をクリックしてください。クライアントでカメラのリダイレクトを有効にして再接続してください。";
 "macrdp Camera enabled" = "macrdp Camera を有効にしました";
 "macrdp Settings" = "macrdp 設定";
-"macrdp now uses a more private connection to the smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once." = "macrdp とスマートカードドライバの通信でプライバシー保護が強化されました。カードのリダイレクトを引き続き使うにはドライバを更新してください。管理者の承認が 1 回必要です。";
+"This version of macrdp comes with an updated smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once." = "このバージョンの macrdp には更新されたスマートカードドライバが含まれています。カードのリダイレクトを引き続き使うにはドライバを更新してください。管理者の承認が 1 回必要です。";
 "macrdp server app" = "macrdp サーバアプリ";
 "macrdp uses your Mac account to verify RDP sign-ins. To start in the background, it stores your password in your login Keychain on this Mac only." = "macrdp は Mac のアカウントで RDP ログインを認証します。バックグラウンドで起動できるように、パスワードはこの Mac のログインキーチェーンにのみ保存されます。";
 "macrdp will listen on all interfaces (0.0.0.0), so other devices on your network can connect. Access still requires TLS and your macOS account password — enable only on a network you trust." = "macrdp はすべてのネットワークインターフェイス（0.0.0.0）で接続を待ち受け、同じネットワーク上のほかのデバイスからも接続できるようになります。接続には引き続き TLS と macOS のアカウントパスワードが必要です。信頼できるネットワークでのみ有効にしてください。";
