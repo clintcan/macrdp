@@ -92,7 +92,27 @@ enum ScreenshotRenderer {
             }
             print(file.path)
         }
+        do {
+            let file = out.appendingPathComponent("settings-display-lock.png")
+            try saveLockExample(controller: controller, to: file)
+            print(file.path)
+        } catch {
+            print(error)
+            return 1
+        }
         return 0
+    }
+
+    private static func saveLockExample(controller: AppController, to file: URL) throws {
+        // Separate sample so the original plain mode and the clean Apply
+        // state are visible in both manual illustrations.
+        var config = sample
+        config["PRIMARY_MODE"] = "detach"
+        config["MAIN_DISPLAY_WHILE_CONNECTED"] = "0"
+        config["LOCK_ON_DISCONNECT"] = "1"
+        let model = SettingsModel(controller: controller, sample: config)
+        model.section = .display
+        try save(SettingsView(model: model, height: 1260), to: file, dark: false)
     }
 }
 
@@ -132,11 +152,8 @@ extension ScreenshotRenderer {
                     try save(AboutView(loaded: true, pid: 42), to: output.appendingPathComponent("about-\(name).png"), dark: dark)
                 }
                 if active && name != "permissions" && !dark {
-                    // Display uses only the sample draft, with no account checks or subprocesses.
-                    let draft = SettingsModel(controller: controller, sample: sample)
-                    draft.section = .display
-                    try save(SettingsView(model: draft, height: 1040),
-                             to: output.appendingPathComponent("settings-display-\(choice.rawValue).png"), dark: dark)
+                    let file = output.appendingPathComponent("settings-display-\(choice.rawValue).png")
+                    try saveLockExample(controller: controller, to: file)
                 }
             }
         } catch {

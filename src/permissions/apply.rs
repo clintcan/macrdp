@@ -78,11 +78,18 @@ impl ActivityHook {
         if !activity.idle() {
             return;
         }
-        // A read guard follows the overlay and any delayed lock worker.
-        let Ok(_idle) = tracker.overlay_work.try_write() else {
+        // Signal shutdown explicitly tears down a live private session.
+        // Here the slot must already be empty. Keep it locked through exit
+        // and never re-enter its async lock from shared cleanup.
+        // This slot stays occupied through grace and lock confirmation.
+        // The watcher keeps its lock through physical restoration and Drop.
+        let Ok(slot) = tracker.displays.try_lock() else {
             return;
         };
-        if tracker.count.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        if slot.is_none()
+            && tracker.parked.lock().unwrap().is_none()
+            && tracker.count.load(std::sync::atomic::Ordering::SeqCst) == 0
+        {
             apply();
         }
     }
@@ -120,7 +127,21 @@ mod tests {
         tracker.count.store(1, Ordering::SeqCst);
         hook.when_idle(&tracker, blocked);
         tracker.count.store(0, Ordering::SeqCst);
-        let cleanup = tracker.overlay_work.try_read().unwrap();
+        #[cfg(not(target_os = "macos"))]
+        {
+            *tracker.displays.try_lock().unwrap() =
+                Some(crate::virtual_display::AttachedDisplays::stub());
+            hook.when_idle(&tracker, blocked);
+            drop(tracker.displays.try_lock().unwrap().take());
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            *tracker.parked.lock().unwrap() =
+                Some(crate::virtual_display::AttachedDisplays::stub());
+            hook.when_idle(&tracker, blocked);
+            drop(tracker.parked.lock().unwrap().take());
+        }
+        let cleanup = tracker.displays.try_lock().unwrap();
         hook.when_idle(&tracker, blocked);
         drop(cleanup);
         let mut applied = false;

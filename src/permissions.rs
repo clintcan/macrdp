@@ -386,7 +386,7 @@ pub fn start(
     tracker: crate::capture::SessionTracker,
     activity: ActivityHook,
     shutdown: std::sync::Arc<dyn Fn() + Send + Sync>,
-) {
+) -> bool {
     let initial = probe();
     if initial.screen {
         tracing::info!("Screen Recording permission already granted");
@@ -408,6 +408,7 @@ pub fn start(
     }) {
         tracing::warn!(%error, "could not start the permission monitor");
     }
+    initial.screen && initial.accessibility
 }
 
 /// AX's prompt is asynchronous. The screen prompt can also block the

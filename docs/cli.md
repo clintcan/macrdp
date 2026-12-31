@@ -24,14 +24,16 @@ Useful CLI flags (see `src/main.rs::Args` for the full set):
                           #   Config key PASSWORD_FILE (turns the USE_KEYCHAIN default off;
                           #   an explicit USE_KEYCHAIN=1 with it is an error)
 --skip-auth               # bypass PAM (also skips password validation)
---width  / --height       # override autodetected display size. With --virtual-display
-                          #   (VD_WIDTH/VD_HEIGHT) the display's starting size; with
-                          #   client-resolution auto-adopt on (the default) it starts
-                          #   instead at the last size it was re-moded to, kept in
-                          #   ~/Library/Application Support/macrdp/last-session-size,
-                          #   so a returning client's first connect needs no re-mode
-                          #   (that first connect took ~16 s instead of <1 s). Delete
-                          #   the file to start at VD_WIDTH/VD_HEIGHT again.
+--width  / --height       # Override autodetected size. With --virtual-display,
+                          #   VD_WIDTH/VD_HEIGHT give the initial size. A display
+                          #   created for a client can use its negotiated size
+                          #   directly. The old last-session-size file is retired.
+--virtual-display         # Share a virtual monitor on this Mac's console.
+                          #   By default the primary stays attached while idle.
+                          #   The controller's Disconnect Virtual Display action
+                          #   removes it without stopping the server. macOS can
+                          #   move windows back to the Mac on removal.
+                          #   Requires --width and --height. Config: VIRTUAL_DISPLAY.
 --hidpi                   # capture the primary display at backing (Retina) pixels
                           #   instead of logical points (~4x pixels; crisp; best
                           #   with H.264). Ignored with --width/--height
@@ -173,124 +175,58 @@ MACRDP_TCP_DROP_SECS=10   # config TCP_DROP_SECS: drop an RDP connection after
                           #   per-dimension. Each dimension must be in [200,
                           #   8192]. No effect off the auto-adopt path. Config:
                           #   MAX_CLIENT_SIZE. Mirrors upstream IronRDP #1404.
---shield-primary          # Third headless blanking mechanism, alternative to
-                          #   --detach-primary / --capture-primary (mutually
-                          #   exclusive with both; needs --virtual-display).
-                          #   Covers every physical panel with an opaque BLACK
-                          #   WINDOW drawn by the bundled macrdpshield helper
-                          #   instead of gamma-blacking a captured display.
-                          #   Two wins over --capture-primary:
-                          #     (1) the Mac CAN STILL BE LOCKED. capture-primary
-                          #         silently prevents locking (loginwindow can't
-                          #         draw onto a CGDisplayCapture'd display), so a
-                          #         capture-primary Mac is physically unsecured.
-                          #     (2) no ~250 ms desktop flash on a live client
-                          #         resize — a window survives a display
-                          #         reconfiguration, whereas macOS RESETS gamma
-                          #         on one (that flash is unfixable with gamma).
-                          #   Trade-off: without the capture the local pointer is
-                          #   NOT confined, so a person at the machine can move it
-                          #   and disturb the remote cursor. Their clicks are
-                          #   swallowed by the shield; their keystrokes go where
-                          #   focus already was (capture never blocked the
-                          #   keyboard either, so that part is unchanged).
-                          #   STATUS: the Mac locks AND the lock screen is
-                          #   visible (live-verified) — by default it keeps the
-                          #   PHYSICAL panel main so loginwindow draws the lock
-                          #   there. COST (2nd-machine-confirmed): the
-                          #   remote desktop then has NO menu bar / Dock (they
-                          #   stay on the shielded physical panel) — usable via
-                          #   Ctrl+Alt+G to gather windows onto the visible vd.
-                          #   MACRDP_SHIELD_
-                          #   KEEP_PHYSICAL_MAIN=0 gives the old vd-as-main
-                          #   behaviour (Dock on the vd, but lock screen invisible
-                          #   locally). See docs/known-quirks.md.
-                          #   Fail-safe, precisely: a MISSING helper binary aborts
-                          #   startup. An UNREACHABLE helper at connect time only
-                          #   warns — the session proceeds with the desktop
-                          #   visible. SHOW/HIDE are acknowledged (the helper
-                          #   replies with the count it actually covered) and the
-                          #   mode refuses to engage if that is short, so the
-                          #   failure is at least detected. If the helper dies
-                          #   mid-session the panel becomes visible and nothing
-                          #   restarts it.
-                          #   SINGLE-PANEL hardware (a MacBook with no external
-                          #   display): macOS auto-mirrors the vd onto the
-                          #   built-in panel, so on connect the mode BREAKS that
-                          #   mirror (process-scoped; auto-reverts on crash,
-                          #   restored on disconnect — and on a failed engage)
-                          #   and moves the panel aside so app windows land on
-                          #   the display the client sees. Side effects there:
-                          #   the vd becomes the system main display (lock-
-                          #   while-shielded is UNVERIFIED on this hardware),
-                          #   and when the vd is larger than the panel the Dock
-                          #   + menu bar land on the vd — so the remote gets
-                          #   them despite keep-physical-main. See the shield
-                          #   single-panel note in docs/known-quirks.md.
-                          #   Config: PRIMARY_MODE=shield.
-                          #   Env: MACRDP_SHIELD_HELPER (path override, debug
-                          #   builds only; release builds use the bundled
-                          #   helper). macOS-only.
---main-display-while-connected  # While a client is connected, the session's primary
-                          #   display is the Mac's main display: the Dock, the menu
-                          #   bar and new windows appear remotely, and the Mac's own
-                          #   screen stays on as a secondary display to the right.
-                          #   On the last disconnect the Mac's display is main again,
-                          #   and windows come back to it (as with
-                          #   --restore-windows-on-disconnect, which this implies:
-                          #   windows opened during the session are on the virtual
-                          #   display).
-                          #   Plain --virtual-display mode, multi-monitor included;
-                          #   refused with the headless modes and --make-primary,
-                          #   which already do this. While it's on, a lock started at
-                          #   the Mac draws on the virtual display, not the Mac's own
-                          #   screen. Config: MAIN_DISPLAY_WHILE_CONNECTED=1.
---restore-windows-on-disconnect  # Make windows follow you between the local
-                          #   built-in screen and the remote virtual display
-                          #   (opt-in; needs --virtual-display: works in plain
-                          #   mode, multi-monitor included, and in the
-                          #   detach/capture/shield modes).
-                          #   By default the virtual display is process-lifetime,
-                          #   so on disconnect its windows stay stranded on the
-                          #   (now off-screen) virtual display — invisible on a
-                          #   laptop's built-in panel until you reconnect. With
-                          #   this flag, the last-client disconnect sweeps those
-                          #   windows back onto the built-in screen (Mac usable
-                          #   locally) and a reconnect auto-gathers them onto the
-                          #   virtual display the client sees (no Ctrl+Alt+G).
-                          #   Reuses the Ctrl+Alt+G gather machinery. Config:
-                          #   RESTORE_WINDOWS_ON_DISCONNECT. macOS-only.
---lock-on-disconnect      # EXPERIMENTAL. Lock the local macOS session when the last
-                          #   RDP client genuinely disconnects (opt-in; needs
-                          #   --detach-primary/--capture-primary/--shield-primary).
-                          #   Fires via `open ScreenSaverEngine.app` after the
-                          #   existing disconnect-confirmation grace PLUS an extra
-                          #   tunable safety buffer (default ~25s total) to reduce
-                          #   the chance of locking mid a blank-recovery self-heal
-                          #   reconnect, which can legitimately take up to ~12-15s.
-                          #   NOTE: the older `CGSession -suspend` menu-extra trick
-                          #   no longer exists as of macOS 26 — ScreenSaverEngine is
-                          #   the current mechanism, and it's only an actual
-                          #   password-required lock if the account has "require
-                          #   password" set to Immediately (`sysadminctl
-                          #   -screenLock status`) — macrdp doesn't check or change
-                          #   that setting, but warns at startup if it isn't. This is
-                          #   a heuristic timer, not a guarantee — see the
-                          #   lock-on-disconnect note in known-quirks.md. Never fires
-                          #   on server shutdown/kill, only on a genuine
-                          #   last-client-disconnect. Config: LOCK_ON_DISCONNECT.
-                          #   A client still reconnecting when the timer ends
-                          #   holds the lock until it connects (capped at 30 s,
-                          #   so an unauthenticated peer can only delay it).
-                          #   MACRDP_LOCK_ON_DISCONNECT_DELAY_MS / config
-                          #   LOCK_ON_DISCONNECT_DELAY_MS (default 22500 — the extra
-                          #   buffer beyond the ~2.5s reactivation grace) tunes the
-                          #   safety margin: lower for a snappier lock at higher
-                          #   false-positive risk, raise it on a slow/lossy link.
-                          #   Verified on one machine, one macOS version; rests on a
-                          #   private lock-state API. macOS-only.
+--detach-primary          # Ask WindowServer to disable the physical screens.
+                          #   Gathers windows onto the virtual display on connect.
+                          #   Config: PRIMARY_MODE=detach.
+--capture-primary         # Exclusive display capture and gamma blanking.
+                          #   The Mac CANNOT lock during exclusive capture.
+                          #   macrdp covers the panels before releasing capture
+                          #   so loginwindow can draw. Config: PRIMARY_MODE=capture.
+--shield-primary          # Cover physical panels with opaque black windows,
+                          #   keeping the Mac lockable. Config: PRIMARY_MODE=shield.
+                          #   The physical screen normally stays main, keeping
+                          #   the Dock and menu bar there. Set the environment
+                          #   variable MACRDP_SHIELD_KEEP_PHYSICAL_MAIN=0 to
+                          #   change this. A single-panel MacBook may have to
+                          #   break mirroring while connected, then restore it.
+                          #
+                          #   These hiding modes are mutually exclusive and need
+                          #   --virtual-display and the bundled macrdpshield
+                          #   helper (debug path override: MACRDP_SHIELD_HELPER).
+                          #   All filter ordinary local input. System shortcuts
+                          #   and secure input can bypass the filter. Failed
+                          #   protection setup stops the connection. Losing
+                          #   protection can trigger an emergency lock.
+--main-display-while-connected  # Make the remote primary display main (Dock, menu
+                          #   bar and new windows) until disconnect. Existing
+                          #   windows move separately. Plain virtual display only,
+                          #   multi-monitor included. Incompatible with --make-primary.
+                          #   Config: MAIN_DISPLAY_WHILE_CONNECTED=1.
+--restore-windows-on-disconnect  # Gather on connection and return windows to the
+                          #   physical main display on a normal disconnect with
+                          #   locking off. Detach always gathers, but returning
+                          #   windows still requires this option. With locking on,
+                          #   windows stay on a retained virtual display.
+                          #   Config: RESTORE_WINDOWS_ON_DISCONNECT=1.
+--lock-on-disconnect      # EXPERIMENTAL, off by default. Detach and Blank only.
+                          #   Keep physical protection during a 2.5 s grace period
+                          #   plus LOCK_ON_DISCONNECT_DELAY_MS (default 22500,
+                          #   environment MACRDP_LOCK_ON_DISCONNECT_DELAY_MS).
+                          #   A handshake can hold the lock another 30 s at most.
+                          #   Reconnects and takeovers do not trigger a lock.
+                          #   Set Require password to Immediately in Lock Screen
+                          #   settings. If the immediate request is unavailable,
+                          #   the fallback starts the screen saver. macrdp warns
+                          #   at startup if it cannot verify the setting.
+                          #   Config: LOCK_ON_DISCONNECT=1.
+--release-display-after-lock  # EXPERIMENTAL, off by default. Requires the above
+                          #   disconnect lock. Remove the primary virtual display
+                          #   after two consecutive locked readings. Otherwise
+                          #   keep it for the next client. Forced server exit or
+                          #   manual removal can always bring windows back.
+                          #   Config: RELEASE_DISPLAY_AFTER_LOCK=1.
 --auto-unlock             # EXPERIMENTAL, opt-in (default OFF; config AUTO_UNLOCK=1).
-                          #   When an RDP client reconnects while the local screen
+                          #   When an authenticated client connects or takes over and the screen
                           #   happens to be locked — for ANY reason, not just a lock
                           #   --lock-on-disconnect caused — try to unlock it by
                           #   typing the same password already validated by PAM at

@@ -285,29 +285,20 @@ packaging side, see [../packaging/README.md](../packaging/README.md).
                           appear in macrdp.log. Self-rotating. MACRDP_AUDIT_JSON=1
                           enables it at the default <log-dir>/macrdp-audit.log.
                           Config: AUDIT_FILE. See docs/siem-forwarding.md.
---virtual-display         Serve a headless virtual display at --width × --height
-                          instead of mirroring the primary panel — local screen
-                          stays untouched. Requires --width and --height.
---make-primary            Promote the virtual display to system primary (the one
-                          with the menu bar). Only valid with --virtual-display.
---detach-primary          While a client is connected, disable every physical
-                          display (backlights off, no menu bar). Restored on
-                          disconnect / exit. Only with --virtual-display.
---capture-primary         Alternative to --detach-primary: exclusive
-                          CGDisplayCapture of every physical display, then
-                          gamma-clamp to black. Panels stay backlit but render
-                          solid black. Use when --detach-primary doesn't
-                          actually blank the panel on your hardware. Mutually
-                          exclusive with --detach-primary. Only with
-                          --virtual-display.
-                          ⚠ SECURITY: while this is engaged the Mac CANNOT BE
-                          LOCKED — Apple menu > Lock Screen silently does nothing
-                          (loginwindow can't draw onto a CGDisplayCaptured
-                          display). The black panel is gamma trickery, not a lock,
-                          and reverts to a live unlocked desktop if macrdp exits.
-                          Treat the machine as physically unsecured while a
-                          session is engaged. Experimentally confirmed; see
-                          known-quirks.md.
+--virtual-display         Attach a monitor for the remote client. Requires
+                          --width and --height. Stays attached by default.
+--make-primary            Promote this monitor while attached in plain mode.
+--main-display-while-connected  Promote only while a client is connected.
+--restore-windows-on-disconnect  Gather windows on connect and return them on
+                          a normal disconnect when locking is off.
+--detach-primary          Disable physical screens and gather their windows.
+--capture-primary         Blank physical panels with exclusive capture.
+                          The Mac cannot lock during exclusive capture.
+--shield-primary          Cover panels with opaque windows. Still lockable.
+--lock-on-disconnect      Request a lock after the reconnection grace and delay.
+--release-display-after-lock  Remove the display after confirming the lock.
+--auto-unlock             Allow password entry on an authenticated connection.
+                          See Headless mode below for limits and warnings.
 --enable-udp-multitransport  Opt-in. Offer RDP UDP multitransport
                           (MS-RDPEMT over reliable RDPEUDP) and bind a UDP
                           listener on the same address/port as TCP. On its own,
@@ -455,28 +446,47 @@ notes in `docs/known-quirks.md` for the full story and the tuning history.
 
 ## Headless mode
 
-`--virtual-display --width W --height H` allocates a headless display via undocumented `CGVirtualDisplay*` private API and serves it over RDP instead of mirroring the Mac's panel. Behaves like plugging in an external monitor — the remote session gets its own desktop at the requested resolution, and you keep using the Mac locally as normal. Add `--make-primary` to give the virtual display the menu bar so new app windows open there.
+`--virtual-display --width W --height H` attaches an extra monitor in the current console
+session through the private `CGVirtualDisplay` API. macOS can move windows when the monitor
+appears, changes size or disappears. By default the primary monitor stays attached until
+you stop the server or choose **Disconnect Virtual Display** in the controller menu while
+idle. The next client creates a display again. Extra client monitors last for one session.
 
-To go *fully* headless while a client is connected, pick one. In `config.env` the key is
+To hide the Mac's screens, use the bundled server and pick one mode. In `config.env` the key is
 `PRIMARY_MODE` (`none`, `detach`, `capture` or `shield`); the older `CAPTURE_PRIMARY=1` is still
 read, as `capture`, when `PRIMARY_MODE` is unset or `none`.
 
-- **`--detach-primary`** — turns the backlight off on every built-in / external panel via `CGSConfigureDisplayEnabled`. Cleanest visually. On some macOS versions / displays the disable transaction succeeds but the panel keeps showing the desktop; if you hit that, switch to:
-- **`--capture-primary`** — takes exclusive `CGDisplayCapture` of every physical display and forces the gamma LUT to map every input to black. Backlight stays on but panels render solid black. Works everywhere capture is allowed; uses only public CG symbols.
+| PRIMARY_MODE | Flag | What happens on the Mac |
+| --- | --- | --- |
+| none | default | Physical screens remain available. |
+| detach | `--detach-primary` | Disables physical panels and gathers windows automatically. |
+| shield | `--shield-primary` | Covers panels with black windows. The Mac can still lock. |
+| capture | `--capture-primary` | Takes exclusive capture and blanks the gamma tables. The Mac cannot lock during capture. |
 
-Both restore the original layout when the last client disconnects, and both auto-revert on `SIGKILL` / panic (no logout required). Pick `--detach-primary` first; fall back to `--capture-primary` if your hardware doesn't honor the disable.
+All hiding modes need the bundled shield helper. They filter ordinary local input, but
+system shortcuts and secure input can bypass the filter. On a single-panel MacBook,
+restoring the previous mirror arrangement can make the remote desktop visible locally.
+Hiding the screen does not create a separate login session.
 
-> **⚠ Security caveat for `--capture-primary`: the Mac cannot be locked while it's engaged.**
-> Choosing Apple menu → Lock Screen (or ⌃⌘Q) appears to work but silently does nothing — the
-> Mac stays fully unlocked, so anyone with physical access can move the mouse and land in your
-> session. `CGDisplayCapture` takes exclusive ownership of the panels and `loginwindow` cannot
-> draw its lock screen onto a captured display. The blank screen is a gamma clamp, **not** a
-> security boundary — it restores to a live, unlocked desktop if macrdp exits or is killed.
-> Experimentally isolated (capture off → locks normally; killing our `caffeinate` changes
-> nothing), so it is specific to capture mode — **a plain `--virtual-display` session locks
-> fine**. To secure the Mac, disconnect (capture releases on last-client disconnect) or don't
-> use capture mode. Remote unlock is impossible regardless: macOS blocks synthetic input to the
-> login window. See [known-quirks.md](known-quirks.md).
+For automatic removal after disconnect, enable all three settings in addition to the virtual
+display and its size. The example uses the lockable Blank mode.
+
+```ini
+PRIMARY_MODE=shield
+LOCK_ON_DISCONNECT=1
+RELEASE_DISPLAY_AFTER_LOCK=1
+```
+
+In System Settings → Lock Screen set **Require password** to **Immediately**. The server
+waits about 25 seconds by default to allow reconnections. It must confirm a lock twice
+before removing the display. If locking fails it restores local access and keeps the
+virtual monitor. A protection failure can trigger an emergency lock even when disconnect
+locking is off. Quitting or force-stopping the server always ends the virtual display.
+
+`AUTO_UNLOCK=1` is a separate experimental option for these hiding modes. It allows
+password entry after an authenticated client connects or takes over, even on a manually
+locked Mac. Anyone at the console may then have access. See [CLI](cli.md) for the
+reconnect timing and [known issues](known-quirks.md) for the lock and password limits.
 
 ## Examples
 

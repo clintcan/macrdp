@@ -220,6 +220,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             setup.image = NSImage(systemSymbolName: "exclamationmark.circle", accessibilityDescription: SetupText.attention)
         }
         menu.addItem(setup)
+        if let pid = st.pid, let path = parkedDisplaySocket(pid: pid) {
+            let release = item(L("Disconnect Virtual Display"), #selector(disconnectDisplay(_:)))
+            release.representedObject = path
+            release.tag = pid
+            release.toolTip = L("Remaining windows may appear on the Mac.")
+            menu.addItem(release)
+        }
         menu.addItem(languageMenuItem())
         menu.addItem(.separator())
 
@@ -242,6 +249,95 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let i = NSMenuItem(title: title, action: sel, keyEquivalent: "")
         i.target = self
         return i
+    }
+
+    // Keep the exact offer from menu-open time. A later connection has
+    // its own endpoint, even if it reuses the same display and server.
+    func parkedDisplaySocket(pid: Int) -> String? {
+        let dir = configURL.deletingLastPathComponent()
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
+        return Self.displayOffer(pid: pid, entries: entries)?.path
+    }
+
+    // A crash can leave an old socket behind, and PIDs can be recycled.
+    // Never substitute a different offer after the menu has opened.
+    nonisolated static func displayOffer(pid: Int, entries: [URL]) -> URL? {
+        func timestamp(_ url: URL) -> Date {
+            (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        }
+        guard pid > 0 else { return nil }
+        let candidates = entries.filter {
+            let name = $0.lastPathComponent
+            let prefix = "park-\(pid)-"
+            guard name.hasPrefix(prefix), name.hasSuffix(".sock") else { return false }
+            let nonce = name.dropFirst(prefix.count).dropLast(5)
+            return (1...16).contains(nonce.count) && nonce.allSatisfy(\.isHexDigit)
+        }.sorted { timestamp($0) > timestamp($1) }
+        // Old servers publish nothing. A stale file alone is insufficient.
+        // An empty connection is a probe and never sends the release byte.
+        return candidates.first { withDisplayOffer($0.path, pid: pid) { _ in true } }
+    }
+
+    @objc func disconnectDisplay(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        let pid = sender.tag
+        DispatchQueue.global(qos: .userInitiated).async {
+            let confirmed = AppController.requestDisplayRelease(path, pid: pid)
+            DispatchQueue.main.async {
+                guard confirmed else {
+                    self.alert(style: .warning, L("Could not confirm virtual display disconnection"),
+                               L("It may already have been removed or reused. Reopen the menu to check."))
+                    return
+                }
+                self.statusItem.button?.title = " " + L("Virtual display disconnected")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    self.statusItem.button?.title = ""
+                }
+            }
+        }
+    }
+
+    nonisolated private static func withDisplayOffer(_ path: String, pid: Int,
+                                                    use: (Int32) -> Bool) -> Bool {
+        guard pid > 0, !path.utf8.contains(0),
+              let info = try? FileManager.default.attributesOfItem(atPath: path),
+              info[.type] as? FileAttributeType == .typeSocket else { return false }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        let bytes = path.utf8CString
+        guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else { return false }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes.map { UInt8(bitPattern: $0) }) }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { return false }
+        var one: Int32 = 1
+        guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size)) == 0 else { return false }
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        var peer: pid_t = 0
+        var length = socklen_t(MemoryLayout<pid_t>.size)
+        guard connected == 0, getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &length) == 0,
+              Int(peer) == pid else { return false }
+        return use(fd)
+    }
+
+    nonisolated static func requestDisplayRelease(_ path: String, pid: Int,
+                                                 timeoutMilliseconds: Int32 = 5000) -> Bool {
+        withDisplayOffer(path, pid: pid) { fd in
+            var request = UInt8(ascii: "R")
+            guard Darwin.write(fd, &request, 1) == 1 else { return false }
+            var response = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            var result: UInt8 = 0
+            let timeout = min(5000, max(0, timeoutMilliseconds))
+            return Darwin.poll(&response, 1, timeout) > 0
+                && Darwin.read(fd, &result, 1) == 1 && result == UInt8(ascii: "Y")
+        }
     }
 
     // MARK: - Actions

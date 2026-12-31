@@ -131,9 +131,16 @@ Click the menu-bar icon for the controller's menu:
 | **Show macrdp…** | Opens Connection settings or the guide if access is missing and reminders are enabled. |
 | **Language** | Changes the controller language immediately, even during a remote session. |
 | **Setup Guide…** | Reopens the [guide](#first-start) to manage permissions. |
+| **Disconnect Virtual Display** | Removes an idle virtual monitor. Windows left on it may move back to the Mac. |
 | **Start** / **Stop** / **Restart** | Starts or stops the server. The first Start sets everything up. |
 | **Re-enter Password…** | Shown if the stored password no longer works (for example after you changed it). With a password file (`PASSWORD_FILE`) the menu says so instead: fix the file and the server reads it again. |
 | **Quit Controller** | Closes the controller; the server keeps running. |
+
+**Disconnect Virtual Display** appears only when a compatible server advertises an idle
+display through a private `park-<pid>-<nonce>.sock` socket next to `config.env`. Older
+servers keep their existing menu. If a client reconnects before you click, reopen the
+menu to see the current state. The controller reports success only after the server
+confirms removal.
 
 Choose **Language** from the menu bar or use the globe in the settings sidebar.
 **System Default** follows your Mac’s preferred languages and falls back to English.
@@ -177,34 +184,50 @@ bitrate, frame rate and network delay.
 
 ![The Display section](images/manual/settings-display.png)
 
-- **Headless virtual display**: the session gets its own display, sized to the client's window,
-  instead of showing the Mac's physical screen. Recommended: the client gets a desktop that fits
-  it, and someone at the Mac isn't disturbed. **Resolution** is its size before a client connects.
-- **Move windows to the remote session while connected**: when you connect, your open windows move
-  to the remote display; when you leave, they come back to the Mac's screen.
-- **Make the remote display the main one while connected**: the Dock and menu bar move to the
-  remote display while you're connected, and come back when you leave.
-- **Use all of the client's monitors (experimental)**: with "Use all my monitors" in mstsc, or
-  multiple displays in the Windows App, each of your monitors gets its own remote display.
-- **Physical panel**: what happens to the Mac's own screen while you're connected:
-  - *Keep local screen on*: it stays as it is (the default);
-  - *Detach*: it switches off and your apps move to the remote display;
-  - *Blank (lockable)*: it's covered with black, and the Mac can still be locked;
-  - *Blank (can't lock)*: an older blanking method; while connected, the Mac **can't be locked**.
+The remote client shares your Mac account and desktop. Under **Headless virtual display**,
+the remote client sees an extra monitor. **Resolution** sets its starting size. The picture
+normally follows the size requested by the client.
 
-  To hide the Mac's screen, choose *Blank (lockable)*: it covers the screen as soon as you connect.
-  *Detach* asks macOS to switch the screen off, which takes about 10 seconds when you connect and
-  again when you leave. Your session shows up as quickly either way, but anything that waits for the
-  connection (moving your windows over, unlocking the Mac) comes about 10 seconds later.
+By default this monitor stays attached between connections. To remove it while idle, open the
+controller menu and choose **Disconnect Virtual Display**. Any windows left there may appear
+on the Mac. The next connection creates a new monitor without restarting the server.
 
-  These modes cover the screen only while someone is connected. When the last client leaves, the
-  screen comes back, and it can show windows from the session: on a MacBook with no external
-  monitor the remote display *is* the Mac's desktop, and elsewhere the windows come back if *Move
-  windows to the remote session* is on. If nobody at the Mac should see them, turn on **Lock while
-  away** below.
-- **Lock while away (experimental)**: lock the Mac when the last client leaves, and optionally
-  unlock it automatically when you reconnect. Needs one of the Detach or Blank modes, and
-  "Require password" set to *Immediately* in macOS's Lock Screen settings.
+- **Move windows to the remote session while connected** gathers existing windows on connect.
+  With locking off they return to the Mac when you disconnect. Detach always gathers them.
+  In Detach mode you can choose **Return windows to the Mac on disconnect** separately.
+- **Make the remote display the main one while connected** moves the Dock, menu bar and new
+  windows. You can choose independently whether to move existing windows.
+- **Use all of the client's monitors (experimental)** gives each client monitor its own
+  virtual display. Extra displays disappear at the end of the session.
+
+#### Physical panel
+
+Choose **Keep local screen on** to leave the Mac available. **Detach** disables the physical
+panels. **Blank (lockable)** covers them with black windows. **Blank (can't lock)** captures
+the panels exclusively, preventing the Mac from locking until macrdp releases them.
+The hiding modes also block ordinary local input. System shortcuts and secure input can
+still get through.
+
+Without a disconnect lock, physical screens can show your desktop again after about 2.5 seconds.
+A MacBook with no external display can resume mirroring the virtual display. Keeping the
+virtual display attached does not keep the desktop private.
+
+#### Lock while away (experimental)
+
+![Detach with disconnect locking on and automatic display removal off](images/manual/settings-display-lock.png)
+
+In a Detach or Blank mode, you can choose each of these options separately.
+
+- **Automatically lock the Mac on disconnect** waits about 25 seconds by default so you can
+  reconnect. Set **Require password** to **Immediately** in System Settings → Lock Screen.
+  A failed lock can leave the local Mac accessible. Losing protection during a session can
+  trigger an emergency lock even with automatic locking off.
+- **Disconnect the virtual display after locking** requires automatic locking. The server
+  removes the display only after it confirms the lock. Otherwise the monitor stays connected.
+  Removing it may move windows to the Mac. Stopping or restarting the server also removes it.
+- **Automatically unlock the Mac on connection** enters your login password if your Mac is
+  locked, even if you locked it yourself or just switched clients. Anyone at the Mac may
+  then have access. With this off, plan how you will unlock the Mac in person.
 
 **HiDPI.** In config.env, `VD_HIDPI=auto` gives a Retina client a sharp 2× desktop and other
 clients a normal one (see [Configuration](configuration.md)).

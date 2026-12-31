@@ -1,7 +1,6 @@
 "%@ MB (%@% of RAM)" = "%@ MB（メモリ全体の %@%）";
 "%@ Mbps (ceiling %@)" = "%@ Mbps（上限 %@）";
 "%@ of 3 complete" = "3 項目中 %@ 項目完了";
-"A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display. Multi-monitor sessions run at 1x; with a HiDPI virtual display, one-monitor Retina clients still get a 2x desktop." = "mstsc や Windows App で複数画面を有効にすると、クライアントの各画面に仮想ディスプレイを 1 台ずつ割り当てます。複数画面では等倍、HiDPI 有効時に Retina 画面が 1 台なら 2 倍で表示します。";
 "AAC audio" = "AAC オーディオ";
 "About macrdp" = "macrdp について";
 "Accept connections from a local relay" = "この Mac の中継サービスからの接続を許可";
@@ -35,8 +34,6 @@
 "Automatic restart is unavailable. Restart the server manually after granting both permissions." = "自動再起動を利用できません。両方の権限を許可してから、サーバを手動で再起動してください。";
 "Belgian" = "ベルギー";
 "Bitrate" = "ビットレート";
-"Blank — keep apps on Mac (can't lock)" = "黒画面でアプリを Mac に残す（ロック不可）";
-"Blank — keep apps on Mac (lockable)" = "黒画面でアプリを Mac に残す（ロック可）";
 "Both permissions are enabled for macrdp.app. You can review them in System Settings." = "macrdp.app の両方の権限が有効です。システム設定で確認や変更ができます。";
 "British" = "英国";
 "CPU" = "CPU";
@@ -124,9 +121,7 @@
 "Listening on" = "待ち受けアドレス";
 "Live statistics endpoint" = "リアルタイム統計用ソケット";
 "Local relay" = "ローカル中継";
-"Lock the Mac when the last client disconnects" = "最後のクライアントの切断時に Mac をロック";
 "Lock while away (experimental)" = "離席時にロック（試験中）";
-"Locking starts the screen saver about 25 s after you leave; it's only a real lock if “Require password after screen saver begins” is set to Immediately (Lock Screen settings). Automatic unlock types your account password into the lock screen — while it's unlocked, anyone at the Mac has your desktop." = "切断から約 25 秒後にスクリーンセーバを開始します。「ロック画面」設定の「スクリーンセーバの開始後またはディスプレイがオフになったあとにパスワードを要求」が「すぐに」の場合にのみ、実際にロックされます。自動解除ではロック画面にアカウントのパスワードを入力します。解除中は Mac の前にいる誰でもデスクトップを操作できます。";
 "Login failed — check the account password" = "ログインできません。アカウントのパスワードを確認してください";
 "Make the remote display the main one while connected" = "接続中はリモート画面をメインにする";
 "Measures round-trip time with small probes and bandwidth from large pictures, and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network." = "少量のデータで往復時間を、大きな画面の送信で帯域幅を測定し、mstsc や Windows App などに通知します。オフにすると、高速な回線でも速度低下の警告が出ることがあります。";
@@ -151,7 +146,6 @@
 "OK" = "OK";
 "Off = loopback only (127.0.0.1), reachable from this Mac only." = "オフの場合はループバック（127.0.0.1）のみで待ち受けるため、この Mac からしか接続できません。";
 "Offer UDP multitransport" = "UDP マルチトランスポートを許可";
-"On connect, the Mac's windows move onto the virtual display the client sees (no Ctrl+Alt+G needed); on disconnect, they move back to the Mac's screen." = "接続時に Mac のウインドウを仮想ディスプレイへ自動で移動します。Ctrl+Alt+G を押す必要はありません。切断時に Mac の画面へ戻します。";
 "Open Accessibility settings" = "アクセシビリティの設定を開く";
 "Open Logs" = "ログを開く";
 "Open Privacy & Security" = "「プライバシーとセキュリティ」を開く";
@@ -211,7 +205,6 @@
 "Server running" = "サーバ実行中";
 "Server running (PID %@)" = "サーバは実行中です（PID %@）";
 "Server stopped" = "サーバ停止中";
-"Serves a headless display at the resolution below instead of mirroring the physical panel — the local Mac screen stays free." = "リモートデスクトップに仮想ディスプレイを使います。下の解像度は初期サイズです。デフォルトではクライアントの解像度に合わせて自動調整されます。";
 "Set Account Password…" = "パスワードを設定…";
 "Set Up Remote Desktop Preset" = "リモートデスクトップのプリセットを読み込む";
 "Set Up macrdp" = "macrdp の設定";
@@ -242,7 +235,6 @@
 "Swiss German" = "スイスドイツ語";
 "System Default" = "システム設定に従う";
 "That password isn't right" = "パスワードが正しくありません";
-"The Dock, the menu bar and new windows appear in the remote session; the Mac's own screen stays on as a second display, and is main again, with the windows back on it, when the last client leaves." = "Dock、メニューバー、新しいウインドウがリモート画面に表示され、Mac の画面はサブとして点灯します。最後のクライアントが切断すると、Mac の画面がメインに戻り、ウインドウも戻ります。";
 "The ceiling is the maximum. With Adaptive on, the server drops below it under congestion (thin/lossy link) and climbs back when it clears; on a clean link it stays at the ceiling. H.264 only." = "自動調整を有効にすると、回線の混雑時に H.264 のビットレートが下がり、混雑が解消すると上限まで戻ります。";
 "The client layout is detected automatically. You can override it without changing the Mac’s input source." = "通常はクライアントの配列を自動検出します。手動で指定しても Mac の入力ソースは変わりません。";
 "The client's drive mounts on the Mac as a real volume (read-write)." = "クライアントのドライブを Mac に読み書き可能なボリュームとしてマウントします。";
@@ -266,7 +258,6 @@
 "Unchecked" = "未確認";
 "Unconfirmed" = "確認できません";
 "Undo" = "取り消す";
-"Unlock it automatically when a client reconnects" = "再接続時に自動でロック解除";
 "Unplug and reconnect %@ so macOS loads the driver. Make sure the client redirects its smart card." = "%@を接続し直すと、macOS がドライバを読み込みます。クライアントでスマートカードのリダイレクトを有効にしてください。";
 "Unsaved changes — Apply to restart the server with them" = "未保存の変更があります。適用すると実行中のサーバが再起動します";
 "Update Password" = "パスワードを更新";
@@ -319,5 +310,27 @@
 "The server reads the password from %@ (PASSWORD_FILE). RDP clients sign in with your Mac account." = "サーバーはパスワードを %@ (PASSWORD_FILE) から読み込みます。RDP クライアントは Mac のアカウントでログインします。";
 "PASSWORD_FILE and USE_KEYCHAIN=1 are both set, so the server won't start. Set USE_KEYCHAIN=0 in config.env to use the file." = "PASSWORD_FILE と USE_KEYCHAIN=1 が両方設定されているため、サーバーは起動しません。ファイルを使うには config.env で USE_KEYCHAIN=0 にしてください。";
 "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "サーバーはキーチェーンからパスワードを読み込みません (USE_KEYCHAIN=0)。";
+"Disconnect Virtual Display" = "仮想ディスプレイを切断";
+"Remaining windows may appear on the Mac." = "残っているウインドウが Mac に表示される場合があります。";
+"Could not confirm virtual display disconnection" = "仮想ディスプレイの切断を確認できませんでした";
+"Virtual display disconnected" = "仮想ディスプレイを切断しました";
+"It may already have been removed or reused. Reopen the menu to check." = "仮想ディスプレイはすでに削除されたか、使用中です。メニューを開き直して確認してください。";
+"Detaching physical screens automatically moves windows to the remote display." = "画面を切り離すと、ウインドウは自動でリモート画面に移動します。";
+"Gather windows on connect and return them to the Mac on disconnect. Even when off, macOS may move windows when the display disappears." = "接続時にウインドウを集め、切断時に Mac に戻します。オフでも画面の削除時に macOS が移動する場合があります。";
+"The Dock, menu bar and new windows appear remotely. Moving existing windows is optional. The Mac's screen stays on as a second display." = "Dock、メニューバー、新規ウインドウがリモートに表示されます。Mac の画面はサブとして残り、既存のウインドウの移動は別途選択できます。";
+"Using multiple displays in mstsc or Windows App creates one virtual display per client screen at 1×. A single Retina display still uses 2× when HiDPI is enabled." = "mstsc や Windows App で複数画面を有効にすると、クライアントの各画面に仮想ディスプレイを 1 台ずつ割り当てます。複数画面では等倍、HiDPI 有効時に Retina 画面が 1 台なら 2 倍で表示します。";
+"Blank (lockable)" = "黒画面（ロック可）";
+"Blank (can't lock)" = "黒画面（ロック不可）";
+"Automatically unlock the Mac on connection" = "接続時に Mac のロックを自動解除";
+"Automatically lock the Mac on disconnect" = "切断時に Mac を自動ロック";
+"The display follows the client’s size and stays connected by default. Disconnect it from the menu bar when idle." = "仮想ディスプレイはクライアントのサイズに合わせ、接続を維持します。未使用時はメニューバーから切断できます。";
+"Return windows to the Mac on disconnect" = "切断時にウインドウを Mac に戻す";
+"Disconnect the virtual display after locking" = "ロック後に仮想ディスプレイを切断";
+"Locks after about 25 seconds by default. If locking fails, the virtual display stays connected." = "標準では約25秒後にロックします。失敗した場合は仮想ディスプレイを維持します。";
+"After 2.5 seconds, anyone at the Mac may see and use the desktop." = "切断から2.5秒後、Mac の前にいる人がデスクトップを見たり操作したりできる場合があります。";
+"Windows stay on the virtual display. You can disconnect it from the menu bar." = "ウインドウは仮想ディスプレイに残ります。メニューバーから切断できます。";
+"Enters your password on a locked Mac, including when switching clients. Anyone at the Mac may then use your desktop." = "クライアントの切り替え時も、Mac がロックされている場合にパスワードを入力します。解除後は Mac の前にいる人もデスクトップを操作できる場合があります。";
+"Gather windows on connection. They stay on the virtual display after locking." = "接続時にウインドウを仮想ディスプレイに移動し、ロック後もそのままにします。";
+"In Lock Screen settings, set Require password to Immediately." = "「ロック画面」設定で、パスワードを要求するまでの時間を「すぐに」にしてください。";
 "Sharp text" = "くっきりした文字";
 "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "画面が静止しているとき、文字やインターフェイスの細部を圧縮せずに送り直し、ぼやけずにくっきり表示します。H.264 のみ。モニター 1 台のセッションのみ。";

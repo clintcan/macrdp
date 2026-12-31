@@ -1,7 +1,6 @@
 "%@ MB (%@% of RAM)" = "%@ MB（占总内存的 %@%）";
 "%@ Mbps (ceiling %@)" = "%@ Mbps（上限 %@）";
 "%@ of 3 complete" = "已完成 %@ / 3";
-"A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display. Multi-monitor sessions run at 1x; with a HiDPI virtual display, one-monitor Retina clients still get a 2x desktop." = "在 mstsc 或 Windows App 中启用多显示器后，每台客户端显示器对应一块虚拟屏。多屏会话使用 1 倍缩放。虚拟屏启用 HiDPI 时，单屏视网膜客户端仍可使用 2 倍缩放。";
 "AAC audio" = "AAC 音频";
 "About macrdp" = "关于 macrdp";
 "Accept connections from a local relay" = "接受本机中继转发的连接";
@@ -35,8 +34,6 @@
 "Automatic restart is unavailable. Restart the server manually after granting both permissions." = "无法自动重启。授予两项权限后，请手动重启服务。";
 "Belgian" = "比利时";
 "Bitrate" = "码率";
-"Blank — keep apps on Mac (can't lock)" = "黑屏，应用留在本机（不可锁屏）";
-"Blank — keep apps on Mac (lockable)" = "黑屏，应用留在本机（可锁屏）";
 "Both permissions are enabled for macrdp.app. You can review them in System Settings." = "macrdp.app 的两项权限均已开启。你可以在系统设置中查看或更改它们。";
 "British" = "英国";
 "CPU" = "CPU";
@@ -124,9 +121,7 @@
 "Listening on" = "监听地址";
 "Live statistics endpoint" = "实时统计接口";
 "Local relay" = "本机中继";
-"Lock the Mac when the last client disconnects" = "最后一个客户端断开时锁定 Mac";
 "Lock while away (experimental)" = "离开时锁屏（实验性）";
-"Locking starts the screen saver about 25 s after you leave; it's only a real lock if “Require password after screen saver begins” is set to Immediately (Lock Screen settings). Automatic unlock types your account password into the lock screen — while it's unlocked, anyone at the Mac has your desktop." = "断开连接约 25 秒后，Mac 会启动屏幕保护程序。只有将“系统设置”>“锁屏”中的“屏幕保护程序启动或显示器关闭后需要密码”设为“立即”，Mac 才会在屏保启动时锁定。自动解锁会在锁屏界面输入你的账户密码。解锁期间，任何人都可以直接操作这台 Mac。";
 "Login failed — check the account password" = "登录失败，请检查账户密码";
 "Make the remote display the main one while connected" = "连接期间将远程屏幕设为主屏";
 "Measures round-trip time with small probes and bandwidth from large pictures, and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network." = "用少量数据测量往返延迟，用较大的画面更新测量带宽，并将结果发送给 mstsc、Windows App 等客户端。关闭后，客户端可能在网络流畅时仍提示网速慢。";
@@ -151,7 +146,6 @@
 "OK" = "好";
 "Off = loopback only (127.0.0.1), reachable from this Mac only." = "关闭时仅监听本机回环地址（127.0.0.1），只有这台 Mac 能连接。";
 "Offer UDP multitransport" = "允许使用 UDP 多传输";
-"On connect, the Mac's windows move onto the virtual display the client sees (no Ctrl+Alt+G needed); on disconnect, they move back to the Mac's screen." = "连接时自动将 Mac 上的窗口移到虚拟屏，无需按 Ctrl+Alt+G。断开后移回本机屏幕。";
 "Open Accessibility settings" = "打开辅助功能设置";
 "Open Logs" = "打开日志";
 "Open Privacy & Security" = "打开“隐私与安全性”";
@@ -211,7 +205,6 @@
 "Server running" = "服务运行中";
 "Server running (PID %@)" = "服务正在运行（PID %@）";
 "Server stopped" = "服务已停止";
-"Serves a headless display at the resolution below instead of mirroring the physical panel — the local Mac screen stays free." = "在虚拟屏上显示远程桌面。下方分辨率决定初始尺寸，默认会根据客户端分辨率自动调整。";
 "Set Account Password…" = "设置账户密码…";
 "Set Up Remote Desktop Preset" = "载入远程桌面预设";
 "Set Up macrdp" = "开始使用 macrdp";
@@ -242,7 +235,6 @@
 "Swiss German" = "瑞士德语";
 "System Default" = "跟随系统";
 "That password isn't right" = "密码不正确";
-"The Dock, the menu bar and new windows appear in the remote session; the Mac's own screen stays on as a second display, and is main again, with the windows back on it, when the last client leaves." = "程序坞、菜单栏和新窗口显示在远程桌面，本机屏幕保持点亮并作为副屏。最后一个客户端断开后，本机屏幕恢复为主屏，窗口也会移回。";
 "The ceiling is the maximum. With Adaptive on, the server drops below it under congestion (thin/lossy link) and climbs back when it clears; on a clean link it stays at the ceiling. H.264 only." = "启用自适应码率后，网络拥塞时会降低 H.264 码率，网络恢复时会逐步升回上限。";
 "The client layout is detected automatically. You can override it without changing the Mac’s input source." = "默认自动识别客户端键盘布局，也可手动指定。不会更改 Mac 的输入法。";
 "The client's drive mounts on the Mac as a real volume (read-write)." = "将客户端驱动器挂载为 Mac 上可读写的宗卷。";
@@ -266,7 +258,6 @@
 "Unchecked" = "未检查";
 "Unconfirmed" = "未确认";
 "Undo" = "撤销";
-"Unlock it automatically when a client reconnects" = "客户端重新连接时自动解锁";
 "Unplug and reconnect %@ so macOS loads the driver. Make sure the client redirects its smart card." = "请拔下并重新插入%@，以便 macOS 加载驱动。请确认客户端已开启智能卡重定向。";
 "Unsaved changes — Apply to restart the server with them" = "有未保存的更改，应用后会重启运行中的服务";
 "Update Password" = "更新密码";
@@ -319,5 +310,27 @@
 "The server reads the password from %@ (PASSWORD_FILE). RDP clients sign in with your Mac account." = "服务器从 %@ (PASSWORD_FILE) 读取密码。RDP 客户端使用你的 Mac 账户登录。";
 "PASSWORD_FILE and USE_KEYCHAIN=1 are both set, so the server won't start. Set USE_KEYCHAIN=0 in config.env to use the file." = "PASSWORD_FILE 和 USE_KEYCHAIN=1 同时设置，服务器不会启动。要使用该文件，请在 config.env 中设置 USE_KEYCHAIN=0。";
 "The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "服务器不从钥匙串读取密码 (USE_KEYCHAIN=0)。";
+"Disconnect Virtual Display" = "断开虚拟屏";
+"Remaining windows may appear on the Mac." = "保留在虚拟屏幕上的窗口可能会显示在本机。";
+"Could not confirm virtual display disconnection" = "未能确认虚拟屏是否已断开";
+"Virtual display disconnected" = "虚拟屏已断开";
+"It may already have been removed or reused. Reopen the menu to check." = "虚拟屏可能已移除或正在使用。请重新打开菜单查看。";
+"Detaching physical screens automatically moves windows to the remote display." = "断开物理屏时，窗口会自动移到远程桌面。";
+"Gather windows on connect and return them to the Mac on disconnect. Even when off, macOS may move windows when the display disappears." = "连接时集中窗口，断开后移回 Mac。即使关闭此项，移除虚拟屏时 macOS 也可能移动窗口。";
+"The Dock, menu bar and new windows appear remotely. Moving existing windows is optional. The Mac's screen stays on as a second display." = "程序坞、菜单栏和新窗口显示在远程桌面。本机屏幕保持开启作为副屏，已有窗口是否移动可单独选择。";
+"Using multiple displays in mstsc or Windows App creates one virtual display per client screen at 1×. A single Retina display still uses 2× when HiDPI is enabled." = "在 mstsc 或 Windows App 中启用多显示器后，每台客户端显示器对应一块虚拟屏。多屏会话使用 1 倍缩放。虚拟屏启用 HiDPI 时，单屏视网膜客户端仍可使用 2 倍缩放。";
+"Blank (lockable)" = "黑屏（可锁屏）";
+"Blank (can't lock)" = "黑屏（不可锁屏）";
+"Automatically unlock the Mac on connection" = "连接时自动解锁 Mac";
+"Automatically lock the Mac on disconnect" = "断开连接时自动锁定 Mac";
+"The display follows the client’s size and stays connected by default. Disconnect it from the menu bar when idle." = "虚拟屏跟随客户端尺寸，默认保持连接。空闲时可从菜单栏断开。";
+"Return windows to the Mac on disconnect" = "断开时将窗口移回 Mac";
+"Disconnect the virtual display after locking" = "锁定后断开虚拟屏";
+"Locks after about 25 seconds by default. If locking fails, the virtual display stays connected." = "默认约 25 秒后锁定。锁定失败时保留虚拟屏。";
+"After 2.5 seconds, anyone at the Mac may see and use the desktop." = "断开 2.5 秒后，本机旁的人可能看到并操作桌面。";
+"Windows stay on the virtual display. You can disconnect it from the menu bar." = "窗口留在虚拟屏，可从菜单栏手动断开。";
+"Enters your password on a locked Mac, including when switching clients. Anyone at the Mac may then use your desktop." = "仅在 Mac 已锁定时输入密码，切换客户端时也适用。解锁后，本机旁的人也可能使用你的桌面。";
+"Gather windows on connection. They stay on the virtual display after locking." = "连接时将窗口移到虚拟屏，锁定后留在原处。";
+"In Lock Screen settings, set Require password to Immediately." = "请在“锁定屏幕”设置中将“要求输入密码”设为“立即”。";
 "Sharp text" = "清晰文字";
 "When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "屏幕静止时，以无损方式重新发送文字和界面细节，使其清晰而不模糊。仅限 H.264；仅限单显示器会话。";

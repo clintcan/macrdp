@@ -389,13 +389,10 @@ private struct DisplayTab: View {
     var body: some View {
         Form {
             Section(L("Virtual display")) {
-                // Each caption is the toggle's second line: a grouped form
-                // renders it as a wrapping subtitle. As a separate Text row it
-                // was cut to one line here, because the Resolution menu makes
-                // the form lay this section's rows out on a single line.
+                // Keep captions inside each toggle so the grouped form wraps them.
                 Toggle(isOn: model.boolBinding("VIRTUAL_DISPLAY")) {
                     Text(L("Headless virtual display"))
-                    Text(L("Serves a headless display at the resolution below instead of mirroring the physical panel — the local Mac screen stays free."))
+                    Text(L("The display follows the client’s size and stays connected by default. Disconnect it from the menu bar when idle."))
                 }
                 Picker(L("Resolution"), selection: Binding(
                     get: { model.resolution }, set: { model.setResolution($0) })) {
@@ -404,20 +401,26 @@ private struct DisplayTab: View {
                     }
                 }
                 .disabled(!model.bool("VIRTUAL_DISPLAY"))
-                Toggle(isOn: model.boolBinding("RESTORE_WINDOWS_ON_DISCONNECT")) {
+                Toggle(isOn: model.moveWindowsBinding) {
                     Text(L("Move windows to the remote session while connected"))
-                    Text(L("On connect, the Mac's windows move onto the virtual display the client sees (no Ctrl+Alt+G needed); on disconnect, they move back to the Mac's screen."))
+                    if model.windowMoveRequired {
+                        Text(L("Detaching physical screens automatically moves windows to the remote display."))
+                    } else if model.disconnectLockEnabled && !model.releaseAfterLock {
+                        Text(L("Gather windows on connection. They stay on the virtual display after locking."))
+                    } else {
+                        Text(L("Gather windows on connect and return them to the Mac on disconnect. Even when off, macOS may move windows when the display disappears."))
+                    }
                 }
-                .disabled(!model.bool("VIRTUAL_DISPLAY"))
+                .disabled(!model.bool("VIRTUAL_DISPLAY") || model.windowMoveRequired)
                 Toggle(isOn: model.boolBinding("MAIN_DISPLAY_WHILE_CONNECTED")) {
                     Text(L("Make the remote display the main one while connected"))
-                    Text(L("The Dock, the menu bar and new windows appear in the remote session; the Mac's own screen stays on as a second display, and is main again, with the windows back on it, when the last client leaves."))
+                    Text(L("The Dock, menu bar and new windows appear remotely. Moving existing windows is optional. The Mac's screen stays on as a second display."))
                 }
                 .disabled(!model.bool("VIRTUAL_DISPLAY") || model.primaryMode != "none")
                 Toggle(isOn: model.boolBinding("MULTI_MONITOR")) {
                     Text(L("Use all of the client's monitors (experimental)"))
                     Text(model.multiMonitorAllowed
-                        ? L("A client using several monitors (mstsc “Use all my monitors”, Windows App’s multiple displays) gets one remote monitor per local one, each its own virtual display. Multi-monitor sessions run at 1x; with a HiDPI virtual display, one-monitor Retina clients still get a 2x desktop.")
+                        ? L("Using multiple displays in mstsc or Windows App creates one virtual display per client screen at 1×. A single Retina display still uses 2× when HiDPI is enabled.")
                         : L("Needs the headless virtual display and “Keep local screen on” below."))
                 }
                 .disabled(!model.multiMonitorAllowed)
@@ -427,8 +430,8 @@ private struct DisplayTab: View {
                     get: { model.primaryMode }, set: { model.setPrimaryMode($0) })) {
                     Text(L("Keep local screen on")).tag("none")
                     Text(L("Detach — move apps to remote")).tag("detach")
-                    Text(L("Blank — keep apps on Mac (lockable)")).tag("shield")
-                    Text(L("Blank — keep apps on Mac (can't lock)")).tag("capture")
+                    Text(L("Blank (lockable)")).tag("shield")
+                    Text(L("Blank (can't lock)")).tag("capture")
                 }
                 .pickerStyle(.radioGroup)
                 Text(L("Detach/Blank auto-enable the virtual display. “Blank (can't lock)” uses capture — while engaged the Mac CANNOT be locked. “Blank (lockable)” shields with a black window and stays lockable."))
@@ -436,21 +439,44 @@ private struct DisplayTab: View {
             }
             Section(L("Lock while away (experimental)")) {
                 let headless = model.primaryMode != "none"
-                Toggle(L("Lock the Mac when the last client disconnects"),
-                       isOn: model.boolBinding("LOCK_ON_DISCONNECT"))
-                    .disabled(!headless)
-                Toggle(L("Unlock it automatically when a client reconnects"),
-                       isOn: model.boolBinding("AUTO_UNLOCK"))
-                    .disabled(!headless)
                 if !headless {
                     Text(L("Needs one of the Detach/Blank modes above."))
                         .font(.caption).foregroundColor(.secondary)
-                } else if model.bool("LOCK_ON_DISCONNECT") && !model.bool("AUTO_UNLOCK") {
-                    Text(L("Without automatic unlock you'll need to be at the Mac to unlock it — a remote-only Mac would be unreachable once it locks."))
-                        .font(.caption).foregroundColor(.orange)
+                } else {
+                    Toggle(isOn: model.boolBinding("LOCK_ON_DISCONNECT")) {
+                        Text(L("Automatically lock the Mac on disconnect"))
+                        if model.disconnectLockEnabled {
+                            Text(L("Locks after about 25 seconds by default. If locking fails, the virtual display stays connected."))
+                        } else {
+                            Text(L("After 2.5 seconds, anyone at the Mac may see and use the desktop."))
+                                .foregroundColor(.orange)
+                        }
+                    }
+                    Toggle(isOn: model.releaseAfterLockBinding) {
+                        Text(L("Disconnect the virtual display after locking"))
+                        if model.releaseAfterLock {
+                            Text(L("Remaining windows may appear on the Mac."))
+                        } else {
+                            Text(L("Windows stay on the virtual display. You can disconnect it from the menu bar."))
+                        }
+                    }
+                    .disabled(!model.disconnectLockEnabled)
+                    if !model.disconnectLockEnabled && model.windowMoveRequired {
+                        Toggle(L("Return windows to the Mac on disconnect"), isOn: model.boolBinding("RESTORE_WINDOWS_ON_DISCONNECT"))
+                    }
+                    Toggle(isOn: model.boolBinding("AUTO_UNLOCK")) {
+                        Text(L("Automatically unlock the Mac on connection"))
+                        Text(L("Enters your password on a locked Mac, including when switching clients. Anyone at the Mac may then use your desktop."))
+                    }
+                    if model.disconnectLockEnabled && !model.bool("AUTO_UNLOCK") {
+                        Text(L("Without automatic unlock you'll need to be at the Mac to unlock it — a remote-only Mac would be unreachable once it locks."))
+                            .font(.caption).foregroundColor(.orange)
+                    }
+                    if model.disconnectLockEnabled {
+                        Text(L("In Lock Screen settings, set Require password to Immediately."))
+                            .font(.caption).foregroundColor(.secondary)
+                    }
                 }
-                Text(L("Locking starts the screen saver about 25 s after you leave; it's only a real lock if “Require password after screen saver begins” is set to Immediately (Lock Screen settings). Automatic unlock types your account password into the lock screen — while it's unlocked, anyone at the Mac has your desktop."))
-                    .font(.caption).foregroundColor(.secondary)
             }
         }
         .formStyle(.grouped)
