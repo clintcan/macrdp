@@ -23,8 +23,12 @@ then delete; promote a parked item to *In flight* when work actually starts.
   code unchanged since apart from `--help` texts) ran a 48 h soak on the mini: 49 h 47 m, one process
   throughout, 0 panics, 0 errors, 15 warnings of known kinds, memory 22–123 MB with no growth.
   Still pending from before: the CVE numbers for the three published advisories (if none by early
-  January, ask MITRE and give the GHSA as the existing advisory). Next: the post-1.0 drafts below,
-  #459/#460 (1.0.1), and the held outside PRs (#379, #435, #409, #415, #425, wakewon's).
+  January, ask MITRE and give the GHSA as the existing advisory). Next: the post-1.0 drafts below
+  and the held outside PRs (#379, #435, #409, #415, #425, wakewon's).
+- [x] **1.0.1 — released (2026-12-31).** A security release: GHSA-g36r-c8rw-374p (UDP listener:
+  unauthenticated peers) and GHSA-j32f-wvfp-g73x (auto-unlock per-key lock check; smart-card reset,
+  bridge protocol 3), both found in internal testing on 2026-12-30; plus #459, #460, #461, #462,
+  #469, #472. Live-verified on the mini. Not live-tested: the smart-card reset itself (unit tests).
 - [ ] **The 2026-12-16 mini freeze: follow-up.** Root cause likely, not proven: the server runs on the
   main thread and a synchronous call there never returned (WindowServer logged `universalaccessd`
   failing its pings from the session's connect; on the mini it fails them all day, with or without a

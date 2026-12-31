@@ -30,7 +30,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Status
 
 1.0 — daily-driver usable on a trusted LAN and over the internet (VPN/ZeroTier), under the
-compatibility promise (`docs/compatibility.md`). **Latest release: v1.0.0** (the promise takes effect;
+compatibility promise (`docs/compatibility.md`). **Latest release: v1.0.1** (security release GHSA-g36r-c8rw-374p + GHSA-j32f-wvfp-g73x: UDP listener keeps
+unauthenticated peers off sessions, auto-unlock re-checks the lock per key, a smart-card reset resets the card + bridge
+protocol 3; Print Screen→F13 #469, mouse side buttons #461, Title Case #462; IronRDP pin 7972a21a; v1.0.0: the promise takes effect;
 mouse deltas #433, dead-connection drop with lock-on-disconnect #413/#440, 48 h soak passed; v0.19.6: autorelease pools around input and the NSCursor fallback #431; v0.19.5: mic in stereo: mstsc 26100 sends half-rate mono #427/#432; display-only SCK queries #426;
 connect-time auto-detect off, IronRDP pin 85e4fa1d; v0.19.4: security release GHSA-w8w5-9q5x-4v5p: drive NFS mount token + bind at mount,
 Keychain password via `security -i` stdin; paste survives a client copy #422; Sharp text switch #421; v0.19.3: ClearCodec
