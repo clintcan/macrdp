@@ -108,7 +108,7 @@ impl AsyncWrite for Conn {
 
 /// macrdp's TCP listener plus the relay socket, served as one source.
 pub struct RelaySource {
-    tcp: TcpConnectionSource,
+    tcp: crate::tcp_drop::TcpDropSource,
     relayed: mpsc::Receiver<RelayedStream>,
 }
 
@@ -119,9 +119,12 @@ impl RelaySource {
         tcp_addr: SocketAddr,
         socket_path: &Path,
         limit: Arc<RelayLimit>,
+        tcp_drop: Option<Duration>,
     ) -> anyhow::Result<Self> {
-        let tcp =
-            TcpConnectionSource::bind(tcp_addr).with_context(|| format!("bind {tcp_addr}"))?;
+        let tcp = crate::tcp_drop::TcpDropSource::new(
+            TcpConnectionSource::bind(tcp_addr).with_context(|| format!("bind {tcp_addr}"))?,
+            tcp_drop,
+        );
         let listener = crate::local_socket::bind_private(socket_path)
             .with_context(|| format!("bind the relay socket {}", socket_path.display()))?;
         let (tx, relayed) = mpsc::channel(MAX_QUEUED);
@@ -268,7 +271,7 @@ mod tests {
     async fn a_relayed_connection_comes_from_the_headers_client() {
         let dir = dir();
         let path = dir.0.join(SOCKET_NAME);
-        let mut source = RelaySource::bind(local(), &path, no_cap()).unwrap();
+        let mut source = RelaySource::bind(local(), &path, no_cap(), None).unwrap();
 
         let client = SocketAddr::from((Ipv4Addr::new(203, 0, 113, 50), 49_152));
         let mut relay = UnixStream::connect(&path).await.unwrap();
@@ -296,7 +299,7 @@ mod tests {
     async fn a_connection_without_a_valid_header_never_reaches_the_server() {
         let dir = dir();
         let path = dir.0.join(SOCKET_NAME);
-        let mut source = RelaySource::bind(local(), &path, no_cap()).unwrap();
+        let mut source = RelaySource::bind(local(), &path, no_cap(), None).unwrap();
 
         // RDP straight away (an X.224 connection request), no PROXY header.
         let mut relay = UnixStream::connect(&path).await.unwrap();
@@ -325,7 +328,7 @@ mod tests {
     async fn tcp_connections_are_served_as_before_with_their_own_address() {
         let dir = dir();
         let path = dir.0.join(SOCKET_NAME);
-        let mut source = RelaySource::bind(local(), &path, no_cap()).unwrap();
+        let mut source = RelaySource::bind(local(), &path, no_cap(), None).unwrap();
         let addr = source.tcp.local_addr().unwrap();
 
         // A PROXY header sent over TCP is just bytes: the peer stays the real one.
@@ -352,7 +355,7 @@ mod tests {
         let dir = dir();
         let path = dir.0.join(SOCKET_NAME);
         let limit = Arc::new(RelayLimit::for_tests(1));
-        let mut source = RelaySource::bind(local(), &path, Arc::clone(&limit)).unwrap();
+        let mut source = RelaySource::bind(local(), &path, Arc::clone(&limit), None).unwrap();
         let mut hook = RelayLimitHook(Arc::clone(&limit));
         let server_side = SocketAddr::from((Ipv4Addr::LOCALHOST, 3390));
 
@@ -389,7 +392,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = dir();
         let path = dir.0.join(SOCKET_NAME);
-        let _source = RelaySource::bind(local(), &path, no_cap()).unwrap();
+        let _source = RelaySource::bind(local(), &path, no_cap(), None).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }

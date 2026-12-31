@@ -34,7 +34,7 @@ use ironrdp_rdpdr::pdu::esc::{
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use ironrdp_server::{RdpdrHandle, SCARD_LEAVE_CARD, SCARD_SHARE_SHARED};
+use ironrdp_server::{RdpdrHandle, SCARD_RESET_CARD, SCARD_SHARE_SHARED};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::task::{JoinHandle, JoinSet};
@@ -53,6 +53,9 @@ const CMD_POWER_ON: u8 = 1;
 const CMD_POWER_OFF: u8 = 2;
 const CMD_TRANSMIT: u8 = 3;
 const CMD_PRESENCE: u8 = 4;
+/// (bridge protocol 3) Reset the card on the client and power it on again;
+/// answered like `CMD_POWER_ON`.
+const CMD_RESET: u8 = 5;
 
 /// Upper bound on a `CMD_TRANSMIT` command-APDU length: the handler's 32-bit
 /// `send_len` is capped before allocating, so a bogus length can't force a
@@ -185,7 +188,7 @@ impl Session {
                     };
                     stream.write_u8(u8::from(present)).await?;
                 }
-                CMD_POWER_ON => match self.power_on().await {
+                CMD_POWER_ON | CMD_RESET => match self.power_up(cmd == CMD_RESET).await {
                     Ok(atr) => {
                         let len = u8::try_from(atr.len()).unwrap_or(0);
                         stream.write_u8(0).await?;
@@ -345,13 +348,25 @@ impl Session {
             .await
     }
 
+    /// Releases the card with a reset on the client, so a verified PIN or a
+    /// selected applet doesn't outlive a power-down or a reset from macOS (with
+    /// `SCARD_LEAVE_CARD` the client's card kept them until the session ended).
     async fn power_off(&mut self) -> Result<()> {
         if let Some((card, _)) = self.card.take() {
             self.handle
-                .scard_disconnect(self.device_id, card, SCARD_LEAVE_CARD)
+                .scard_disconnect(self.device_id, card, SCARD_RESET_CARD)
                 .await?;
         }
         Ok(())
+    }
+
+    /// Powers the card on; with `reset` (a reset from macOS), resets the
+    /// client's card first and connects to it again.
+    async fn power_up(&mut self, reset: bool) -> Result<Vec<u8>> {
+        if reset {
+            self.power_off().await?;
+        }
+        self.power_on().await
     }
 
     /// Best-effort release of the card + context when the handler disconnects
@@ -360,9 +375,10 @@ impl Session {
     /// channel closes.)
     async fn teardown(&mut self) {
         if let Some((card, _)) = self.card.take() {
+            // Reset too: the next connection must not find the card verified.
             let _ = self
                 .handle
-                .scard_disconnect(self.device_id, card, SCARD_LEAVE_CARD)
+                .scard_disconnect(self.device_id, card, SCARD_RESET_CARD)
                 .await;
         }
         if let Some(context) = self.context.take() {

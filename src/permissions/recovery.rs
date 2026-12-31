@@ -78,7 +78,7 @@ pub(crate) struct Trial(u64);
 #[cfg(target_os = "macos")]
 impl Trial {
     pub(crate) fn begin() -> Result<Option<Self>, ()> {
-        let live = core_graphics::access::ScreenCaptureAccess.preflight();
+        let live = super::screen::preflight();
         GATE.lock().unwrap().begin(live).map(|v| v.map(Self))
     }
 

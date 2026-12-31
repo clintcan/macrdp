@@ -76,6 +76,8 @@ struct PresenterState {
     queue: Retained<NSOperationQueue>,
     dst: PathBuf,
     index: i32,
+    /// The lock on the client's file list (see `RemoteEntry::clip_data_id`).
+    clip_data_id: Option<u32>,
     size: u64,
     router: DownloadRouter,
     sender: EventSender,
@@ -187,7 +189,10 @@ declare_class!(
             if !*done {
                 debug!(id, path = ?state.dst, "lazy presenter: downloading on read");
                 let res = state.rt.block_on(crate::file_promise::fetch_one_file(
-                    state.index,
+                    crate::file_promise::RemoteFile {
+                        index: state.index,
+                        clip_data_id: state.clip_data_id,
+                    },
                     Some(state.size),
                     &state.dst,
                     &state.router,
@@ -373,6 +378,7 @@ pub fn spawn_lazy_paste(
             queue: queue.clone(),
             dst: dst.clone(),
             index: e.index,
+            clip_data_id: e.clip_data_id,
             size,
             router: router.clone(),
             sender: sender.clone(),

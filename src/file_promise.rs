@@ -139,6 +139,28 @@ pub struct RemoteEntry {
     /// MS-RDPECLIP relative directory path (using `\` as the separator),
     /// e.g. `MyFolder\sub`. `None` for top-level entries.
     pub relative_path: Option<String>,
+    /// The lock (clipDataId) taken on the client's file list, sent with every
+    /// FileContentsRequest so the client answers from that list even after a
+    /// new copy there. Without it a copy on the client during a paste made
+    /// the requests name the new clipboard and the paste failed.
+    pub clip_data_id: Option<u32>,
+}
+
+/// A file of the client's file list: its index, and the lock on the list
+/// (see [`RemoteEntry::clip_data_id`]).
+#[derive(Clone, Copy, Debug)]
+pub struct RemoteFile {
+    pub index: i32,
+    pub clip_data_id: Option<u32>,
+}
+
+impl RemoteEntry {
+    pub fn file(&self) -> RemoteFile {
+        RemoteFile {
+            index: self.index,
+            clip_data_id: self.clip_data_id,
+        }
+    }
 }
 
 /// Spawned by `on_remote_file_list`: downloads every entry in `entries`
@@ -224,7 +246,7 @@ pub fn spawn_remote_paste(
                 }
             }
             match fetch_one_file(
-                e.index,
+                e.file(),
                 e.size,
                 dst,
                 &router,
@@ -440,7 +462,7 @@ fn publish_to_pasteboard(paths: &[PathBuf], self_change_count: &SelfChangeCount)
 /// internally) and by `file_promise_lazy::LazyPresenter` (one call per
 /// file on the read-coordination block).
 pub async fn fetch_one_file(
-    index: i32,
+    file_ref: RemoteFile,
     size_hint: Option<u64>,
     dst: &Path,
     router: &DownloadRouter,
@@ -450,7 +472,7 @@ pub async fn fetch_one_file(
 ) -> Result<(), String> {
     let total = match size_hint {
         Some(s) => s,
-        None => fetch_size(index, router, sender).await?,
+        None => fetch_size(file_ref, router, sender).await?,
     };
     // The size is the client's claim. Refuse one that can't fit before
     // `set_len` makes a sparse file of that size.
@@ -495,7 +517,7 @@ pub async fn fetch_one_file(
     while set.len() < max_parallel_chunks {
         let Some((p, sz)) = plan.next() else { break };
         set.spawn(chunk_task(
-            index,
+            file_ref,
             p,
             sz,
             router.clone(),
@@ -520,7 +542,7 @@ pub async fn fetch_one_file(
         }
         if let Some((p, sz)) = plan.next() {
             set.spawn(chunk_task(
-                index,
+                file_ref,
                 p,
                 sz,
                 router.clone(),
@@ -591,7 +613,7 @@ fn free_bytes(dir: &Path) -> Option<u64> {
 }
 
 async fn chunk_task(
-    index: i32,
+    file_ref: RemoteFile,
     position: u64,
     requested_size: u32,
     router: DownloadRouter,
@@ -600,7 +622,7 @@ async fn chunk_task(
 ) -> Result<(), String> {
     fill_range(position, requested_size, &file, |pos, size| {
         let (router, sender) = (router.clone(), sender.clone());
-        async move { fetch_range(index, pos, size, &router, &sender).await }
+        async move { fetch_range(file_ref, pos, size, &router, &sender).await }
     })
     .await
 }
@@ -660,23 +682,42 @@ where
     Ok(())
 }
 
+/// A SIZE request for `file`, naming the lock on its list.
+fn size_request(stream_id: u32, file: RemoteFile) -> FileContentsRequest {
+    FileContentsRequest {
+        stream_id,
+        index: file.index,
+        flags: FileContentsFlags::SIZE,
+        position: 0,
+        requested_size: 8,
+        data_id: file.clip_data_id,
+    }
+}
+
+/// A RANGE request for `file`, naming the lock on its list.
+fn range_request(
+    stream_id: u32,
+    file: RemoteFile,
+    position: u64,
+    requested_size: u32,
+) -> FileContentsRequest {
+    FileContentsRequest {
+        stream_id,
+        index: file.index,
+        flags: FileContentsFlags::RANGE,
+        position,
+        requested_size,
+        data_id: file.clip_data_id,
+    }
+}
+
 async fn fetch_size(
-    index: i32,
+    file: RemoteFile,
     router: &DownloadRouter,
     sender: &EventSender,
 ) -> Result<u64, String> {
     let (stream_id, rx) = router.register();
-    push_request(
-        sender,
-        FileContentsRequest {
-            stream_id,
-            index,
-            flags: FileContentsFlags::SIZE,
-            position: 0,
-            requested_size: 8,
-            data_id: None,
-        },
-    )?;
+    push_request(sender, size_request(stream_id, file))?;
     let resp = rx.await.map_err(|_| "size: channel closed".to_string())?;
     if resp.is_error() {
         return Err("size: remote returned CB_RESPONSE_FAIL".into());
@@ -685,7 +726,7 @@ async fn fetch_size(
 }
 
 async fn fetch_range(
-    index: i32,
+    file: RemoteFile,
     position: u64,
     requested_size: u32,
     router: &DownloadRouter,
@@ -694,14 +735,7 @@ async fn fetch_range(
     let (stream_id, rx) = router.register();
     push_request(
         sender,
-        FileContentsRequest {
-            stream_id,
-            index,
-            flags: FileContentsFlags::RANGE,
-            position,
-            requested_size,
-            data_id: None,
-        },
+        range_request(stream_id, file, position, requested_size),
     )?;
     let resp = rx.await.map_err(|_| "range: channel closed".to_string())?;
     if resp.is_error() {
@@ -783,7 +817,10 @@ mod tests {
             .build()
             .unwrap();
         let result = rt.block_on(fetch_one_file(
-            0,
+            RemoteFile {
+                index: 0,
+                clip_data_id: None,
+            },
             Some(1 << 55),
             &dst,
             &DownloadRouter::default(),
@@ -866,7 +903,31 @@ mod tests {
             size: None,
             is_dir: false,
             relative_path: rp.map(|s| s.to_owned()),
+            clip_data_id: None,
         }
+    }
+
+    /// Every request names the locked list, so the client answers from it
+    /// even after a new copy there (the 1.0 paste gate).
+    #[test]
+    fn requests_name_the_locked_file_list() {
+        let locked = RemoteFile {
+            index: 2,
+            clip_data_id: Some(7),
+        };
+        assert_eq!(size_request(1, locked).data_id, Some(7));
+        let r = range_request(1, locked, 4096, 512);
+        assert_eq!(
+            (r.data_id, r.index, r.position, r.requested_size),
+            (Some(7), 2, 4096, 512)
+        );
+        assert_eq!(r.flags, FileContentsFlags::RANGE);
+        // No lock (the client can't lock): no clipDataId, as before.
+        let unlocked = RemoteFile {
+            index: 2,
+            clip_data_id: None,
+        };
+        assert_eq!(range_request(1, unlocked, 0, 1).data_id, None);
     }
 
     #[test]

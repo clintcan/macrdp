@@ -132,7 +132,7 @@ Click the menu-bar icon for the controller's menu:
 | **Language** | Changes the controller language immediately, even during a remote session. |
 | **Setup Guide…** | Reopens the [guide](#first-start) to manage permissions. |
 | **Start** / **Stop** / **Restart** | Starts or stops the server. The first Start sets everything up. |
-| **Re-enter Password…** | Shown if the stored password no longer works (for example after you changed it). |
+| **Re-enter Password…** | Shown if the stored password no longer works (for example after you changed it). With a password file (`PASSWORD_FILE`) the menu says so instead: fix the file and the server reads it again. |
 | **Quit Controller** | Closes the controller; the server keeps running. |
 
 Choose **Language** from the menu bar or use the globe in the settings sidebar.
@@ -142,9 +142,14 @@ The controller remembers your choice and updates open windows, including the
 setup guide, without losing unsaved edits or changing your remote keyboard layout.
 macOS controls the language of system dialogs.
 
-The settings window has five sections. Change what you need and click **Apply**: the server
-restarts with the new settings, which drops a connected client for a moment. **Revert** undoes
-changes you haven't applied.
+Click **Apply** to save your changes. If the server is running, it restarts in the background
+and disconnects any connected client. The message at the bottom of Settings tells you when
+the file is saved and when the new server is listening. If the server was stopped, the changes
+take effect the next time you start it.
+
+You can keep editing during a restart. Click **Apply** again when it becomes available to save
+those later changes, or **Revert** to discard them. If the restart fails or the controller
+can't confirm the listener, check **Status** and the server log before reconnecting.
 
 ### Status
 
@@ -162,7 +167,9 @@ bitrate, frame rate and network delay.
 - **Report connection quality to the client**: lets Windows clients show the real connection
   quality instead of warning "Your network might be slow". Leave it on.
 - **Change Account Password…**: update the stored password after you change your Mac password.
-- **Set Up Remote Desktop preset**: one click for the typical unattended setup (a virtual display,
+  With `PASSWORD_FILE` in `config.env` the server reads the password from that file instead,
+  and this section shows the file rather than the button.
+- **Set Up Remote Desktop Preset**: one click for the typical unattended setup (a virtual display,
   the Mac's own screen switched off while connected, H.264 video, the app switcher). Review the
   result, then Apply.
 
@@ -210,6 +217,9 @@ clients a normal one (see [Configuration](configuration.md)).
 - **Bitrate**: the most video data per second. With **Adaptive bitrate** on, macrdp lowers it
   when the network gets congested and raises it again when it clears; leave that on, especially
   over a VPN.
+- **Sharp text**: when the screen is still, macrdp sends text and interface details again
+  without compression, so they look crisp instead of slightly blurred. Leave it on; it works with
+  H.264 and in one-monitor sessions. (Config key `LOSSLESS_TEXT`.)
 - **HiDPI capture**: for the Mac's *physical* screen only (without the virtual display): sends its
   full Retina resolution.
 - **AAC audio**: compresses the sound (about 11× less data) at the cost of ~40–50 ms more delay.
@@ -233,17 +243,19 @@ clients a normal one (see [Configuration](configuration.md)).
   to quit, an on-screen app switcher, and un-minimizing with Cmd+Tab.
 - **UDP multitransport**: lets mstsc on the same network use a UDP connection for sound, which
   copes better with a busy link. *Move video onto UDP* is experimental. Slow links (VPNs) stay on
-  TCP automatically, and other clients ignore it.
+  TCP automatically, and other clients ignore it. Turning on *Move video onto UDP* enables
+  H.264. Turning off H.264 also turns off video migration and leaves the UDP tunnel enabled
+  if it was already on.
 - **Live statistics endpoint**: shows live video figures in [Status](#status).
 - **Accept connections from a local relay**: for a tunnel or reverse proxy running on this Mac. It
   forwards connections through a private socket and tells macrdp each client's real address, so
   sign-in limits and the audit log see the actual client rather than the Mac itself. Leave it off
   unless your relay's instructions ask for it. Setting one up, with an HAProxy example:
   [The local relay socket](relay-socket.md).
-- **Extra flags**, **Edit config.env directly…**, **Open Logs**: for settings not in the window,
+- **Extra flags**, **Edit config.env Directly…**, **Open Logs**: for settings not in the window,
   and for troubleshooting (see [Configuration](configuration.md) for every option).
 - **Permissions** shows the server's Screen Recording and Accessibility status.
-  **Refresh status** checks again without prompting. **Setup Guide…** opens the
+  **Refresh Status** checks again without prompting. **Setup Guide…** opens the
   [step-by-step instructions](#first-start) and the app icon you can drag into System Settings.
 
 ## Common setups
@@ -252,7 +264,7 @@ clients a normal one (see [Configuration](configuration.md)).
 *Move windows to the remote session* and *Make the remote display the main one* on. You get your
 windows, Dock and menu bar remotely; when you leave, everything comes back to the Mac's screen.
 
-**An unattended Mac (a Mac mini in a cupboard, say).** Use **Set Up Remote Desktop preset** in
+**An unattended Mac (a Mac mini in a cupboard, say).** Use **Set Up Remote Desktop Preset** in
 Connection, or: *Headless virtual display* on and *Blank (lockable)*. Turn on *Lock while away* if
 the Mac could be reached by someone in person. Keep it on power, with the lid open if it's a
 laptop: a sleeping Mac doesn't answer connections, and macOS won't stay awake on battery or with
@@ -279,7 +291,7 @@ PC's **Edit › Devices & Audio** (names vary a little by platform).
 | **Drives** | Drive redirection | Drives (pick which) | a volume in Finder, read-write |
 | **Microphone** | Microphone redirection + **Install macrdp Microphone…** once | Record from this computer | "macrdp Microphone" in FaceTime, Zoom… |
 | **Webcam** | Camera redirection + **Enable macrdp Camera…** once | Video capture devices | "macrdp Camera" in FaceTime, Photo Booth, Zoom… |
-| **Smart card** | Smart-card redirection + **Install smart-card handler…** once | Smart cards | usable by Mac apps that support smart cards |
+| **Smart card** | Smart-card redirection + **Install Smart-Card Handler…** once | Smart cards | usable by Mac apps that support smart cards |
 | **USB devices** | in config.env (experimental) | USB devices (mstsc needs a Group Policy setting) | the device appears on the Mac |
 
 Notes:
@@ -300,7 +312,10 @@ Notes:
 - **Smart card**: macOS only loads the handler when a particular USB device is plugged in, so an
   unattended Mac needs one left attached. See [Smart-card redirection](smart-card-redirection.md).
 - **USB**: experimental; mass storage and game controllers work. For a webcam, use the camera
-  option above instead. Details in [Features](features.md).
+  option above instead: with mstsc, a webcam forwarded as a USB device (under *Other supported
+  RemoteFX USB devices*) shows only a grey picture, because mstsc refuses the camera's USB
+  requests. Untick it there and tick it under *Video capture devices*; it then appears as "macrdp
+  Camera". Details in [Features](features.md).
 
 ## Keyboard and shortcuts
 

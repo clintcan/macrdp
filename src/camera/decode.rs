@@ -210,7 +210,8 @@ fn inspect_luma(image_buffer: CvImageBufferRef, dump_seq: Option<u64>) -> Option
 struct CallbackState {
     decoded: u64,
     errors: u64,
-    last_log: Option<Instant>,
+    /// When to log decode progress (see [`super::LogCadence`]).
+    log: super::LogCadence,
     dumped_pngs: u64,
     /// Phase 3b: the CoreMediaIO sink feed. Each decoded frame is enqueued here so
     /// the "macrdp Camera" presents the live webcam. `None` when the camera
@@ -245,13 +246,7 @@ extern "C" fn decode_output(
     if let Some(feed) = state.feed.as_mut() {
         feed.enqueue(image_buffer);
     }
-    let now = Instant::now();
-    if state
-        .last_log
-        .map(|t| now.saturating_duration_since(t).as_millis() >= 1000)
-        .unwrap_or(true)
-    {
-        state.last_log = Some(now);
+    if let Some(level) = state.log.next(Instant::now()) {
         // SAFETY: valid CVImageBuffer per the status check.
         let (w, h, fmt) = unsafe {
             (
@@ -277,15 +272,24 @@ extern "C" fn decode_output(
         } else {
             None
         };
-        tracing::info!(
-            decoded = state.decoded,
-            errors = state.errors,
-            width = w,
-            height = h,
-            pixel_format = %cc,
-            avg_luma = avg_luma.map(|v| (v * 10.0).round() / 10.0),
-            "camera Phase-2b: VideoToolbox DECODED a frame (Phase-2 GREEN — the redirected webcam decodes)"
-        );
+        let avg_luma = avg_luma.map(|v| (v * 10.0).round() / 10.0);
+        macro_rules! progress {
+            ($level:ident) => {
+                tracing::$level!(
+                    decoded = state.decoded,
+                    errors = state.errors,
+                    width = w,
+                    height = h,
+                    pixel_format = %cc,
+                    avg_luma,
+                    "camera: decoding the redirected webcam"
+                )
+            };
+        }
+        match level {
+            super::LogLevel::Info => progress!(info),
+            super::LogLevel::Debug => progress!(debug),
+        }
     }
 }
 
@@ -312,7 +316,7 @@ impl H264Decoder {
         let cb_state = Box::into_raw(Box::new(CallbackState {
             decoded: 0,
             errors: 0,
-            last_log: None,
+            log: super::LogCadence::default(),
             dumped_pngs: 0,
             feed,
         }));

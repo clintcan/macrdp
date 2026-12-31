@@ -12,7 +12,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let onClose: () -> Void
 
     init(controller: AppController, onClose: @escaping () -> Void) {
-        self.model = SettingsModel(controller: controller)
+        self.model = controller.pendingSettings ?? SettingsModel(controller: controller)
         self.onClose = onClose
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 600, height: 580),
@@ -37,13 +37,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard model.applyState != .saving else { return false }
         guard model.isDirty else { return true }
         let a = NSAlert()
         a.messageText = L("Discard unsaved changes?")
         a.informativeText = L("Some settings haven't been applied yet. Close and discard them?")
         a.addButton(withTitle: L("Discard"))
         a.addButton(withTitle: L("Cancel"))
-        return a.runModal() == .alertFirstButtonReturn
+        guard a.runModal() == .alertFirstButtonReturn else { return false }
+        model.revert()
+        return true
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -199,10 +202,10 @@ struct SettingsView: View {
                 status
                 Spacer()
                 Button(L("Revert")) { model.revert() }
-                    .disabled(!model.isDirty)
+                    .disabled(!model.isDirty || model.applyState == .saving)
                 Button(L("Apply")) { model.apply() }
                     .keyboardShortcut("s", modifiers: .command)
-                    .disabled(!model.isDirty)
+                    .disabled(!model.isDirty || model.applyState.busy)
             }
             .padding(12)
         }
@@ -237,12 +240,27 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var status: some View {
-        if model.isDirty {
+        if model.applyState.busy {
+            ProgressView().controlSize(.small)
+            Text(model.applyState == .saving ? L("Saving settings…") : L("Saved — restarting server…"))
+                .font(.callout)
+            if model.applyState == .restarting && model.isDirty {
+                Text(L("Unsaved changes")).font(.callout)
+            }
+        } else if model.applyState == .saveFailed && model.isDirty {
+            Label(L("Save failed — check config.env permissions"), systemImage: "exclamationmark.triangle")
+                .font(.callout).foregroundColor(.orange)
+        } else if model.applyState == .restartFailed || model.applyState == .unconfirmed {
+            Label(model.applyState == .restartFailed ? L("Saved — restart failed") : L("Saved — listener not confirmed"),
+                  systemImage: "exclamationmark.triangle")
+                .font(.callout).foregroundColor(.orange)
+            if model.isDirty { Text(L("Unsaved changes")).font(.callout) }
+        } else if model.isDirty {
             Label(L("Unsaved changes — Apply to restart the server with them"),
                   systemImage: "pencil.circle")
                 .font(.callout).foregroundColor(.secondary)
-        } else if model.lastAppliedAt != nil {
-            Label(model.serverRunning ? L("Applied — server restarted") : L("Applied (server not running)"),
+        } else if model.applyState == .restarted || model.applyState == .stopped {
+            Label(model.serverRunning ? L("Applied — server restarted") : L("Saved — takes effect on next start"),
                   systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundColor(.secondary)
         } else {
@@ -282,19 +300,31 @@ private struct ConnectionTab: View {
                     .font(.caption).foregroundColor(.secondary)
                 Toggle(L("Report connection quality to the client"),
                        isOn: model.boolBinding("NETWORK_AUTODETECT", default: true))
-                Text(L("Measures round-trip time and bandwidth (a short burst at login, then small probes) and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network."))
+                Text(L("Measures round-trip time with small probes and bandwidth from large pictures, and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network."))
                     .font(.caption).foregroundColor(.secondary)
             }
             Section(L("Account")) {
-                Button(model.controller.hasKeychainPassword()
-                    ? L("Change Account Password…") : L("Set Account Password…")) {
-                    model.controller.setPassword()
+                switch configPasswordSource(model.draft, user: NSUserName()) {
+                case .keychain:
+                    Button(model.controller.hasKeychainPassword()
+                        ? L("Change Account Password…") : L("Set Account Password…")) {
+                        model.controller.setPassword()
+                    }
+                    Text(L("Your password is stored in the login Keychain. RDP clients sign in with your Mac account."))
+                        .font(.caption).foregroundColor(.secondary)
+                case .file(let path):
+                    Text(L("The server reads the password from %@ (PASSWORD_FILE). RDP clients sign in with your Mac account.", path))
+                        .font(.caption).foregroundColor(.secondary)
+                case .conflict:
+                    Text(L("PASSWORD_FILE and USE_KEYCHAIN=1 are both set, so the server won't start. Set USE_KEYCHAIN=0 in config.env to use the file."))
+                        .font(.caption).foregroundColor(.secondary)
+                case .other:
+                    Text(L("The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)."))
+                        .font(.caption).foregroundColor(.secondary)
                 }
-                Text(L("Your password is stored in the login Keychain. RDP clients sign in with your Mac account."))
-                    .font(.caption).foregroundColor(.secondary)
             }
             Section(L("Quick setup")) {
-                Button(L("Set Up Remote Desktop preset")) { model.applyRemoteDesktopPreset() }
+                Button(L("Set Up Remote Desktop Preset")) { model.applyRemoteDesktopPreset() }
                 Text(L("Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply."))
                     .font(.caption).foregroundColor(.secondary)
             }
@@ -323,6 +353,12 @@ private struct VideoTab: View {
                 Toggle(L("Adaptive bitrate (lower under congestion)"), isOn: model.boolBinding("ADAPTIVE_BITRATE"))
                     .disabled(!model.bool("ENABLE_H264", default: true))
                 Text(L("The ceiling is the maximum. With Adaptive on, the server drops below it under congestion (thin/lossy link) and climbs back when it clears; on a clean link it stays at the ceiling. H.264 only."))
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            Section {
+                Toggle(L("Sharp text"), isOn: model.boolBinding("LOSSLESS_TEXT", default: true))
+                    .disabled(!model.bool("ENABLE_H264", default: true))
+                Text(L("When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions."))
                     .font(.caption).foregroundColor(.secondary)
             }
             Section {
@@ -489,9 +525,9 @@ private struct ExcludeAppsView: View {
                 set: { model.toggleExclude(bundle, $0) }))
         }
         HStack {
-            Button(L("Add app…")) { model.addExcludeApp() }
+            Button(L("Add App…")) { model.addExcludeApp() }
             if !model.excludeList().isEmpty {
-                Button(L("Clear list")) { model.setExcludeList([]) }
+                Button(L("Clear List")) { model.setExcludeList([]) }
             }
         }
     }
@@ -515,11 +551,11 @@ private struct RedirectionTab: View {
             Section(L("Smart card")) {
                 let status: AppController.SmartcardHandlerStatus = {
                     _ = scardRefresh
-                    return model.controller.smartcardHandlerStatus()
+                    return model.smartcardHandlerStatus
                 }()
                 Toggle(L("Smart-card redirection"), isOn: model.boolBinding("ENABLE_SMARTCARD_REDIRECTION"))
-                Button(status == .updateRequired ? L("Update smart-card handler…")
-                           : L("Install smart-card handler…")) {
+                Button(status == .updateRequired ? L("Update Smart-Card Handler…")
+                           : L("Install Smart-Card Handler…")) {
                     model.controller.installSmartcardHandler()
                     scardRefresh += 1
                 }
@@ -541,7 +577,7 @@ private struct RedirectionTab: View {
             Section(L("Microphone")) {
                 let status: AppController.MicDriverStatus = {
                     _ = micRefresh
-                    return model.controller.micDriverStatus()
+                    return model.micDriverStatus
                 }()
                 Toggle(L("Microphone redirection"), isOn: model.boolBinding("ENABLE_MICROPHONE_REDIRECTION"))
                 HStack {
@@ -615,7 +651,7 @@ private struct AdvancedTab: View {
                     .font(.caption).foregroundColor(.secondary)
             }
             Section {
-                Button(L("Edit config.env directly…")) { model.controller.editConfig() }
+                Button(L("Edit config.env Directly…")) { model.controller.editConfig() }
                 Button(L("Open Logs")) { model.controller.openLogs() }
             }
         }
@@ -643,7 +679,7 @@ private struct PermissionSummary: View {
                 if model.running && model.needsRestart && model.granted {
                     Button(L("Restart Server…")) { model.restart() }
                 }
-                Button(L("Refresh status")) { model.request(.check) }
+                Button(L("Refresh Status")) { model.request(.check) }
                     .disabled(!model.canRequest(.check))
             }
             GuidePreference()
@@ -714,9 +750,12 @@ private struct StatusView: View {
                 HStack {
                     Text(L("Status"))
                     Spacer()
-                    Text(stats.running ? L("Running (PID %@)", String(stats.pid)) : L("Stopped"))
+                    Text(model.applyState == .restarting ? L("Saved — restarting server…") :
+                         (stats.running ? L("Running (PID %@)", String(stats.pid)) : L("Stopped")))
                         .foregroundColor(.secondary).textSelection(.enabled)
-                    if stats.running {
+                    if model.applyState.busy {
+                        ProgressView().controlSize(.small)
+                    } else if stats.running {
                         Button(L("Restart")) { act { $0.restart() } }
                         Button(L("Stop")) { act { $0.stop() } }
                     } else {

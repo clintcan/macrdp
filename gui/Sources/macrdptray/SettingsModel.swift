@@ -22,8 +22,7 @@ final class SettingsModel: ObservableObject {
     @Published private(set) var saved: [String: String]
     /// Working copy the UI edits; differs from `saved` exactly when dirty.
     @Published var draft: [String: String]
-    /// Set after a successful Apply, for transient "Applied ✓" feedback.
-    @Published var lastAppliedAt: Date?
+    @Published private(set) var applyState: ApplyState = .idle
     /// Cached at open + after Apply (NOT recomputed in the view body — it shells
     /// out to `launchctl`, which per-render would spawn a subprocess per keystroke).
     @Published private(set) var serverRunning = false
@@ -37,6 +36,20 @@ final class SettingsModel: ObservableObject {
         self.controller = controller
         self.saved = sample
         self.draft = sample
+        self.isSample = true
+    }
+
+    /// Drawn from a sample (`--render-screenshots`): what's installed on this
+    /// Mac isn't shown, so the manual's images don't depend on the Mac they
+    /// were made on.
+    private(set) var isSample = false
+
+    var smartcardHandlerStatus: AppController.SmartcardHandlerStatus {
+        isSample ? .notInstalled : controller.smartcardHandlerStatus()
+    }
+
+    var micDriverStatus: AppController.MicDriverStatus {
+        isSample ? .notInstalled : controller.micDriverStatus()
     }
 
     init(controller: AppController) {
@@ -51,34 +64,66 @@ final class SettingsModel: ObservableObject {
     /// True when the draft diverges from the on-disk config, i.e. Apply has work.
     var isDirty: Bool { draft != saved }
 
-    func reload() {
-        let cfg = controller.readConfig()
-        saved = cfg
-        draft = cfg
+    func revert() {
+        guard applyState != .saving else { return }
+        draft = saved
+        if applyState == .saveFailed { applyState = .idle }
     }
 
-    func revert() { draft = saved }
-
-    /// Write every changed key, then kickstart once (if the server is running).
     func apply() {
-        for (key, value) in draft where saved[key] != value {
-            controller.writeConfig(key: key, value: value)
+        guard !isSample else { return }
+        apply(using: SettingsApply(controller: controller))
+    }
+
+    func apply(using operation: SettingsApply) {
+        guard !applyState.busy, isDirty, controller.pendingSettings == nil else { return }
+        let snapshot = draft
+        let changes = snapshot.filter { saved[$0.key] != $0.value }
+        controller.pendingSettings = self
+        applyState = .saving
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let config: [String: String]
+            do {
+                config = try operation.save(changes)
+            } catch {
+                DispatchQueue.main.async { [self] in
+                    controller.pendingSettings = nil
+                    applyState = .saveFailed
+                }
+                return
+            }
+            DispatchQueue.main.async { [self] in
+                // Keep edits made after the user pressed Apply.
+                let newer = draft.filter { snapshot[$0.key] != $0.value }
+                saved = config
+                draft = config.merging(newer) { _, latest in latest }
+                applyState = .restarting
+            }
+            let result = operation.activate(config)
+            DispatchQueue.main.async { [self] in
+                controller.pendingSettings = nil
+                serverRunning = result == .restarted
+                applyState = result
+            }
         }
-        controller.applyIfRunning()
-        reload()
-        serverRunning = controller.agentState().pid != nil
-        lastAppliedAt = Date()
     }
 
     // MARK: - Typed value access + SwiftUI bindings
 
+    /// As the server reads it: 1/true/yes/on or 0/false/no/off; absent, empty
+    /// or anything else is the default.
     func bool(_ key: String, default def: Bool = false) -> Bool {
-        (draft[key] ?? (def ? "1" : "0")) == "1"
+        parseConfigBool(draft[key] ?? "") ?? def
     }
 
     func string(_ key: String, default def: String = "") -> String { draft[key] ?? def }
 
     func setBool(_ key: String, _ value: Bool) {
+        // Video migration requires H.264. Clear it before normalize() can
+        // turn H.264 back on, leaving the UDP tunnel available for audio.
+        if key == "ENABLE_H264", !value, bool("UDP_MIGRATE_EGFX") {
+            draft["UDP_MIGRATE_EGFX"] = "0"
+        }
         draft[key] = value ? "1" : "0"
         normalize()
     }
@@ -111,12 +156,12 @@ final class SettingsModel: ObservableObject {
         // Virtual display off => no primary-screen takeover (reset the mode +
         // retire the legacy capture flag). No "force VD on" branch: setPrimaryMode
         // already enables VD when a mode is chosen, so this can't fight a VD-off.
-        if (draft["VIRTUAL_DISPLAY"] ?? "0") != "1" {
+        if !bool("VIRTUAL_DISPLAY") {
             if modeActive { draft["PRIMARY_MODE"] = "none" }
-            if draft["RESTORE_WINDOWS_ON_DISCONNECT"] == "1" {
+            if bool("RESTORE_WINDOWS_ON_DISCONNECT") {
                 draft["RESTORE_WINDOWS_ON_DISCONNECT"] = "0"
             }
-            if draft["CAPTURE_PRIMARY"] == "1" { draft["CAPTURE_PRIMARY"] = "0" }
+            if bool("CAPTURE_PRIMARY") { draft["CAPTURE_PRIMARY"] = "0" }
         }
         // No headless mode => clear the lock/unlock pair. Both only run inside the
         // headless session watcher, so without a mode the server ignores them
@@ -124,27 +169,27 @@ final class SettingsModel: ObservableObject {
         // a mode is picked again. `primaryMode` honors a legacy CAPTURE_PRIMARY=1.
         // The main-display switch is for plain virtual-display mode: the
         // headless modes do it themselves, and the server refuses both.
-        if (draft["VIRTUAL_DISPLAY"] ?? "0") != "1" || primaryMode != "none" {
-            if draft["MAIN_DISPLAY_WHILE_CONNECTED"] == "1" {
+        if !bool("VIRTUAL_DISPLAY") || primaryMode != "none" {
+            if bool("MAIN_DISPLAY_WHILE_CONNECTED") {
                 draft["MAIN_DISPLAY_WHILE_CONNECTED"] = "0"
             }
         }
         if primaryMode == "none" {
-            if draft["LOCK_ON_DISCONNECT"] == "1" { draft["LOCK_ON_DISCONNECT"] = "0" }
-            if draft["AUTO_UNLOCK"] == "1" { draft["AUTO_UNLOCK"] = "0" }
+            if bool("LOCK_ON_DISCONNECT") { draft["LOCK_ON_DISCONNECT"] = "0" }
+            if bool("AUTO_UNLOCK") { draft["AUTO_UNLOCK"] = "0" }
         }
         // Multi-monitor only where the server accepts it: it refuses to start
         // with --multi-monitor and no virtual display, a headless mode, or
         // --no-client-resolution (in EXTRA_FLAGS).
-        if draft["MULTI_MONITOR"] == "1" && !multiMonitorAllowed {
+        if bool("MULTI_MONITOR") && !multiMonitorAllowed {
             draft["MULTI_MONITOR"] = "0"
         }
         // Tunnel off => clear the video-migrate child. Tunnel on + migrate on =>
         // ensure H.264 (the migrate toggle is UI-disabled until the tunnel is on,
         // so this never has to re-enable the tunnel itself).
-        if (draft["ENABLE_UDP_MULTITRANSPORT"] ?? "0") != "1" {
-            if draft["UDP_MIGRATE_EGFX"] == "1" { draft["UDP_MIGRATE_EGFX"] = "0" }
-        } else if (draft["UDP_MIGRATE_EGFX"] ?? "0") == "1" {
+        if !bool("ENABLE_UDP_MULTITRANSPORT") {
+            if bool("UDP_MIGRATE_EGFX") { draft["UDP_MIGRATE_EGFX"] = "0" }
+        } else if bool("UDP_MIGRATE_EGFX") {
             draft["ENABLE_H264"] = "1"
         }
     }
@@ -156,7 +201,7 @@ final class SettingsModel: ObservableObject {
     /// virtual display is fine: multi-monitor sessions run at 1x.)
     var multiMonitorAllowed: Bool {
         let extra = draft["EXTRA_FLAGS"] ?? ""
-        return (draft["VIRTUAL_DISPLAY"] ?? "0") == "1"
+        return bool("VIRTUAL_DISPLAY")
             && primaryMode == "none"
             && !extra.contains("--no-client-resolution")
     }
@@ -165,7 +210,19 @@ final class SettingsModel: ObservableObject {
 
     var bindDisplay: String { string("BIND", default: "127.0.0.1:3390") }
 
-    var allowNetwork: Bool { bindDisplay.hasPrefix("0.0.0.0") }
+    /// On for any address other than loopback: `[::]:3390` or a LAN address
+    /// accepts connections from the network just as `0.0.0.0` does.
+    var allowNetwork: Bool { !Self.isLoopbackBind(bindDisplay) }
+
+    static func isLoopbackBind(_ bind: String) -> Bool {
+        var host = bind.trimmingCharacters(in: .whitespaces)
+        if host.hasPrefix("["), let end = host.firstIndex(of: "]") {
+            host = String(host[host.index(after: host.startIndex)..<end])
+        } else if let colon = host.lastIndex(of: ":") {
+            host = String(host[..<colon])
+        }
+        return host.hasPrefix("127.") || host == "::1" || host.lowercased() == "localhost"
+    }
 
     func setAllowNetwork(_ on: Bool) {
         let port = bindDisplay.split(separator: ":").last.map(String.init) ?? "3390"
@@ -177,9 +234,13 @@ final class SettingsModel: ObservableObject {
     /// Effective mode, honoring a legacy `CAPTURE_PRIMARY=1` config that predates
     /// `PRIMARY_MODE` (so the picker reflects reality without rewriting the file).
     var primaryMode: String {
-        let m = draft["PRIMARY_MODE"] ?? ""
-        if !m.isEmpty { return m }
-        return draft["CAPTURE_PRIMARY"] == "1" ? "capture" : "none"
+        // The server's rule (src/main.rs): case and spaces ignored, an unknown
+        // mode is none, and the old CAPTURE_PRIMARY applies when the mode is
+        // none, empty or absent.
+        let m = (draft["PRIMARY_MODE"] ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        if ["detach", "capture", "shield"].contains(m) { return m }
+        if !m.isEmpty && m != "none" { return "none" }
+        return bool("CAPTURE_PRIMARY") ? "capture" : "none"
     }
 
     /// Choosing a mode makes `PRIMARY_MODE` authoritative and retires the legacy
@@ -187,7 +248,7 @@ final class SettingsModel: ObservableObject {
     func setPrimaryMode(_ mode: String) {
         draft["PRIMARY_MODE"] = mode
         if mode != "none" { draft["VIRTUAL_DISPLAY"] = "1" }
-        if draft["CAPTURE_PRIMARY"] == "1" { draft["CAPTURE_PRIMARY"] = "0" }
+        if bool("CAPTURE_PRIMARY") { draft["CAPTURE_PRIMARY"] = "0" }
         normalize()
     }
 
@@ -210,7 +271,7 @@ final class SettingsModel: ObservableObject {
     /// EXTRA_FLAGS (back-compat with hand-edited configs), else the default (6).
     var bitrateMbps: String {
         if let b = draft["BITRATE"], !b.isEmpty { return b }
-        if let n = Self.extraFlagsBitrate(string("EXTRA_FLAGS")) { return n }
+        if let n = Self.extraFlagsFlag(string("EXTRA_FLAGS"), flag: "--bitrate") { return n }
         return "6"
     }
 
@@ -219,24 +280,9 @@ final class SettingsModel: ObservableObject {
     func setBitrate(_ mbps: String) {
         draft["BITRATE"] = mbps
         let extra = string("EXTRA_FLAGS")
-        let cleaned = Self.stripBitrate(extra)
+        let cleaned = Self.stripFlag(extra, flag: "--bitrate")
         if cleaned != extra { draft["EXTRA_FLAGS"] = cleaned }
         normalize()
-    }
-
-    private static func extraFlagsBitrate(_ extra: String) -> String? {
-        let toks = extra.split(separator: " ").map(String.init)
-        guard let i = toks.firstIndex(of: "--bitrate"), i + 1 < toks.count else { return nil }
-        return toks[i + 1]
-    }
-
-    private static func stripBitrate(_ extra: String) -> String {
-        var toks = extra.split(separator: " ").map(String.init)
-        if let i = toks.firstIndex(of: "--bitrate") {
-            toks.remove(at: i)                       // the flag
-            if i < toks.count { toks.remove(at: i) } // its value
-        }
-        return toks.joined(separator: " ")
     }
 
     // MARK: - Cursor pointer scale (CURSOR_SCALE)
@@ -281,18 +327,26 @@ final class SettingsModel: ObservableObject {
         normalize()
     }
 
+    /// EXTRA_FLAGS tokens, split at any whitespace as the server splits them.
+    private static func extraFlagsTokens(_ extra: String) -> [String] {
+        extra.split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    /// The value of the last `flag N` or `flag=N` in EXTRA_FLAGS (the server
+    /// takes the last one).
     private static func extraFlagsFlag(_ extra: String, flag: String) -> String? {
-        let toks = extra.split(separator: " ").map(String.init)
+        let toks = extraFlagsTokens(extra)
         let prefix = "\(flag)="
+        var found: String?
         for (i, tok) in toks.enumerated() {
-            if tok == flag, i + 1 < toks.count { return toks[i + 1] }
-            if tok.hasPrefix(prefix) { return String(tok.dropFirst(prefix.count)) }
+            if tok == flag, i + 1 < toks.count { found = toks[i + 1] }
+            if tok.hasPrefix(prefix) { found = String(tok.dropFirst(prefix.count)) }
         }
-        return nil
+        return found
     }
 
     private static func stripFlag(_ extra: String, flag: String) -> String {
-        let toks = extra.split(separator: " ").map(String.init)
+        let toks = extraFlagsTokens(extra)
         let prefix = "\(flag)="
         var out: [String] = []
         var i = 0
@@ -343,7 +397,7 @@ final class SettingsModel: ObservableObject {
     /// user never types it.
     func addExcludeApp() {
         let panel = NSOpenPanel()
-        panel.title = L("Choose an app to keep Ctrl unmapped in")
+        panel.title = L("Choose an App to Keep Ctrl Unmapped In")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false

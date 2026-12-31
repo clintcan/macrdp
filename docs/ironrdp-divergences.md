@@ -103,7 +103,7 @@ renamed for this (11): `RdpdrDriveServerFactory`, `RdpdrDriveMessage`, `RdpdrDri
 | (2)(3)(8) | Audio on its own bounded channel (50); drop-stale lag model with resync after a writer stall; per-wave duration for AAC | `macrdp.rs` `AudioDispatch` (one more arm in `server.rs` `client_loop_queued`), `AudioLagModel`, `discard_stale_macrdp_audio` (called from `discard_stale_session_events`); `sound.rs` `AudioWave`, `set_audio_sender` | `SoundServerFactory::set_audio_sender` |
 | (4) | Batch priority: CLIPRDR, then EGFX + rest, then RDPDR | `macrdp.rs` `prioritize_batch`, called in `dispatch_server_events` before upstream's deferral loop | — |
 | (11) | Our RDPDR drive + smart card processor | `rdpdr_drive.rs` (`RdpdrDriveChannelFactory`); the `ServerEvent::RdpdrDrive` arm → `macrdp::dispatch_rdpdr_drive` | `with_rdpdr_drive_factory`, `RdpdrHandle` |
-| (12) | Our UDP multitransport (RDPEUDP + DTLS lossy audio + Soft-Sync + watchdog de-migration). The listener answers a SYN with a SYN+ACK no larger than the SYN, drops a peer that sends nothing after its SYN after 5 s, opens flows only on a SYN and keeps at most 256 peers (#308). Each peer gets a random ISN and counts as connected only once it acknowledges it; the tunnel's reassembly buffers are bounded | `mt/` (`session.rs` holds the server side); hooks in `prepare_pending_connection`, `accept_finalize`, `handle_message_channel_data`, `process_x224`, the `Egfx` arm of `dispatch_server_events`, a tunnel arm in `client_loop_queued` | `set_multitransport_*`, `set_egfx_on_*_handle`, `set_demigrate_request_handle`, `set_migrate_egfx` |
+| (12) | Our UDP multitransport (RDPEUDP + DTLS lossy audio + Soft-Sync + watchdog de-migration). The listener answers a SYN with a SYN+ACK no larger than the SYN, drops a peer that sends nothing after its SYN after 5 s, opens flows only on a SYN that decodes with SYN data and keeps at most 256 peers, 8 per address (#308, GHSA-g36r-c8rw-374p). A SYN replaces a bound tunnel only once it has been silent for 5 s, a peer whose TLS fails is dropped, and only bound peers' retransmits count toward the congestion counter. Each peer gets a random ISN and counts as connected only once it acknowledges it; the tunnel's reassembly buffers are bounded | `mt/` (`session.rs` holds the server side); hooks in `prepare_pending_connection`, `accept_finalize`, `handle_message_channel_data`, `process_x224`, the `Egfx` arm of `dispatch_server_events`, a tunnel arm in `client_loop_queued` | `set_multitransport_*`, `set_egfx_on_*_handle`, `set_demigrate_request_handle`, `set_migrate_egfx` |
 | (15) | Kernel TCP RTT at accept | `macrdp.rs` `tcp_srtt_ms`, `store_link_rtt`; `TcpConnectionSource::accept` → `IncomingConnection.link_rtt_ms`; stored in `serve_connection` (fresh) and `finalize_negotiated` (preemption winner) | `set_link_rtt_handle` |
 | (16) | Our URBDRC USB processor | `rdpeusb.rs` (`UrbdrcChannelFactory`); the `ServerEvent::Urbdrc` arm → `macrdp::dispatch_urbdrc` | `with_urbdrc_factory`, `UsbHandle` |
 | (19) | MS-RDPECAM camera | `rdcamera.rs` (`RdCameraChannelFactory`) | `with_camera_factory` |
@@ -205,10 +205,12 @@ says otherwise.
 - **(19)** Upstream's new camera server (`ironrdp-rdpecam`, #2445) is not used: it keeps one
   SampleRequest in flight (ours keeps 4, or the stream stalls) and does not prefer H.264. Each device's
   sample sink is built when its channel is created, as before. `CameraServerMessage` and
-  `ServerEvent::Camera` are gone.
+  `ServerEvent::Camera` are gone. Samples are logged once a minute (clintcan/IronRDP#14).
 - **(20)** Retired at fc998f1c: see "Retired at fc998f1c" below.
 - **(25)** Protocol version 1, and it opens the mic by itself from `process()`. Upstream's
-  `RdpeaiServer` (version 2, opened by an event from the embedder) is not used.
+  `RdpeaiServer` (version 2, opened by an event from the embedder) is not used. Stereo is offered
+  first and opened wherever the client lists it (clintcan/IronRDP#15): mstsc on Windows 11 (build
+  26100) sends half the samples in mono and the full stream in stereo (macrdp#427).
 - **(30)** Retired at fc998f1c: see "Retired at fc998f1c" below.
 - **(35)** Added 2026-11-21 (clintcan/IronRDP#2, from clintcan/macrdp#235). Before upstream #2021,
   upstream measured bandwidth only by bracketing ordinary traffic. On a server that sends less than the
@@ -224,10 +226,16 @@ says otherwise.
   `conn_test::network_autodetect_reports_the_connect_time_bandwidth`. Upstream candidate (together
   with acceptor (7)). Live on this base (2026-11-24, v0.10.10 on the mini): mstsc and Windows App on
   Windows showed 91.27 and 95.42 Mbps, "good", with no noticeable login delay.
-  **Open follow-up:** results still always report the connect-time figure. Upstream #2021 (in
-  79e763a0) now brackets a single large EGFX write, so in-session measurements are better than before,
-  and always preferring the connect-time figure hides them. Changing the rule to "connect-time until a
-  bracketed measurement exists" is a separate change (agreed in clintcan/IronRDP#3).
+  **Since clintcan/IronRDP#13 (rophy, in pin 85e4fa1d) the connect-time phase is opt-in
+  (`RdpServer::enable_connect_time_autodetect`), and macrdp leaves it off:** it delayed the first
+  picture (about 1.8 s sooner without it on a 3 Mbit/s, 100 ms link), and MS-RDPBCGR 1.3.1.1 makes
+  it optional. Results now report the latest burst figure, the connect-time burst or a bracketed
+  graphics write of at least 10 KiB, so the first large write measures the link and an idle tick
+  window (0 kbit/s) no longer replaces it; the first result follows the client's answers instead of
+  the 1 s tick. Measured in #13: LAN 78-367 Mbit/s, never 0; Windows 10 mstsc rated the connection
+  "excellent". This closes the follow-up agreed in clintcan/IronRDP#3. macrdp's
+  `conn_test::network_autodetect_reports_the_connect_time_bandwidth` turns the phase on to keep the
+  opt-in path tested.
 - **(38)** Added 2026-12-06. Upstream's `on_authenticated` (#2577) takes no address, and under
   `Preempt` candidates negotiate concurrently, so the latest `on_accept` may be another client's.
   macrdp's auth guard keys its lockout by address and counts refused logons from this hook, takeover
