@@ -48,7 +48,7 @@ are scope limits, not gaps to close.
    stated in the README **§Production readiness** (the "Short version" line: don't put it on a
    public IP, and the trusted-LAN-scope limitation: put internet-facing RDP behind a VPN / RD
    Gateway), and reinforced by a **Network exposure** note next to the LAN-bind examples in
-   **§Examples**. See also `@docs/macos-gotchas.md` (port 3389 privileged → 3390 default).
+   **§Examples**.
 
 4. **Repository + CI supply-chain hardening — DONE (2026-09-20).** The workflows in
    `.github/` are the highest-value tampering target in the repo: once on `main` they run
@@ -229,10 +229,11 @@ weeks, once these hold:
    rest of a paste to the new clipboard (#422). **Verified live (2026-12-20, Windows 11
    mstsc):** a 408 MB paste finished 40 s after a new copy on the client, byte-exact.
 
-**Status (2026-12-27):** all three hold. v0.19.0 shipped 2026-12-16 with patch releases since
-(through v0.19.6); the promise's code prerequisites shipped in 0.19.3; the paste fix in 0.19.4. The
-security advisories were published 2026-12-22. Left before tagging: a 48 h soak of the release
-candidate on the Mac mini, and reviewing the promise's lists against the code it ships.
+**Done: v1.0.0 (2026-12-30).** All three held. v0.19.0 shipped 2026-12-16 with patch releases
+since (through v0.19.6); the promise's code prerequisites shipped in 0.19.3; the paste fix in 0.19.4;
+the security advisories were published 2026-12-22. The promise's lists were checked against the code
+(#444), and the release candidate ran a 48 h soak on the Mac mini (49 h 47 m: one process throughout,
+no panics or errors, memory flat).
 
 Not gates: an outside security review (valuable follow-up; anything it finds ships as
 1.0.x) and auto-update (Tier 3).

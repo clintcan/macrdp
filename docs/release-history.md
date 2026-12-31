@@ -4,6 +4,55 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v1.0.2 — the virtual display back to its size after a phone, blank recovery for Windows App for macOS, and Screen Recording on Intel Macs
+
+- **The virtual display goes back to its configured size when the last client leaves (#415, thanks @antonmos).** A client far from that size, such as a phone, left the display at its own size after disconnecting, until the next connection changed it again. It now returns to the configured size once nobody is connected, if it was under half or over twice the configured area; a client near the configured size keeps its fast reconnect.
+- **Blank recovery is back on for Windows App for macOS (#435, thanks @antonmos).** It had been off for this client since #273, because it advertises the same graphics versions as the iOS app. The check now also looks at the client's platform, so a Mac client whose connection comes up black heals itself again. Windows App on Windows and on iOS stay off.
+- **Screen Recording is recognised on Intel Macs (#477, thanks @jed-smallwood).** The permission check read a C `bool` as 4 bytes, so on x86_64 a granted permission could read as missing and clients were disconnected. macrdp's releases are for Apple silicon; this helps anyone who builds it for Intel.
+- **With H.264 off, the last change before the screen goes idle is no longer lost, and small changes send less (#391, thanks @wakewon).** Idle notifications could push the final picture (a last keystroke after scrolling, say) out of the capture queue, so it showed only after the next repaint, and a small change on a scaled desktop sent the whole frame. The newest picture is now kept, and updates are worked out by comparing pixels, within ScreenCaptureKit's changed areas where they can be trusted.
+- **Settings stays responsive while applying (#443, thanks @wakewon).** Saving now happens in the background, a second Apply waits for the first, edits made during the restart are kept, and Settings says "restarted" only once the new server is listening on its port. Otherwise it says what went wrong: the save failed, the restart failed, or the listener couldn't be confirmed.
+
+**Verified before release**
+
+- Live by the contributors: #415 on a MacBook Air with an iPhone (back to size after disconnects, and a reconnect during the restore); #435 over two days with Windows App for macOS; #477 on an Intel MacBook Air; #391 with Windows App on iOS and with FreeRDP on two macOS versions; #443 with two Applies in a row.
+- On a Mac mini, the release candidate with a client connecting over ZeroTier: two Applies from Settings in a row (Sharp text off, then on), each saved, restarted the server and showed "Applied — server restarted" once the new server was listening, about a second after each restart; the client reconnected after each.
+- fmt, clippy (stable and nightly), all 718 tests, the controller's 44 Swift tests, the translation check and the IronRDP pin check; CI green on `main` after every merge.
+
+## v1.0.1 — a security release, plus Print Screen and the mouse side buttons
+
+A security release: **upgrade if you use UDP multitransport, auto-unlock or smart-card redirection.** All three are off by default.
+
+- **Unauthenticated UDP peers can no longer degrade a session or fill the peer table ([GHSA-g36r-c8rw-374p](https://github.com/clintcan/macrdp/security/advisories/GHSA-g36r-c8rw-374p)).** Only with UDP multitransport on (`ENABLE_UDP_MULTITRANSPORT` or `ENABLE_LOSSY_AUDIO`). A host that could reach the UDP port, without logging in, could lower a live session's picture quality, keep new clients off UDP, and flood the log; one that could spoof a client's address could also drop its tunnel. Now the bitrate controller counts only a session's own tunnel, and only when its video is on UDP; one address may hold 8 of the 256 peers; a flow starts only with a valid SYN; a peer whose TLS fails is dropped after one warning; and a SYN replaces a live tunnel only once it has been silent for 5 s. Against the same attacks from our internal testing: 3,000 bad datagrams gave one warning (3,000 before), and one host got 8 flows (253 before).
+- **Auto-unlock checks the lock before every key ([GHSA-j32f-wvfp-g73x](https://github.com/clintcan/macrdp/security/advisories/GHSA-j32f-wvfp-g73x)).** Only with `--auto-unlock`. It checked once, then typed for about a second, so if someone unlocked the Mac at the keyboard meanwhile, the Backspaces and the password went into the app in front and Return could send them. It now stops as soon as the screen isn't confirmed locked, and two reconnects can no longer run attempts at the same time.
+- **A smart-card reset now resets the client's card (same advisory).** Only with smart-card redirection. A reset or power-down from macOS left the card as it was, so a PIN verified on the client's card stayed verified until the session ended. **The smart-card driver needs updating:** the controller offers it (Settings › Media › **Update Smart-Card Handler…**, approved once as administrator). Updating now keeps the USB trigger you chose; before, it went back to the default.
+- **Print Screen arrives as F13 (#469, #458),** as with a PC keyboard plugged into a Mac, so a screenshot tool bound to F13 works over RDP.
+- **The mouse back and forward buttons work (#461).** They used to be dropped.
+- **The controller's buttons, a menu item and window titles are in Title Case (#462, #436),** as Apple's guidelines ask; settings labels stay in sentence case.
+- **`macrdp listening` is logged only once the port is bound (#460, thanks @kevinswiber),** so a port already in use no longer prints it just before the error; and the docs no longer say port 3389 needs root (#459, thanks @kevinswiber). Also a release-history wording fix (#472).
+
+**Verified before release**
+
+- Live on a Mac mini with Windows 11 mstsc: auto-unlock after a lock on disconnect; audio over the UDP tunnel through the new listener; the updated smart-card driver loaded and its reader answered (the reset itself is covered by unit tests); Print Screen as F13; the back and forward buttons.
+- The UDP attacks from the internal test, run again against the fixed server (numbers above).
+- fmt, clippy (stable and nightly), all 703 tests, the controller's 41 Swift tests, the translation check and the IronRDP pin check. The two security fixes were developed privately and checked locally; CI ran for the public PRs, apart from macOS jobs GitHub's runner outage cancelled.
+
+## v1.0.0 — the compatibility promise takes effect
+
+**What 1.0 means.** From this release on, macrdp keeps the promise in [compatibility.md](compatibility.md): the command-line flags, the `config.env` keys, the audit and stats outputs and the install paths keep working across 1.x. A setting that has to go is first deprecated (a warning at startup names its replacement) and removed only in the next major release. Experimental features and hidden flags are not covered. 1.0 is a promise about stability, not a claim that macrdp is finished.
+
+- **Screenshot selections can now be resized over RDP (#433, thanks @antonmos).** macOS's screenshot tool (Cmd+Shift+5) and other apps that drag by the mouse's movement saw every move from the client as no movement, so a selection couldn't be resized. Each move now carries how far the pointer went.
+- **A connection whose network is gone is dropped after about 10 seconds when the Mac locks on disconnect (#413, thanks @antonmos; #440).** Before, a client that vanished (sleep, a dropped Wi-Fi) kept its session until TCP gave up, often for many minutes, so the Mac stayed unlocked. This applies with `--lock-on-disconnect` and a blanking mode; elsewhere the old behaviour stays, because dropping early would show the unlocked desktop until the client returns. `TCP_DROP_SECS` sets the time.
+- **The controller lets you turn H.264 off while UDP video migration is on (#442, thanks @wakewon).** The switch used to be locked in that case.
+- **The controller describes "Report connection quality to the client" as it works since 0.19.5 (#463):** round-trip time from small probes, bandwidth from large pictures.
+- **Every command-line flag is now documented, and three `--help` texts are corrected (#444),** as part of checking the compatibility promise against the code.
+- CI: harden-runner v2.24.0, which fixes jobs that failed on a DNS lookup (#439), and the controller's video-settings tests now run (#452).
+
+**Verified before release**
+
+- **A 48-hour soak** of the release candidate on a Mac mini (49 h 47 m, with a Windows App or mstsc session connected 96% of the time): one server process throughout, no panics or errors, memory between 22 and 123 MB with no growth, threads and file descriptors steady.
+- #433, #413 and #440 live on the Mac mini before the soak.
+- fmt, clippy (stable and nightly), all 699 tests, the controller's 41 Swift tests, the translation check and the IronRDP pin check; CI green.
+
 ## v0.19.6 — memory that no longer grows with every keystroke and mouse move
 
 - **The server no longer keeps a little memory for every keystroke and mouse move (#431, thanks @jamesjss).** The threads that handle input never emptied macOS's autorelease pool, so each mouse or keyboard event left about 560 bytes behind for as long as the server ran, and reading the cursor through AppKit (a rare fallback) left hundreds of KB a read. A server that had been up for 28 days had reached 3.2 GB. Input events and the cursor fallback now run inside a pool. Measured with `heap` on a Mac mini: a one-minute session on v0.19.5 left 2,428 `CFData` objects behind (from 29); a session over twice as long with this fix left 72.

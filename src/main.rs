@@ -204,16 +204,16 @@ fn primary_screen_geometry() -> ((f64, f64), (f64, f64)) {
     args_override_self = true
 )]
 struct Args {
-    /// Address to bind. Defaults to loopback only — pass `0.0.0.0:3390`
-    /// explicitly to accept LAN connections. Port 3389 (the standard RDP
-    /// port) is privileged; 3390 is the unprivileged dev default.
+    /// Address to bind. Defaults to loopback only. To accept remote connections,
+    /// specify a local IP address or use `0.0.0.0:3390` for all IPv4 interfaces.
+    /// The standard RDP port (3389) works without root on macOS.
     #[arg(long, default_value = "127.0.0.1:3390")]
     bind: SocketAddr,
 
     /// Desktop width in pixels. Defaults to the primary display's native width
     /// (queried via ScreenCaptureKit). Overriding to a non-native size makes
-    /// SCK scale internally; we then disable dirty-rect updates and ship a
-    /// full frame every tick, so bandwidth is higher than at native size.
+    /// SCK scale internally. Single-screen bitmap updates then compare output
+    /// pixels because the dirty rectangles are in source coordinates.
     #[arg(long)]
     width: Option<u16>,
 
@@ -508,11 +508,10 @@ struct Args {
     relay_socket: bool,
 
     /// Don't report network characteristics to the client. By default macrdp
-    /// does (MS-RDPBCGR 2.2.14 auto-detect): a 256 KiB bandwidth burst and an
-    /// RTT probe while the client logs in, then RTT probes and bandwidth
-    /// measurements on the MCS message channel, and Network Characteristics
-    /// Result PDUs the client can show, for example in the Windows
-    /// connection-quality dialog. Without them mstsc and Windows App can warn
+    /// does (MS-RDPBCGR 2.2.14 auto-detect): RTT probes on the MCS message
+    /// channel, bandwidth measured from the first large picture (and later large
+    /// ones), and Network Characteristics Result PDUs the client can show, for
+    /// example in the Windows connection-quality dialog. Without them mstsc and Windows App can warn
     /// "Your network might be slow" on a fast LAN. IronRDP's own auto-detect
     /// does the work; macrdp ticks it once a second. Only for clients that open
     /// the message channel. Config: NETWORK_AUTODETECT=0.
@@ -881,10 +880,9 @@ struct Args {
     #[arg(long = "max-client-size", value_name = "WxH", value_parser = parse_max_client_size)]
     max_client_size: Option<(u16, u16)>,
 
-    /// On Cmd+Tab, un-minimize the target app's window (bring it back from the
-    /// Dock) instead of just activating the app. Off by default, which matches
-    /// native macOS — Cmd+Tab activates a minimized app but doesn't restore its
-    /// window. macOS-only.
+    /// Also restore the minimized windows of the apps passed through while
+    /// Cmd+Tab is held. The app you release on has its window restored either
+    /// way. Off by default. macOS-only.
     #[arg(long = "unminimize-on-switch")]
     unminimize_on_switch: bool,
 
@@ -976,7 +974,7 @@ struct Args {
     /// entirely from the file — this is what the LaunchAgent passes so launchd
     /// runs THIS signed binary directly (stable Background-Task-Management
     /// identity, no unsigned wrapper script). See packaging/config.env.example
-    /// for the recognized keys; unknown keys are ignored.
+    /// for the recognized keys; an unknown key is logged as a warning.
     #[arg(long)]
     config: Option<PathBuf>,
 
@@ -1867,6 +1865,42 @@ static LOCK_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 /// own private allowance of retries. That distinction is load-bearing — see
 /// [`AUTO_UNLOCK_MAX_SUBMISSIONS`].
 static AUTO_UNLOCK_SUBMISSIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Set while an auto-unlock attempt runs. Each reconnect starts an attempt on
+/// its own thread, so two reconnects close together would otherwise type over
+/// each other: both submissions wrong, and the budget spent.
+static AUTO_UNLOCK_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Holds a flag such as [`AUTO_UNLOCK_IN_FLIGHT`] for one attempt, and clears it
+/// when dropped (on every return path).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct InFlight<'a>(&'a std::sync::atomic::AtomicBool);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl<'a> InFlight<'a> {
+    /// `None` when an attempt already holds the flag.
+    fn take(flag: &'a std::sync::atomic::AtomicBool) -> Option<Self> {
+        use std::sync::atomic::Ordering::SeqCst;
+        flag.compare_exchange(false, true, SeqCst, SeqCst)
+            .ok()
+            .map(|_| Self(flag))
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Whether auto-unlock may send its next key: only while the screen is still
+/// confirmed locked. If someone unlocks the Mac at the keyboard mid-attempt,
+/// or the lock can't be read, the rest of the Backspaces, the password and
+/// Return would land in whatever app is in front.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn may_keep_typing(locked: Option<bool>) -> bool {
+    locked == Some(true)
+}
 /// Whether the "gave up" alert has already fired for the current lock cycle
 /// (reset alongside [`AUTO_UNLOCK_SUBMISSIONS`]) — so a client that keeps
 /// reconnecting after the budget is spent gets one loud alert, not one per
@@ -1925,6 +1959,10 @@ enum AutoUnlockOutcome {
     /// until the lock cycle resets (screen observed unlocked) or macrdp
     /// restarts.
     BudgetExhausted,
+    /// Typing stopped partway because the screen was no longer confirmed
+    /// locked (someone unlocked it at the Mac, or its state couldn't be
+    /// read), or another attempt was already running.
+    StoppedTyping,
 }
 
 /// Best-effort, loud alert that auto-unlock has given up for this lock —
@@ -2002,6 +2040,10 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
     // in the keyboard-layout translation notes in known-quirks.md).
     const VK_RETURN: u16 = 0x24;
 
+    let Some(_in_flight) = InFlight::take(&AUTO_UNLOCK_IN_FLIGHT) else {
+        tracing::info!("auto-unlock: an attempt is already running; not starting another");
+        return AutoUnlockOutcome::StoppedTyping;
+    };
     match virtual_display::screen_is_locked() {
         Some(true) => {}
         Some(false) => {
@@ -2113,7 +2155,19 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
     // type. Backspace on an empty field is a harmless no-op, which is why
     // this is safe to do unconditionally.
     const VK_DELETE: u16 = 0x33;
+    // Before every key below: stop the moment the screen isn't confirmed
+    // locked any more (see `may_keep_typing`).
+    let stopped = |stage: &str| {
+        tracing::info!(
+            stage,
+            "auto-unlock: the screen is no longer confirmed locked; stopped typing"
+        );
+        AutoUnlockOutcome::StoppedTyping
+    };
     for _ in 0..(plan.len() + 4).min(64) {
+        if !may_keep_typing(virtual_display::screen_is_locked()) {
+            return stopped("clearing the field");
+        }
         if let Ok(down) = CGEvent::new_keyboard_event(source.clone(), VK_DELETE, true) {
             down.post(CGEventTapLocation::HID);
         }
@@ -2146,6 +2200,12 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
         f
     };
     for (vk, shift, option) in &plan {
+        if !may_keep_typing(virtual_display::screen_is_locked()) {
+            if shift_held || option_held {
+                post_flags(CGEventFlags::empty());
+            }
+            return stopped("typing");
+        }
         let (shift, option) = (*shift, *option);
         if shift != shift_held || option != option_held {
             post_flags(flags_for(shift, option));
@@ -2206,6 +2266,18 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
     const RETURN_ATTEMPT_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
     const UNLOCK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
     loop {
+        match virtual_display::screen_is_locked() {
+            Some(true) => {}
+            // Unlocked since the last look: by the last Return after its poll
+            // window, or by someone at the Mac. Either way, done.
+            Some(false) => {
+                use std::sync::atomic::Ordering as AtomicOrdering;
+                AUTO_UNLOCK_SUBMISSIONS.store(0, AtomicOrdering::SeqCst);
+                AUTO_UNLOCK_GAVE_UP.store(false, AtomicOrdering::SeqCst);
+                return AutoUnlockOutcome::Unlocked;
+            }
+            None => return stopped("submitting"),
+        }
         if !try_reserve_submission(&AUTO_UNLOCK_SUBMISSIONS, AUTO_UNLOCK_MAX_SUBMISSIONS) {
             tracing::debug!(
                 "auto-unlock: submission budget exhausted — stopping without a \
@@ -2490,7 +2562,9 @@ fn lock_behind_shield(
 fn run_auto_unlock(label: &'static str, password: &str) {
     use std::sync::atomic::Ordering as AtomicOrdering;
     match attempt_auto_unlock(password) {
-        AutoUnlockOutcome::NotLocked | AutoUnlockOutcome::SkippedUnsafe => {}
+        AutoUnlockOutcome::NotLocked
+        | AutoUnlockOutcome::SkippedUnsafe
+        | AutoUnlockOutcome::StoppedTyping => {}
         AutoUnlockOutcome::Unlocked => {
             info!(label, "auto-unlock: succeeded");
         }
@@ -2550,6 +2624,10 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
     // Run when a connection ends within the connect debounce, before its
     // guard was installed. None: nothing to undo.
     on_flap: Option<fn()>,
+    // Run off-thread after the last client disconnects, once the overlay is
+    // restored: puts the virtual display back at its configured size when the
+    // Mac's own screen mirrors it. None: nothing to do.
+    on_idle: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     tokio::spawn(async move {
         use std::sync::atomic::Ordering;
@@ -2743,6 +2821,13 @@ fn spawn_primary_overlay_watcher<T: Send + 'static>(
                         drop(ovr);
                         installed_at = None;
                         info!(label, "last RDP client disconnected");
+                        if let Some(on_idle) = on_idle.clone() {
+                            let task_work = overlay_work.clone();
+                            std::thread::spawn(move || {
+                                let _lease = task_work;
+                                on_idle();
+                            });
+                        }
 
                         // #168: on --detach-primary, macOS 26.x can't re-enable
                         // the physical panel in-process — only process exit
@@ -4195,6 +4280,7 @@ async fn async_main() -> Result<()> {
         Some(VdHidpiArg::On) => virtual_display::HidpiPolicy::On,
         Some(VdHidpiArg::Auto) => virtual_display::HidpiPolicy::Auto(client_scale_factor.clone()),
     };
+    let mut vd_configured: Option<(u16, u16)> = None;
     let virtual_display: Option<Arc<std::sync::Mutex<virtual_display::VirtualDisplay>>> =
         if args.virtual_display {
             let w = args
@@ -4212,6 +4298,7 @@ async fn async_main() -> Result<()> {
             // A HiDPI panel's shape stays that of the configured size.
             virtual_display::set_panel_size_px(u32::from(w), u32::from(h));
             let configured = (w, h);
+            vd_configured = Some(configured);
             let (w, h) = match remembered {
                 Some((rw, rh)) if (rw, rh) != (w, h) => {
                     info!(
@@ -4272,6 +4359,49 @@ async fn async_main() -> Result<()> {
         } else {
             None
         };
+    // (headless modes) After the last client leaves, put the virtual display
+    // back at its configured size when the Mac's own screen mirrors it, so
+    // that screen (and its lock screen) isn't left at a phone's size.
+    let vd_idle_restore: Option<Arc<dyn Fn() + Send + Sync>> = match (
+        virtual_display.clone(),
+        vd_configured,
+    ) {
+        (Some(vd), Some((w, h))) => {
+            let ui_scale = if vd_hidpi.capable() { 2 } else { 1 };
+            let sessions = session_tracker.clone();
+            let last_size_path = last_size_path.clone();
+            Some(Arc::new(move || {
+                // Held for the whole re-mode (usually about 2 s, up to ~15 s
+                // when macOS is slow to take it). A client connecting now
+                // waits for it in capture setup; one that got there first is
+                // seen by `in_use`, and keeps its size.
+                let mut vd = vd.lock().unwrap_or_else(|e| e.into_inner());
+                if sessions.in_use() {
+                    return;
+                }
+                match vd.restore_idle_size(u32::from(w), u32::from(h), ui_scale) {
+                    Ok(true) => {
+                        // So a restart doesn't bring the client's size back.
+                        if let Some(p) = last_size_path.as_deref() {
+                            last_size::save(p, w, h);
+                        }
+                        info!(
+                            width = w,
+                            height = h,
+                            ui_scale,
+                            "virtual display back at its configured size while no client is connected"
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(e) => warn!(
+                        error = format!("{e:#}"),
+                        "couldn't put the virtual display back at its configured size"
+                    ),
+                }
+            }))
+        }
+        _ => None,
+    };
 
     // --detach-primary / --capture-primary are lazy: the headless
     // mechanism is only engaged once a client actually connects. A
@@ -4314,6 +4444,7 @@ async fn async_main() -> Result<()> {
             Arc::clone(&password),
             auto_unlock,
             None,
+            vd_idle_restore.clone(),
         );
     } else if args.capture_primary {
         let vd_id = virtual_display
@@ -4335,6 +4466,7 @@ async fn async_main() -> Result<()> {
             Arc::clone(&password),
             auto_unlock,
             None,
+            vd_idle_restore.clone(),
         );
     } else if args.shield_primary {
         let vd_id = virtual_display
@@ -4356,6 +4488,7 @@ async fn async_main() -> Result<()> {
             Arc::clone(&password),
             auto_unlock,
             None,
+            vd_idle_restore.clone(),
         );
     } else if args.virtual_display
         && (args.restore_windows_on_disconnect || args.main_display_while_connected)
@@ -4392,6 +4525,7 @@ async fn async_main() -> Result<()> {
                 Arc::clone(&password),
                 false,
                 Some(main_display::restore),
+                None,
             );
         } else {
             spawn_primary_overlay_watcher(
@@ -4406,6 +4540,7 @@ async fn async_main() -> Result<()> {
                 false,
                 Arc::clone(&password),
                 false,
+                None,
                 None,
             );
         }
@@ -4698,6 +4833,8 @@ async fn async_main() -> Result<()> {
     // --multi-monitor: written by `MonitorLayoutHook` when a client connects.
     let session_layout: multi_monitor::SessionLayout = Arc::default();
     let active_monitors: multi_monitor::ActiveMonitors = Arc::default();
+    // Written by `MacClientHook` per connection, read by blank recovery.
+    let mac_client = Arc::new(std::sync::atomic::AtomicBool::new(false));
     #[cfg(target_os = "macos")]
     let gfx = args.enable_h264.then(|| {
         h264::Gfx::new(
@@ -4715,6 +4852,7 @@ async fn async_main() -> Result<()> {
             link_rtt_ms.clone(),
         )
         .with_session_layout(session_layout.clone())
+        .with_mac_client(mac_client.clone())
         .with_lossless_text(lossless_text)
     });
 
@@ -4943,6 +5081,7 @@ async fn async_main() -> Result<()> {
     hooks.push(Box::new(conn_hooks::KeyboardLayoutHook(
         keyboard_layout_klid,
     )));
+    hooks.push(Box::new(conn_hooks::MacClientHook(mac_client)));
     hooks.push(Box::new(conn_hooks::InputResetHook(
         input::modifier_reset_handle(),
     )));
@@ -5210,13 +5349,6 @@ async fn async_main() -> Result<()> {
         domain: None,
     }));
 
-    info!(
-        addr = %args.bind,
-        user = %username,
-        "macrdp listening — connect with: mstsc / xfreerdp at port {} as {}",
-        args.bind.port(),
-        username,
-    );
     // How soon a connection whose network is gone is dropped (TCP_DROP_SECS).
     // On by default only with lock-on-disconnect in effect (it needs a blanking
     // mode): there a dead connection keeps the Mac from locking. A blanking mode
@@ -5255,6 +5387,13 @@ async fn async_main() -> Result<()> {
             tcp_drop,
         )),
     };
+    info!(
+        addr = %args.bind,
+        user = %username,
+        "macrdp listening — connect with: mstsc / xfreerdp at port {} as {}",
+        args.bind.port(),
+        username,
+    );
     let serve = async {
         match (relay_source.as_mut(), tcp_source.as_mut()) {
             (Some(source), _) => server.serve(source).await,
@@ -5429,6 +5568,30 @@ mod auto_unlock_submission_budget_tests {
     fn zero_budget_never_reserves() {
         let counter = AtomicU32::new(0);
         assert!(!try_reserve_submission(&counter, 0));
+    }
+
+    /// Only a confirmed lock lets the next key go: unlocked (someone at the
+    /// Mac) or unknown stops the attempt.
+    #[test]
+    fn typing_goes_on_only_while_confirmed_locked() {
+        assert!(super::may_keep_typing(Some(true)));
+        assert!(!super::may_keep_typing(Some(false)));
+        assert!(!super::may_keep_typing(None));
+    }
+
+    /// One attempt at a time; the next can start once the first ends,
+    /// whichever way it returned.
+    #[test]
+    fn one_attempt_at_a_time() {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let first = super::InFlight::take(&flag).expect("the first attempt runs");
+        assert!(
+            super::InFlight::take(&flag).is_none(),
+            "a second must not start"
+        );
+        drop(first);
+        let again = super::InFlight::take(&flag);
+        assert!(again.is_some(), "free again once the first ended");
     }
 }
 

@@ -47,6 +47,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The tabbed Settings window (SettingsWindow.swift); nil while closed.
     var settingsWindowController: SettingsWindowController?
+    // Reopen the same model if the user closes Settings during a restart.
+    var pendingSettings: SettingsModel?
     var setupWindowController: SetupWindowController?
     var aboutWindowController: AboutWindowController?
     lazy var setupModel = SetupModel(controller: self)
@@ -221,8 +223,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(languageMenuItem())
         menu.addItem(.separator())
 
-        let running = st.pid != nil
-        if running {
+        if let pending = pendingSettings {
+            let title = pending.applyState == .saving ? L("Saving settings…") : L("Saved — restarting server…")
+            menu.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
+        } else if st.pid != nil {
             menu.addItem(item(L("Stop"), #selector(stop)))
             menu.addItem(item(L("Restart"), #selector(restart)))
         } else {
@@ -543,7 +547,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         a.addButton(withTitle: L("Install"))
         a.addButton(withTitle: L("Cancel"))
         let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
-        popup.addItem(withTitle: L("Keep default trigger"))
+        popup.addItem(withTitle: L("Keep Default Trigger"))
         for d in devices { popup.addItem(withTitle: "\(d.label)  —  \(d.vid):\(d.pid)") }
         a.accessoryView = popup
         a.window.initialFirstResponder = popup
@@ -623,8 +627,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Whether the handler is installed, and whether it speaks an older bridge
-    /// protocol than the one macrdp.app bundles. An outdated handler can't reach
-    /// macrdp at all, so smart cards silently stop working until it's updated.
+    /// protocol than the one macrdp.app bundles. A protocol-1 handler can't reach
+    /// macrdp at all; a protocol-2 one does, but sends a reset as a power-on, so
+    /// the client's card keeps a verified PIN.
     func smartcardHandlerStatus() -> SmartcardHandlerStatus {
         guard let installed = ifdBridgeProtocol(at: Self.ifdInstalledPath) else { return .notInstalled }
         let bundled = locateServerApp()
@@ -640,7 +645,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
               smartcardHandlerStatus() == .updateRequired else { return }
         let a = NSAlert()
         a.messageText = L("Update the smart-card handler")
-        a.informativeText = L("macrdp now uses a more private connection to the smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once.")
+        a.informativeText = L("This version of macrdp comes with an updated smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once.")
         a.addButton(withTitle: L("Update…"))
         a.addButton(withTitle: L("Later"))
         NSApp.activate(ignoringOtherApps: true)
@@ -851,14 +856,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func readConfig() -> [String: String] {
         guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return [:] }
         return parseConfigText(text)
-    }
-
-    func writeConfig(key: String, value: String) {
-        let value = configSafeValue(value)
-        ensureConfigExists()
-        guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return }
-        let out = configTextSetting(text, key: key, value: value)
-        try? out.write(to: configURL, atomically: true, encoding: .utf8)
     }
 
     func ensureConfigExists() {

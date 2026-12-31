@@ -96,6 +96,21 @@ if [ -z "$SRC" ]; then
 fi
 echo "==> Source bundle: $SRC"
 
+# 1a. Updating: keep the USB trigger the installed handler already has, unless
+#     one is given. A rebound trigger lives only in the installed copy, so
+#     copying the bundle over it would put back the default and macOS would stop
+#     loading the driver for the user's trigger device.
+if [ -z "${IFD_VID:-}" ] && [ -z "${IFD_PID:-}" ] && [ -f "$DEST/Contents/Info.plist" ]; then
+    trigger_of() { /usr/libexec/PlistBuddy -c "Print :$2:0" "$1/Contents/Info.plist" 2>/dev/null || true; }
+    OLD_VID="$(trigger_of "$DEST" ifdVendorID)"; OLD_PID="$(trigger_of "$DEST" ifdProductID)"
+    NEW_VID="$(trigger_of "$SRC" ifdVendorID)";  NEW_PID="$(trigger_of "$SRC" ifdProductID)"
+    if [ -n "$OLD_VID" ] && [ -n "$OLD_PID" ] && { [ "$OLD_VID" != "$NEW_VID" ] || [ "$OLD_PID" != "$NEW_PID" ]; }; then
+        IFD_VID="$OLD_VID"
+        IFD_PID="$OLD_PID"
+        echo "==> Keeping the installed handler's USB trigger: VID=$IFD_VID PID=$IFD_PID"
+    fi
+fi
+
 # 1b. If no trigger was given explicitly and we're interactive, offer to pick an
 #     attached USB device (the helper lists them + prints the VID/PID). Skipping
 #     it (or running non-interactively) keeps the bundle's default trigger.

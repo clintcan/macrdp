@@ -10,7 +10,7 @@
 "Account password for %@" = "Account password for %@";
 "Active clients will disconnect. Make sure you can finish setup on this Mac." = "Active clients will disconnect. Make sure you can finish setup on this Mac.";
 "Adaptive bitrate (lower under congestion)" = "Adaptive bitrate (lower under congestion)";
-"Add app…" = "Add app…";
+"Add App…" = "Add App…";
 "Address" = "Address";
 "Advanced" = "Advanced";
 "Allow" = "Allow";
@@ -21,7 +21,13 @@
 "Allowed, restart required" = "Allowed, restart required";
 "App switching" = "App switching";
 "App-switcher HUD overlay" = "App-switcher HUD overlay";
-"Applied (server not running)" = "Applied (server not running)";
+"Saving settings…" = "Saving settings…";
+"Saved — restarting server…" = "Saved — restarting server…";
+"Save failed — check config.env permissions" = "Save failed — check config.env permissions";
+"Saved — restart failed" = "Saved — restart failed";
+"Saved — listener not confirmed" = "Saved — listener not confirmed";
+"Unsaved changes" = "Unsaved changes";
+"Saved — takes effect on next start" = "Saved — takes effect on next start";
 "Applied — server restarted" = "Applied — server restarted";
 "Apply" = "Apply";
 "Approve “macrdp Camera”" = "Approve “macrdp Camera”";
@@ -43,9 +49,9 @@
 "Change Account Password…" = "Change Account Password…";
 "Check permissions" = "Check permissions";
 "Check that the server is running and try again." = "Check that the server is running and try again.";
-"Choose an app to keep Ctrl unmapped in" = "Choose an app to keep Ctrl unmapped in";
+"Choose an App to Keep Ctrl Unmapped In" = "Choose an App to Keep Ctrl Unmapped In";
 "Choose the USB trigger device" = "Choose the USB trigger device";
-"Clear list" = "Clear list";
+"Clear List" = "Clear List";
 "Client" = "Client";
 "Close" = "Close";
 "Compresses forwarded audio as AAC-LC (~11× less bandwidth than PCM). Clients without AAC fall back to PCM. Adds ~40–50 ms latency, so it's off by default." = "Compresses forwarded audio as AAC-LC (~11× less bandwidth than PCM). Clients without AAC fall back to PCM. Adds ~40–50 ms latency, so it's off by default.";
@@ -75,7 +81,7 @@
 "Driver not installed" = "Driver not installed";
 "Dutch" = "Dutch";
 "Edit" = "Edit";
-"Edit config.env directly…" = "Edit config.env directly…";
+"Edit config.env Directly…" = "Edit config.env Directly…";
 "Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply." = "Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply.";
 "Enable both permissions in System Settings. The server will restart automatically." = "Enable both permissions in System Settings. The server will restart automatically.";
 "Enable macrdp Camera…" = "Enable macrdp Camera…";
@@ -100,12 +106,12 @@
 "Install failed" = "Install failed";
 "Install macrdp Microphone…" = "Install macrdp Microphone…";
 "Install macrdp.app first, then run this again." = "Install macrdp.app first, then run this again.";
-"Install smart-card handler…" = "Install smart-card handler…";
+"Install Smart-Card Handler…" = "Install Smart-Card Handler…";
 "Installer not found" = "Installer not found";
 "It no longer appears as an input device." = "It no longer appears as an input device.";
 "Italian" = "Italian";
 "Keep Ctrl unmapped in these apps (e.g. editors with an embedded terminal, so Ctrl+C stays SIGINT). Standalone terminals are auto-excluded." = "Keep Ctrl unmapped in these apps (e.g. editors with an embedded terminal, so Ctrl+C stays SIGINT). Standalone terminals are auto-excluded.";
-"Keep default trigger" = "Keep default trigger";
+"Keep Default Trigger" = "Keep Default Trigger";
 "Keep local screen on" = "Keep local screen on";
 "Keep macrdp.app and the controller in the same folder." = "Keep macrdp.app and the controller in the same folder.";
 "Keyboard" = "Keyboard";
@@ -123,7 +129,7 @@
 "Locking starts the screen saver about 25 s after you leave; it's only a real lock if “Require password after screen saver begins” is set to Immediately (Lock Screen settings). Automatic unlock types your account password into the lock screen — while it's unlocked, anyone at the Mac has your desktop." = "Locking starts the screen saver about 25 s after you leave; it's only a real lock if “Require password after screen saver begins” is set to Immediately (Lock Screen settings). Automatic unlock types your account password into the lock screen — while it's unlocked, anyone at the Mac has your desktop.";
 "Login failed — check the account password" = "Login failed — check the account password";
 "Make the remote display the main one while connected" = "Make the remote display the main one while connected";
-"Measures round-trip time and bandwidth (a short burst at login, then small probes) and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network." = "Measures round-trip time and bandwidth (a short burst at login, then small probes) and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network.";
+"Measures round-trip time with small probes and bandwidth from large pictures, and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network." = "Measures round-trip time with small probes and bandwidth from large pictures, and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network.";
 "Media" = "Media";
 "Memory" = "Memory";
 "Microphone" = "Microphone";
@@ -173,7 +179,7 @@
 "Re-enter Password…" = "Re-enter Password…";
 "Recheck" = "Recheck";
 "Redo" = "Redo";
-"Refresh status" = "Refresh status";
+"Refresh Status" = "Refresh Status";
 "Remap Ctrl → Cmd (copy/paste etc.)" = "Remap Ctrl → Cmd (copy/paste etc.)";
 "Remote sign-in uses your Mac account." = "Remote sign-in uses your Mac account.";
 "Remove…" = "Remove…";
@@ -207,8 +213,8 @@
 "Server stopped" = "Server stopped";
 "Serves a headless display at the resolution below instead of mirroring the physical panel — the local Mac screen stays free." = "Serves a headless display at the resolution below instead of mirroring the physical panel — the local Mac screen stays free.";
 "Set Account Password…" = "Set Account Password…";
-"Set Up Remote Desktop preset" = "Set Up Remote Desktop preset";
-"Set up macrdp" = "Set up macrdp";
+"Set Up Remote Desktop Preset" = "Set Up Remote Desktop Preset";
+"Set Up macrdp" = "Set Up macrdp";
 "Set up remote desktop" = "Set up remote desktop";
 "Setup Guide…" = "Setup Guide…";
 "Share the desktop" = "Share the desktop";
@@ -266,7 +272,7 @@
 "Update Password" = "Update Password";
 "Update macrdp Microphone to use this." = "Update macrdp Microphone to use this.";
 "Update macrdp Microphone…" = "Update macrdp Microphone…";
-"Update smart-card handler…" = "Update smart-card handler…";
+"Update Smart-Card Handler…" = "Update Smart-Card Handler…";
 "Update the Mac login password in your Keychain." = "Update the Mac login password in your Keychain.";
 "Update the smart-card handler" = "Update the smart-card handler";
 "Update…" = "Update…";
@@ -291,7 +297,7 @@
 "macOS needs your approval for the camera extension. In System Settings → Privacy & Security, find the system software message for your developer and click Allow. Reconnect the client with webcam redirection enabled." = "macOS needs your approval for the camera extension. In System Settings → Privacy & Security, find the system software message for your developer and click Allow. Reconnect the client with webcam redirection enabled.";
 "macrdp Camera enabled" = "macrdp Camera enabled";
 "macrdp Settings" = "macrdp Settings";
-"macrdp now uses a more private connection to the smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once." = "macrdp now uses a more private connection to the smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once.";
+"This version of macrdp comes with an updated smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once." = "This version of macrdp comes with an updated smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once.";
 "macrdp server app" = "macrdp server app";
 "macrdp uses your Mac account to verify RDP sign-ins. To start in the background, it stores your password in your login Keychain on this Mac only." = "macrdp uses your Mac account to verify RDP sign-ins. To start in the background, it stores your password in your login Keychain on this Mac only.";
 "macrdp will listen on all interfaces (0.0.0.0), so other devices on your network can connect. Access still requires TLS and your macOS account password — enable only on a network you trust." = "macrdp will listen on all interfaces (0.0.0.0), so other devices on your network can connect. Access still requires TLS and your macOS account password — enable only on a network you trust.";

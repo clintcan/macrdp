@@ -10,7 +10,7 @@
 "Account password for %@" = "%@ 的账户密码";
 "Active clients will disconnect. Make sure you can finish setup on this Mac." = "当前远程连接会断开。请确保你能在这台 Mac 上完成设置。";
 "Adaptive bitrate (lower under congestion)" = "自适应码率（拥塞时降低）";
-"Add app…" = "添加应用…";
+"Add App…" = "添加应用…";
 "Address" = "地址";
 "Advanced" = "高级";
 "Allow" = "允许";
@@ -21,7 +21,13 @@
 "Allowed, restart required" = "已授权，待重启";
 "App switching" = "切换应用";
 "App-switcher HUD overlay" = "显示应用切换浮层";
-"Applied (server not running)" = "已应用（服务未运行）";
+"Saving settings…" = "正在保存设置…";
+"Saved — restarting server…" = "已保存，正在重启服务…";
+"Save failed — check config.env permissions" = "保存失败，请检查 config.env 读写权限";
+"Saved — restart failed" = "已保存，服务重启失败";
+"Saved — listener not confirmed" = "已保存，尚未确认服务恢复监听";
+"Unsaved changes" = "另有未保存的修改";
+"Saved — takes effect on next start" = "已保存，下次启动服务时生效";
 "Applied — server restarted" = "已应用，服务已重启";
 "Apply" = "应用";
 "Approve “macrdp Camera”" = "批准“macrdp Camera”";
@@ -43,9 +49,9 @@
 "Change Account Password…" = "更改已存的账户密码…";
 "Check permissions" = "检查权限";
 "Check that the server is running and try again." = "无法请求服务端检查，请确认服务已启动。";
-"Choose an app to keep Ctrl unmapped in" = "选择保留 Ctrl 原有功能的应用";
+"Choose an App to Keep Ctrl Unmapped In" = "选择保留 Ctrl 原有功能的应用";
 "Choose the USB trigger device" = "选择用于加载驱动的 USB 设备";
-"Clear list" = "清空列表";
+"Clear List" = "清空列表";
 "Client" = "客户端";
 "Close" = "关闭";
 "Compresses forwarded audio as AAC-LC (~11× less bandwidth than PCM). Clients without AAC fall back to PCM. Adds ~40–50 ms latency, so it's off by default." = "用 AAC-LC 压缩转发的音频，带宽约为 PCM 的 1/11。不支持 AAC 的客户端仍使用 PCM。压缩会增加约 40 至 50 毫秒延迟，默认关闭。";
@@ -75,7 +81,7 @@
 "Driver not installed" = "尚未安装驱动程序";
 "Dutch" = "荷兰语";
 "Edit" = "编辑";
-"Edit config.env directly…" = "直接编辑 config.env…";
+"Edit config.env Directly…" = "直接编辑 config.env…";
 "Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply." = "预设会启用虚拟屏、断开本机屏幕，并开启 H.264 和应用切换浮层。请先检查“显示”和“媒体”，再点“应用”。";
 "Enable both permissions in System Settings. The server will restart automatically." = "请在系统设置中开启两项权限。全部开启后，服务会自动重启。";
 "Enable macrdp Camera…" = "启用 macrdp Camera…";
@@ -100,12 +106,12 @@
 "Install failed" = "安装失败";
 "Install macrdp Microphone…" = "安装 macrdp Microphone…";
 "Install macrdp.app first, then run this again." = "请先安装 macrdp.app，然后重试。";
-"Install smart-card handler…" = "安装智能卡驱动…";
+"Install Smart-Card Handler…" = "安装智能卡驱动…";
 "Installer not found" = "找不到安装程序";
 "It no longer appears as an input device." = "输入设备列表中将不再显示它。";
 "Italian" = "意大利语";
 "Keep Ctrl unmapped in these apps (e.g. editors with an embedded terminal, so Ctrl+C stays SIGINT). Standalone terminals are auto-excluded." = "在以下应用中保留 Ctrl 原有功能。例如，在带内置终端的编辑器中，Ctrl+C 仍发送 SIGINT。独立终端应用会自动排除。";
-"Keep default trigger" = "保留默认设置";
+"Keep Default Trigger" = "保留默认设置";
 "Keep local screen on" = "保持本机屏幕开启";
 "Keep macrdp.app and the controller in the same folder." = "请将 macrdp.app 和控制器放在同一文件夹。";
 "Keyboard" = "键盘";
@@ -123,7 +129,7 @@
 "Locking starts the screen saver about 25 s after you leave; it's only a real lock if “Require password after screen saver begins” is set to Immediately (Lock Screen settings). Automatic unlock types your account password into the lock screen — while it's unlocked, anyone at the Mac has your desktop." = "断开连接约 25 秒后，Mac 会启动屏幕保护程序。只有将“系统设置”>“锁屏”中的“屏幕保护程序启动或显示器关闭后需要密码”设为“立即”，Mac 才会在屏保启动时锁定。自动解锁会在锁屏界面输入你的账户密码。解锁期间，任何人都可以直接操作这台 Mac。";
 "Login failed — check the account password" = "登录失败，请检查账户密码";
 "Make the remote display the main one while connected" = "连接期间将远程屏幕设为主屏";
-"Measures round-trip time and bandwidth (a short burst at login, then small probes) and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network." = "登录时短暂测速，随后用少量数据测量往返延迟和带宽，并将结果发送给 mstsc、Windows App 等客户端。关闭后，客户端可能在网络流畅时仍提示网速慢。";
+"Measures round-trip time with small probes and bandwidth from large pictures, and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network." = "用少量数据测量往返延迟，用较大的画面更新测量带宽，并将结果发送给 mstsc、Windows App 等客户端。关闭后，客户端可能在网络流畅时仍提示网速慢。";
 "Media" = "媒体";
 "Memory" = "内存";
 "Microphone" = "麦克风";
@@ -173,7 +179,7 @@
 "Re-enter Password…" = "重新输入密码…";
 "Recheck" = "重新检查";
 "Redo" = "重做";
-"Refresh status" = "刷新状态";
+"Refresh Status" = "刷新状态";
 "Remap Ctrl → Cmd (copy/paste etc.)" = "将 Ctrl 映射为 Cmd（复制、粘贴等）";
 "Remote sign-in uses your Mac account." = "远程连接使用你的 Mac 账户。";
 "Remove…" = "移除…";
@@ -207,8 +213,8 @@
 "Server stopped" = "服务已停止";
 "Serves a headless display at the resolution below instead of mirroring the physical panel — the local Mac screen stays free." = "在虚拟屏上显示远程桌面。下方分辨率决定初始尺寸，默认会根据客户端分辨率自动调整。";
 "Set Account Password…" = "设置账户密码…";
-"Set Up Remote Desktop preset" = "载入远程桌面预设";
-"Set up macrdp" = "开始使用 macrdp";
+"Set Up Remote Desktop Preset" = "载入远程桌面预设";
+"Set Up macrdp" = "开始使用 macrdp";
 "Set up remote desktop" = "设置远程桌面";
 "Setup Guide…" = "开始使用…";
 "Share the desktop" = "向远程设备显示桌面";
@@ -266,7 +272,7 @@
 "Update Password" = "更新密码";
 "Update macrdp Microphone to use this." = "请先更新 macrdp Microphone。";
 "Update macrdp Microphone…" = "更新 macrdp Microphone…";
-"Update smart-card handler…" = "更新智能卡驱动…";
+"Update Smart-Card Handler…" = "更新智能卡驱动…";
 "Update the Mac login password in your Keychain." = "请更新钥匙串中的 Mac 登录密码。";
 "Update the smart-card handler" = "更新智能卡驱动";
 "Update…" = "更新…";
@@ -291,7 +297,7 @@
 "macOS needs your approval for the camera extension. In System Settings → Privacy & Security, find the system software message for your developer and click Allow. Reconnect the client with webcam redirection enabled." = "macOS 需要你批准摄像头扩展。请前往“系统设置 → 隐私与安全性”，找到对应开发者的系统软件提示，点“允许”。在客户端开启摄像头重定向后重新连接。";
 "macrdp Camera enabled" = "已启用 macrdp Camera";
 "macrdp Settings" = "macrdp 设置";
-"macrdp now uses a more private connection to the smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once." = "macrdp 现已改用更注重隐私的方式连接智能卡驱动。请更新驱动以继续使用重定向的智能卡。macOS 会请求一次管理员授权。";
+"This version of macrdp comes with an updated smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once." = "此版本的 macrdp 附带了更新的智能卡驱动。请更新驱动以继续使用重定向的智能卡。macOS 会请求一次管理员授权。";
 "macrdp server app" = "macrdp 服务端应用";
 "macrdp uses your Mac account to verify RDP sign-ins. To start in the background, it stores your password in your login Keychain on this Mac only." = "macrdp 使用你的 Mac 账户验证 RDP 登录。为了在后台启动，它会将密码保存在登录钥匙串中。密码只保存在这台 Mac 上。";
 "macrdp will listen on all interfaces (0.0.0.0), so other devices on your network can connect. Access still requires TLS and your macOS account password — enable only on a network you trust." = "macrdp 将在所有网络接口（0.0.0.0）上监听，同一网络中的其他设备都可尝试连接。连接仍需 TLS 和你的 macOS 账户密码。请仅在可信网络上开启。";

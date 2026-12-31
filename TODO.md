@@ -15,21 +15,23 @@ then delete; promote a parked item to *In flight* when work actually starts.
   `-usb` DMG), and a full signed build with them was checked (the USB-entitled server and the
   controller launch). Notarized releases with it: v0.19.4, v0.19.5 and v0.19.6. The new certificate
   lasts 13 months, not 5 years: renew in December 2027, and regenerate the profiles again then.
-- [ ] **1.0** (`docs/production-readiness-roadmap.md`, "Road to 1.0"). The gates: (1) a couple of
-  weeks of only patch releases in real use: v0.19.0 shipped 2026-12-16, patches through v0.19.6
-  (2026-12-27); (2) the compatibility promise, drafted in `docs/compatibility.md`, and its code
-  prerequisites: done (unknown-key warnings and the deprecation mechanism, #410/#412); (3) a copy on
-  the client no longer aborts a file paste in progress: done (#422), live-verified 2026-12-20. The
-  three security advisories were published 2026-12-22; their CVE numbers are still pending (requested;
-  if none by early January, ask MITRE and give the GHSA as the existing advisory).
-  **Plan agreed 2026-12-27.** Merged for 1.0 after v0.19.6, each live-verified on the mini: #433
-  (mouse deltas: the Cmd+Shift+5 selection resizes), #413 (a dead connection dropped after about
-  10 s) and #440 (that default only with lock-on-disconnect: in shield mode without a lock, a 30 s
-  outage otherwise showed the unlocked desktop for 30 s). Features are frozen until 1.0: #379, #435,
-  #409, #415, #425 and wakewon's others go to 1.0.x or 1.1. Left: #439 (CI), a 1.0.0 release
-  candidate on the mini for a 48 h soak, the review of `compatibility.md`'s lists against the code
-  (`macrdp --help`, `config.env.example`, the audit and stats fields), and the README ("v0") and
-  roadmap refresh. Then tag 1.0.0 from the soaked code, changing only the version and docs.
+- [x] **1.0 — released as v1.0.0 (2026-12-30).** The gates held: weeks of only patch releases
+  (v0.19.0 on 2026-12-16, patches through v0.19.6); the compatibility promise
+  (`docs/compatibility.md`) with its code prerequisites (#410/#412) and its lists checked against the
+  code (#444); the paste fix (#422). Merged for 1.0 after v0.19.6, each live-verified on the mini:
+  #433, #413, #440; also #439, #441, #442, #452, #463. The release candidate (main at 5e82abb, server
+  code unchanged since apart from `--help` texts) ran a 48 h soak on the mini: 49 h 47 m, one process
+  throughout, 0 panics, 0 errors, 15 warnings of known kinds, memory 22–123 MB with no growth.
+  Still pending from before: the CVE numbers for the three published advisories (if none by early
+  January, ask MITRE and give the GHSA as the existing advisory). Next: the post-1.0 drafts below
+  and the held outside PRs (#379, #435, #409, #415, #425, wakewon's).
+- [x] **1.0.1 — released (2026-12-31).** A security release: GHSA-g36r-c8rw-374p (UDP listener:
+  unauthenticated peers) and GHSA-j32f-wvfp-g73x (auto-unlock per-key lock check; smart-card reset,
+  bridge protocol 3), both found in internal testing on 2026-12-30; plus #459, #460, #461, #462,
+  #469, #472. Live-verified on the mini. Not live-tested: the smart-card reset itself (unit tests).
+- [x] **1.0.2 — released (2026-12-31).** Contributor fixes: #415, #435 (antonmos), #477 (jed-smallwood,
+  the first Intel fix accepted), #391, #443 (wakewon). Still open from antonmos: #409 and #473 (waiting on
+  rebases), then #474 and #476.
 - [ ] **The 2026-12-16 mini freeze: follow-up.** Root cause likely, not proven: the server runs on the
   main thread and a synchronous call there never returned (WindowServer logged `universalaccessd`
   failing its pings from the session's connect; on the mini it fails them all day, with or without a
@@ -202,6 +204,20 @@ then delete; promote a parked item to *In flight* when work actually starts.
 ## Deferred — scoped, not started
 
 - [ ] **After 1.0, in this order (from a comparison with another macOS RDP server, 2026-12-27):**
+  *Status 2026-12-29, all drafts: 1 is #461; 2 is #464, in Settings › Connection rather than the
+  setup guide; 3 is #465; 4 has its design agreed in #467 (for 1.1); 5 not started. Also drafted:
+  the on-demand microphone (#453) as #466, Title Case (#436) as #462.*
+- [ ] **On-demand camera, after 1.0 (seen 2026-12-30).** With camera redirection on, the client streams
+  its camera for the whole session (its light stays on) even when no Mac app uses "macrdp Camera":
+  the device channel runs Activate → StartStreams at once, and the extension forwards whatever
+  arrives. Plan, as for the microphone (#466): the camera extension exposes how many apps watch its
+  output (a read-only custom property; the device's "running somewhere" can't be used, since
+  macrdp's own feed counts as running), macrdp polls it, and the camera code stops the client's
+  camera a few seconds after the last app stops and starts it again on the next (StopStreams /
+  StartStreams, or Deactivate / Activate if a client keeps its light on while merely activated:
+  to check live on mstsc and Windows App). Needs a camera-extension update (one approval, a
+  reboot per test round) and a small change in our own camera code in the IronRDP fork. Drafted
+  as #470 (stacked on #466) with clintcan/IronRDP#16; the live checks above are still to do.
   1. **Mouse back/forward buttons.** IronRDP already advertises extended-mouse support and delivers
      `MouseButton::X1`/`X2`, but `input.rs` handles only left, right and middle, so the client's back
      and forward clicks go nowhere. Post them as macOS buttons 3 and 4 (other-mouse events with the
@@ -215,9 +231,10 @@ then delete; promote a parked item to *In flight* when work actually starts.
      the stored secret is the login password. With a separate password (its own Keychain item) and
      auto-unlock off, the login password needn't be stored at all; auto-unlock would keep needing it.
      Changes the auth model, so opt-in in 1.x, possibly the default in 2.0.
-  5. **An address allowlist (opt-in), and a startup warning for public addresses.** Accept only the
-     local network and listed ranges (e.g. Tailscale's 100.64.0.0/10, a ZeroTier network), applied to
-     the relay socket's reported address too. Not a default: connecting over the internet on purpose
+  5. **An address allowlist (opt-in), and a startup warning for public addresses.** The default
+     listen address is already loopback only (`127.0.0.1:3390`); this is for people who open it to the
+     LAN (`0.0.0.0`) and then forward the port. Accept only the local network and listed ranges (e.g.
+     Tailscale's 100.64.0.0/10, a ZeroTier network), applied to the relay socket's reported address too. Not a default: connecting over the internet on purpose
      must keep working under the compatibility promise. Log a warning when a connection comes from a
      public address while no allowlist is set.
 - [ ] **Title Case for buttons, menu items and window titles (#436).** Settings labels stay in sentence

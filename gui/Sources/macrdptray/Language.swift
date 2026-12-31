@@ -163,7 +163,7 @@ extension AppController {
             self.refreshGlyph()
             self.settingsWindowController?.window?.title = L("macrdp Settings")
             self.aboutWindowController?.window?.title = L("About macrdp")
-            self.setupWindowController?.window?.title = L("Set up macrdp")
+            self.setupWindowController?.window?.title = L("Set Up macrdp")
         }
     }
 }

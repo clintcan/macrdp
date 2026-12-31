@@ -475,6 +475,18 @@ pub fn set_reverse_scroll(on: bool) {
 /// are fractional on a HiDPI or scaled session, and this way the deltas of a
 /// slow drag still add up to the distance moved.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// macOS's button number for a mouse's side button: the client's back (X1)
+/// and forward (X2) buttons are macOS buttons 3 and 4, which browsers and
+/// Finder take as back and forward. `None` for the other buttons.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn side_button_number(button: MouseButton) -> Option<i64> {
+    match button {
+        MouseButton::X1 => Some(3),
+        MouseButton::X2 => Some(4),
+        _ => None,
+    }
+}
+
 fn move_delta(from: (f64, f64), to: (f64, f64)) -> (i64, i64) {
     let step = |a: f64, b: f64| b.round() as i64 - a.round() as i64;
     (step(from.0, to.0), step(from.1, to.1))
@@ -554,8 +566,8 @@ mod coord_tests {
     use super::{
         ainput_wheel_units, is_remappable_shortcut, layout_route, map_client_to_display,
         map_display_to_client, move_delta, move_origin, remove_switcher_selection, resync_plan,
-        scroll_lines, should_alt_q_quit, should_remap_click, switcher_click_step, wheel_delta,
-        HeldKeys, LayoutRoute, ResyncPlan, ResyncTrigger,
+        scroll_lines, should_alt_q_quit, should_remap_click, side_button_number,
+        switcher_click_step, wheel_delta, HeldKeys, LayoutRoute, ResyncPlan, ResyncTrigger,
     };
 
     #[test]
@@ -582,6 +594,16 @@ mod coord_tests {
             super::map_onto_monitor((100, 50), (0, 0, 1920, 1080), (0.0, 0.0, 960.0, 540.0)),
             (50.0, 25.0)
         );
+    }
+
+    #[test]
+    fn side_buttons_are_macos_buttons_3_and_4() {
+        use ironrdp_server::MouseButton;
+        assert_eq!(side_button_number(MouseButton::X1), Some(3));
+        assert_eq!(side_button_number(MouseButton::X2), Some(4));
+        assert_eq!(side_button_number(MouseButton::Left), None);
+        assert_eq!(side_button_number(MouseButton::Right), None);
+        assert_eq!(side_button_number(MouseButton::Middle), None);
     }
 
     #[test]
@@ -1491,6 +1513,10 @@ mod macos {
         left_down: bool,
         right_down: bool,
         middle_down: bool,
+        /// The side buttons held (macOS buttons 3 and 4), so a connection
+        /// that ends with one down releases it like the other buttons.
+        back_down: bool,
+        forward_down: bool,
         mods: ModifierState,
         // `None` → use CGDisplay::main() bounds; `Some(id)` → look up
         // that specific display. Re-queried (through a short TTL cache —
@@ -1643,6 +1669,8 @@ mod macos {
                 left_down: false,
                 right_down: false,
                 middle_down: false,
+                back_down: false,
+                forward_down: false,
                 mods: ModifierState::default(),
                 target_display_id,
                 active_monitors: std::sync::Arc::default(),
@@ -1832,7 +1860,13 @@ mod macos {
         /// then finds nothing left. Nothing from the previous connection is
         /// live, so none of it is worth keeping.
         pub fn release_all(&mut self, why: &'static str) {
-            let buttons = [self.left_down, self.right_down, self.middle_down];
+            let buttons = [
+                self.left_down,
+                self.right_down,
+                self.middle_down,
+                self.back_down,
+                self.forward_down,
+            ];
             let mods = self.mods.cg_flags().bits();
             let had_mods = self.mods.any_held();
             let (keys, remapped) = self.apply_resync(super::ResyncTrigger::ConnectionEdge);
@@ -1879,6 +1913,15 @@ mod macos {
             }
             if rel_middle {
                 self.button(CGMouseButton::Center, false);
+            }
+            // The side buttons, by the same rule: only on a connection edge.
+            if trigger == super::ResyncTrigger::ConnectionEdge {
+                if self.back_down {
+                    self.side_button(3, false);
+                }
+                if self.forward_down {
+                    self.side_button(4, false);
+                }
             }
 
             // Keys whose key-up never came, posted with the modifier flags
@@ -2598,7 +2641,10 @@ mod macos {
                 MouseButton::Left => self.button(CGMouseButton::Left, pressed),
                 MouseButton::Right => self.button(CGMouseButton::Right, pressed),
                 MouseButton::Middle => self.button(CGMouseButton::Center, pressed),
-                _ => trace!(?button, pressed, "extra mouse buttons not implemented"),
+                other => match super::side_button_number(other) {
+                    Some(number) => self.side_button(number, pressed),
+                    None => trace!(?button, pressed, "mouse button not implemented"),
+                },
             }
         }
 
@@ -2722,6 +2768,36 @@ mod macos {
                     select_cycle_pid(pid, false);
                 }
             }
+        }
+
+        /// A side button (back = 3, forward = 4) as an other-mouse event with
+        /// that button number. Kept apart from `button()`: no click counting,
+        /// Ctrl->Cmd remap or focus tracking, which only matter for the main
+        /// buttons.
+        fn side_button(&mut self, number: i64, down: bool) {
+            match number {
+                3 => self.back_down = down,
+                4 => self.forward_down = down,
+                _ => return,
+            }
+            let etype = if down {
+                CGEventType::OtherMouseDown
+            } else {
+                CGEventType::OtherMouseUp
+            };
+            let Ok(ev) = CGEvent::new_mouse_event(
+                self.source.clone(),
+                etype,
+                CGPoint::new(self.last_x, self.last_y),
+                CGMouseButton::Center,
+            ) else {
+                warn!("CGEvent side mouse button create failed");
+                return;
+            };
+            ev.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, number);
+            ev.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, 1);
+            ev.set_flags(self.mouse_flags(false));
+            ev.post(CGEventTapLocation::HID);
         }
 
         fn button(&mut self, button: CGMouseButton, down: bool) {

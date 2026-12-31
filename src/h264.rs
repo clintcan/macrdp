@@ -231,10 +231,9 @@ struct ConnectionContext {
     /// AVC420 to a client that can't decode it (which it rejects with
     /// ERROR_NOT_SUPPORTED and a dead graphics channel).
     client_supports_avc: bool,
-    /// The client advertised an EGFX capability set newer than Windows App for
-    /// macOS does, so its zero decode+render time doesn't mean "not presenting"
-    /// and blank recovery stays off for this connection ([`advertises_egfx_beyond_mac_client`]).
-    newer_egfx_client: bool,
+    /// The client's zero decode+render time doesn't mean "not presenting", so
+    /// blank recovery stays off for this connection ([`render_times_unreliable`]).
+    render_times_unreliable: bool,
     /// The client's newest advertised EGFX version is V10.6 or older (mstsc),
     /// see [`advertises_egfx_up_to_v10_6`]. Selects the count latch and the
     /// fast-path lapse of the blank detector.
@@ -1340,28 +1339,32 @@ fn blank_rtt_gate(link_rtt_ms: u32, max_rtt_ms: u32) -> Option<f64> {
     Some((f64::from(link_rtt_ms) / 25.0).clamp(1.0, 4.0))
 }
 
-/// The newest EGFX capability version Windows App for macOS advertises
-/// (undocumented, unparsed by this build). Clients that advertise anything
-/// newer are the ones [`advertises_egfx_beyond_mac_client`] picks out.
-const MAC_WINDOWS_APP_NEWEST_EGFX: u32 = 0x000B_0101;
+/// A client not on macOS that advertises an EGFX capability version above this
+/// one (undocumented, unparsed by this build) is Windows App on Windows or iOS.
+const UNRELIABLE_RENDER_TIMES_ABOVE: u32 = 0x000B_0101;
 
-/// Whether the client advertised an EGFX capability set newer than
-/// [`MAC_WINDOWS_APP_NEWEST_EGFX`].
+/// Whether the client's QoE decode+render times can't tell a blank from a
+/// working session: it advertised an EGFX capability set newer than
+/// [`UNRELIABLE_RENDER_TIMES_ABOVE`] and doesn't run on macOS.
 ///
 /// Windows App on Windows advertises 0x000B0101, 0x000B0200, 0x000B0300 and
 /// 0x000B0500, and its QoE reports carry a decode+render time only for the
 /// first frame: every later report says 0 while it presents normally (captured
 /// 2026-11-20, issue #269: 1 nonzero of 217 reports over 42 s, against 95–100%
 /// for mstsc). The blank detector reads that as the reconnect-blank and drops a
-/// working session three times. mstsc advertises nothing past V10.6, and
-/// Windows App for macOS nothing past 0x000B0101; both keep blank recovery
-/// (the macOS client has had real reconnect-blanks). The iOS Windows App
-/// advertises 0x000B0300 (#211), so it is covered too; there is no QoE data
-/// from it either way. Pure, unit-tested.
-fn advertises_egfx_beyond_mac_client(versions: impl IntoIterator<Item = u32>) -> bool {
-    versions
-        .into_iter()
-        .any(|v| v > MAC_WINDOWS_APP_NEWEST_EGFX)
+/// working session three times. mstsc advertises nothing past V10.6 and keeps
+/// blank recovery. The iOS Windows App advertises 0x000B0300 (#211), so it is
+/// covered too; there is no QoE data from it either way.
+///
+/// Windows App for macOS also advertises 0x000B0300, so the versions alone
+/// don't tell it from the iOS one; the platform in its General capability set
+/// does (`mac_client`). It has had real reconnect-blanks, and its render times
+/// are reliable, so it keeps blank recovery. Pure, unit-tested.
+fn render_times_unreliable(mac_client: bool, versions: impl IntoIterator<Item = u32>) -> bool {
+    !mac_client
+        && versions
+            .into_iter()
+            .any(|v| v > UNRELIABLE_RENDER_TIMES_ABOVE)
 }
 
 /// Whether the newest EGFX version the client advertised is V10.6
@@ -1369,7 +1372,7 @@ fn advertises_egfx_beyond_mac_client(versions: impl IntoIterator<Item = u32>) ->
 /// mix zero `timeDiffEDR` reports with nonzero ones while they present, so the
 /// blank detector counts their nonzero reports ([`should_latch_presented_clean`])
 /// and needs a lapse ([`BlankRecoveryParams::lapse`]) before the wall-clock fast
-/// path. Windows App for macOS advertises 0x000B0101 and keeps the run rule.
+/// path. Windows App for macOS advertises 0x000B0300 and keeps the run rule.
 /// An empty list is false. Pure, unit-tested.
 fn advertises_egfx_up_to_v10_6(versions: impl IntoIterator<Item = u32>) -> bool {
     let mut any = false;
@@ -1384,10 +1387,14 @@ fn advertises_egfx_up_to_v10_6(versions: impl IntoIterator<Item = u32>) -> bool 
 
 /// The blank detector's per-connection gate: [`blank_rtt_gate`], except that a
 /// client whose zero decode+render time doesn't mean "not presenting"
-/// ([`advertises_egfx_beyond_mac_client`]) is never evaluated. `None` = disarmed
+/// ([`render_times_unreliable`]) is never evaluated. `None` = disarmed
 /// for this connection. Pure, unit-tested.
-fn blank_detector_gate(newer_egfx_client: bool, link_rtt_ms: u32, max_rtt_ms: u32) -> Option<f64> {
-    if newer_egfx_client {
+fn blank_detector_gate(
+    render_times_unreliable: bool,
+    link_rtt_ms: u32,
+    max_rtt_ms: u32,
+) -> Option<f64> {
+    if render_times_unreliable {
         return None;
     }
     blank_rtt_gate(link_rtt_ms, max_rtt_ms)
@@ -1481,10 +1488,13 @@ fn idr_backoff_decision(loss: bool, new_target: u32, ceiling: u32, backed_off: b
 /// loss, given the per-interval `tolerance`. The tunnel retransmits on *any* packet
 /// loss and a wireless link (WiFi) has near-continuous low-level loss, so a single
 /// retransmit must NOT read as congestion — only `retransmit_delta > tolerance` does.
-/// `tolerance == 0` restores the old "any retransmit = loss" behaviour. Pure +
-/// unit-tested. See [`Gfx::adaptive_bitrate_step`] and the `adaptive_retx_tolerance` field.
-fn retransmit_is_lossy(retransmit_delta: u64, tolerance: u64) -> bool {
-    retransmit_delta > tolerance
+/// `tolerance == 0` restores the old "any retransmit = loss" behaviour. Only when
+/// this connection's video is on the UDP tunnel (`on_udp`): the counter is shared
+/// by the whole listener, so on TCP its retransmits are someone else's flow.
+/// Pure + unit-tested. See [`Gfx::adaptive_bitrate_step`] and the
+/// `adaptive_retx_tolerance` field.
+fn retransmit_is_lossy(on_udp: bool, retransmit_delta: u64, tolerance: u64) -> bool {
+    on_udp && retransmit_delta > tolerance
 }
 
 /// How many queue-delay samples (one per control interval) each half of the
@@ -1879,6 +1889,8 @@ pub struct Gfx {
     /// --multi-monitor: the connection's adopted layout, announced in
     /// `RESET_GRAPHICS` instead of one monitor spanning the desktop.
     session_layout: crate::multi_monitor::SessionLayout,
+    /// The connected client runs on macOS ([`Self::with_mac_client`]).
+    mac_client: Arc<AtomicBool>,
     fps: u32,
     bitrate_bps: u32,
     /// Periodic keyframe (IDR) interval in seconds (from `--keyframe-interval`).
@@ -1989,7 +2001,8 @@ pub struct Gfx {
     /// bitrate can still climb under low background loss, while *sustained* loss
     /// (delta above the tolerance every interval) still backs off. Default 2;
     /// `MACRDP_UDP_ADAPTIVE_RETX_TOLERANCE` overrides (0 = the old "any retransmit"
-    /// behaviour). Only the UDP path produces retransmits, so this never affects TCP.
+    /// behaviour). Applied only while this connection's video is on the UDP tunnel:
+    /// the counter counts the listener's retransmits, not this session's.
     adaptive_retx_tolerance: u64,
     /// P2a IDR backoff: the normal periodic-keyframe interval (frames, from
     /// `--keyframe-interval`) restored on recovery, and the stretched value used to
@@ -2132,6 +2145,13 @@ impl Gfx {
     /// --multi-monitor: share the connection's adopted monitor layout.
     pub fn with_session_layout(mut self, layout: crate::multi_monitor::SessionLayout) -> Self {
         self.session_layout = layout;
+        self
+    }
+
+    /// Whether the connected client runs on macOS, written per connection by
+    /// `conn_hooks::MacClientHook`.
+    pub fn with_mac_client(mut self, mac_client: Arc<AtomicBool>) -> Self {
+        self.mac_client = mac_client;
         self
     }
 
@@ -2365,6 +2385,7 @@ impl Gfx {
             ctx: Arc::new(Mutex::new(None)),
             desktop_size,
             session_layout: Arc::default(),
+            mac_client: Arc::default(),
             fps,
             bitrate_bps,
             keyframe_secs,
@@ -2892,18 +2913,18 @@ impl Gfx {
                 // evidence window scales with RTT and past `max_rtt_ms` the
                 // drop lever is withheld entirely for this connection.
                 let gate = blank_detector_gate(
-                    ctx.newer_egfx_client,
+                    ctx.render_times_unreliable,
                     ctx.link_rtt_ms,
                     self.blank_params.max_rtt_ms,
                 );
                 if !ctx.blank_gate_logged {
                     match gate {
-                        None if ctx.newer_egfx_client => {
+                        None if ctx.render_times_unreliable => {
                             ctx.blank_gate_logged = true;
                             info!(
-                                "blank recovery DISARMED for this connection — the client advertises EGFX \
-                                 capability sets newer than Windows App for macOS does (Windows App on \
-                                 Windows or iOS), and reports zero decode+render time while presenting, so \
+                                "blank recovery DISARMED for this connection — the client looks like \
+                                 Windows App on Windows or iOS (newer EGFX capability sets, not on \
+                                 macOS), which reports zero decode+render time while presenting, so \
                                  the zero-render-time signal can't tell a blank from a working session (#269)"
                             );
                         }
@@ -3706,7 +3727,8 @@ impl Gfx {
         // congestion. Without this, any single retransmit forced a multiplicative
         // decrease while an increase needed a zero-retransmit interval (rare on WiFi)
         // → the bitrate ratcheted down with no recovery.
-        let retransmit_lossy = retransmit_is_lossy(retransmit_delta, self.adaptive_retx_tolerance);
+        let retransmit_lossy =
+            retransmit_is_lossy(on_udp, retransmit_delta, self.adaptive_retx_tolerance);
         // Congestion signal: STANDING QUEUE DELAY in ms — the latest frame's
         // ship→ack round trip minus the windowed-minimum RTT (sampled in
         // `on_frame_ack`; see `ConnectionContext::queue_delay_ms`). Time-based,
@@ -4678,13 +4700,19 @@ impl ServerEventSender for Gfx {
 }
 
 impl Gfx {
+    /// The EGFX callbacks for the connection this `Gfx` is serving.
+    fn handler(&self) -> GfxHandler {
+        GfxHandler {
+            ctx: self.ctx.clone(),
+            mac_client: self.mac_client.clone(),
+        }
+    }
+
     /// Builds the connection's EGFX server and its context (see
     /// [`GfxServerFactory::build_server_with_handle`]). Separate from the trait
     /// method so tests can call it: they cannot build a `GfxContext`.
     pub(crate) fn build_connection_server(&self) -> Option<(GfxDvcBridge, GfxServerHandle)> {
-        let handler = Box::new(GfxHandler {
-            ctx: self.ctx.clone(),
-        });
+        let handler = Box::new(self.handler());
         // A fresh `GraphicsPipelineServer` per connection — its surface-id
         // allocator resets to 0, so every (re)connect creates surface id 0. This
         // marker brackets each connection in the log; on an mstsc reconnect to a
@@ -4724,7 +4752,7 @@ impl Gfx {
             epoch: Instant::now(),
             need_keyframe: true,
             client_supports_avc: false,
-            newer_egfx_client: false,
+            render_times_unreliable: false,
             egfx_up_to_v10_6: false,
             egfx_declined: egfx_declined.clone(),
             submitted: Arc::new(AtomicU64::new(0)),
@@ -4851,6 +4879,8 @@ fn describe_unparsed_capset(version: u32, data: &[u8], reason: &str) -> String {
 /// MUST NOT lock `server_handle` from these — the server mutex is already held.
 struct GfxHandler {
     ctx: Arc<Mutex<Option<ConnectionContext>>>,
+    /// See [`Gfx::with_mac_client`].
+    mac_client: Arc<AtomicBool>,
 }
 
 impl GraphicsPipelineHandler for GfxHandler {
@@ -4900,12 +4930,15 @@ impl GraphicsPipelineHandler for GfxHandler {
             unparsed = ?unparsed,
             "EGFX: client advertised capabilities"
         );
-        let newer_egfx_client =
-            advertises_egfx_beyond_mac_client(pdu.0.iter().map(|raw| raw.version.0));
+        // Set for this connection by `MacClientHook` before any channel data.
+        let render_times_unreliable = render_times_unreliable(
+            self.mac_client.load(Ordering::Relaxed),
+            pdu.0.iter().map(|raw| raw.version.0),
+        );
         let egfx_up_to_v10_6 = advertises_egfx_up_to_v10_6(pdu.0.iter().map(|raw| raw.version.0));
         if let Some(ctx) = self.ctx.lock().unwrap().as_mut() {
             ctx.client_supports_avc = supports_avc;
-            ctx.newer_egfx_client = newer_egfx_client;
+            ctx.render_times_unreliable = render_times_unreliable;
             ctx.egfx_up_to_v10_6 = egfx_up_to_v10_6;
         }
     }
@@ -5823,19 +5856,23 @@ mod tests {
         );
     }
 
-    // retransmit_is_lossy(retransmit_delta, tolerance)
+    // retransmit_is_lossy(on_udp, retransmit_delta, tolerance)
     #[test]
     fn retransmit_tolerance_ignores_sporadic_wireless_loss() {
         // Default tolerance 2: up to 2 retransmits/interval is background wireless loss,
         // NOT congestion — so a sporadic single/double retransmit no longer ratchets the
         // bitrate down, and the controller can still climb under it.
-        assert!(!retransmit_is_lossy(0, 2));
-        assert!(!retransmit_is_lossy(1, 2));
-        assert!(!retransmit_is_lossy(2, 2)); // at tolerance → still tolerated
-        assert!(retransmit_is_lossy(3, 2)); // above tolerance → real loss → back off
-                                            // tolerance 0 restores the old "any retransmit = loss" behaviour.
-        assert!(!retransmit_is_lossy(0, 0));
-        assert!(retransmit_is_lossy(1, 0));
+        assert!(!retransmit_is_lossy(true, 0, 2));
+        assert!(!retransmit_is_lossy(true, 1, 2));
+        assert!(!retransmit_is_lossy(true, 2, 2)); // at tolerance → still tolerated
+        assert!(retransmit_is_lossy(true, 3, 2)); // above tolerance → real loss → back off
+                                                  // Video on TCP: the listener's retransmits are another flow's, whatever
+                                                  // their number (an unauthenticated peer's, say).
+        assert!(!retransmit_is_lossy(false, 128, 2));
+        assert!(!retransmit_is_lossy(false, 1, 0));
+        // tolerance 0 restores the old "any retransmit = loss" behaviour.
+        assert!(!retransmit_is_lossy(true, 0, 0));
+        assert!(retransmit_is_lossy(true, 1, 0));
     }
 
     // congested_hysteresis(ewma_lag, high, low, ceiling, trend, retransmit_lossy, acks_usable, currently)
@@ -6620,7 +6657,7 @@ mod tests {
         // The WiFi-ratchet fix end-to-end: low background loss (delta=1) is below the
         // default tolerance → retransmit_lossy=false → with a low smoothed lag the
         // controller still INCREASES instead of being pinned in decrease.
-        let lossy = retransmit_is_lossy(1, 2);
+        let lossy = retransmit_is_lossy(true, 1, 2);
         assert!(!lossy);
         assert_eq!(
             rate_action(
@@ -6635,7 +6672,7 @@ mod tests {
             RateAction::Increase
         );
         // But sustained loss (delta=5) crosses the tolerance → back off.
-        let lossy = retransmit_is_lossy(5, 2);
+        let lossy = retransmit_is_lossy(true, 5, 2);
         assert!(lossy);
         assert_eq!(
             rate_action(
@@ -6719,9 +6756,9 @@ mod tests {
     /// #269: blank recovery stays off for the client family whose QoE reports
     /// zero decode+render time while presenting, and only for it. The lists are
     /// the capability versions each client advertised in the 2026-11-20 capture
-    /// (iOS from #211).
+    /// (iOS from #211, macOS from 2026-12-22).
     #[test]
-    fn blank_recovery_skips_clients_beyond_the_mac_windows_app() {
+    fn blank_recovery_skips_newer_clients_except_on_macos() {
         use ironrdp_egfx::pdu::CapabilityVersion as V;
         let windows_app_windows = [
             V::V8.0,
@@ -6757,14 +6794,40 @@ mod tests {
             V::V10_4.0,
             V::V10_7.0,
             0x000B_0101,
+            0x000B_0300,
         ];
         let windows_app_ios_unparsed = [0x000B_0101, 0x000B_0300];
-        assert!(advertises_egfx_beyond_mac_client(windows_app_windows));
-        assert!(advertises_egfx_beyond_mac_client(windows_app_ios_unparsed));
-        // The macOS client and mstsc have had real reconnect-blanks: recovery stays on.
-        assert!(!advertises_egfx_beyond_mac_client(mstsc));
-        assert!(!advertises_egfx_beyond_mac_client(windows_app_macos));
-        assert!(!advertises_egfx_beyond_mac_client([]));
+        assert!(render_times_unreliable(false, windows_app_windows));
+        assert!(render_times_unreliable(false, windows_app_ios_unparsed));
+        // The macOS client and mstsc have had real reconnect-blanks: recovery stays
+        // on. The macOS client advertises the iOS one's newest version, so only
+        // its platform keeps it on.
+        assert!(!render_times_unreliable(true, windows_app_macos));
+        assert!(render_times_unreliable(false, windows_app_macos));
+        assert!(!render_times_unreliable(false, mstsc));
+        assert!(!render_times_unreliable(false, []));
+    }
+
+    /// The platform reaches the decision through the handler: the same version
+    /// list keeps blank recovery on a Mac and turns it off for the next client.
+    #[test]
+    fn a_mac_client_keeps_blank_recovery_and_the_next_client_is_judged_afresh() {
+        use ironrdp_egfx::pdu::{CapabilityVersion, RawCapabilitySet};
+        let mac_client = Arc::new(AtomicBool::new(true));
+        let gfx = gfx_with_context().with_mac_client(mac_client.clone());
+        let pdu = CapabilitiesAdvertisePdu(vec![RawCapabilitySet {
+            version: CapabilityVersion(0x000B_0300),
+            data: vec![0; 4],
+        }]);
+        let unreliable = |gfx: &Gfx| {
+            gfx.handler().capabilities_advertise(&pdu);
+            let guard = gfx.ctx.lock().unwrap();
+            guard.as_ref().unwrap().render_times_unreliable
+        };
+        assert!(!unreliable(&gfx));
+        mac_client.store(false, Ordering::Relaxed);
+        assert!(gfx.build_connection_server().is_some());
+        assert!(unreliable(&gfx));
     }
 
     #[test]
@@ -8552,10 +8615,7 @@ mod tests {
             ctx.client_supports_avc = true;
         }
         let ready_at = Instant::now();
-        GfxHandler {
-            ctx: gfx.ctx.clone(),
-        }
-        .on_ready(&avc_ready());
+        gfx.handler().on_ready(&avc_ready());
 
         let guard = gfx.ctx.lock().unwrap();
         let ctx = guard.as_ref().unwrap();
@@ -8744,10 +8804,7 @@ mod tests {
             ctx.client_supports_avc = true;
             ctx.is_ready = true;
         }
-        GfxHandler {
-            ctx: gfx.ctx.clone(),
-        }
-        .on_ready(&avc_ready());
+        gfx.handler().on_ready(&avc_ready());
 
         let guard = gfx.ctx.lock().unwrap();
         assert_eq!(clocks(guard.as_ref().unwrap()), [started; 11]);
@@ -8767,10 +8824,7 @@ mod tests {
             ctx.surface_id = Some(1);
             ctx.need_keyframe = false;
         }
-        GfxHandler {
-            ctx: gfx.ctx.clone(),
-        }
-        .on_ready(&avc_ready());
+        gfx.handler().on_ready(&avc_ready());
         {
             let guard = gfx.ctx.lock().unwrap();
             let ctx = guard.as_ref().unwrap();
@@ -8785,10 +8839,7 @@ mod tests {
             ctx.client_supports_avc = true;
             ctx.surface_id = Some(1);
         }
-        GfxHandler {
-            ctx: gfx.ctx.clone(),
-        }
-        .on_ready(&avc_ready());
+        gfx.handler().on_ready(&avc_ready());
         assert_eq!(
             gfx.ctx.lock().unwrap().as_ref().unwrap().surface_id,
             Some(1)
@@ -8806,10 +8857,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .start_clocks(built);
-        GfxHandler {
-            ctx: gfx.ctx.clone(),
-        }
-        .on_ready(&avc_ready()); // client_supports_avc is false: declined
+        gfx.handler().on_ready(&avc_ready()); // client_supports_avc is false: declined
 
         let guard = gfx.ctx.lock().unwrap();
         let ctx = guard.as_ref().unwrap();
@@ -8832,9 +8880,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .client_supports_avc = true;
-        let mut handler = GfxHandler {
-            ctx: gfx.ctx.clone(),
-        };
+        let mut handler = gfx.handler();
         assert!(handler.accept_capabilities(&avc_ready()));
         handler.on_ready(&avc_ready());
         assert!(gfx.pipeline_ready());
@@ -8843,9 +8889,7 @@ mod tests {
         // A client without AVC420 is declined before `on_ready`: upstream then
         // sends no CapabilitiesConfirm and never calls `on_ready`.
         let declined = gfx_with_context();
-        let mut handler = GfxHandler {
-            ctx: declined.ctx.clone(),
-        };
+        let mut handler = declined.handler();
         assert!(!handler.accept_capabilities(&avc_ready())); // no AVC
         assert!(!declined.pipeline_ready());
         assert!(!declined.pipeline_pending());
@@ -8871,9 +8915,7 @@ mod tests {
                 .unwrap()
                 .on_shipped(&Regions::Tiles(grid), Instant::now());
         }
-        let handler = || GfxHandler {
-            ctx: gfx.ctx.clone(),
-        };
+        let handler = || gfx.handler();
         handler().on_ready(&avc_ready());
         assert!(gfx.refine_due(Duration::from_millis(4)).is_some());
         handler().on_close();
@@ -8906,9 +8948,7 @@ mod tests {
             .lock()
             .unwrap()
             .on_chunk_queued(7, Instant::now());
-        let mut handler = GfxHandler {
-            ctx: gfx.ctx.clone(),
-        };
+        let mut handler = gfx.handler();
         let acked = |gfx: &Gfx| {
             let guard = gfx.ctx.lock().unwrap();
             let ctx = guard.as_ref().unwrap();

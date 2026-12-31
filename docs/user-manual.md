@@ -142,9 +142,14 @@ The controller remembers your choice and updates open windows, including the
 setup guide, without losing unsaved edits or changing your remote keyboard layout.
 macOS controls the language of system dialogs.
 
-The settings window has five sections. Change what you need and click **Apply**: the server
-restarts with the new settings, which drops a connected client for a moment. **Revert** undoes
-changes you haven't applied.
+Click **Apply** to save your changes. If the server is running, it restarts in the background
+and disconnects any connected client. The message at the bottom of Settings tells you when
+the file is saved and when the new server is listening. If the server was stopped, the changes
+take effect the next time you start it.
+
+You can keep editing during a restart. Click **Apply** again when it becomes available to save
+those later changes, or **Revert** to discard them. If the restart fails or the controller
+can't confirm the listener, check **Status** and the server log before reconnecting.
 
 ### Status
 
@@ -164,7 +169,7 @@ bitrate, frame rate and network delay.
 - **Change Account Password…**: update the stored password after you change your Mac password.
   With `PASSWORD_FILE` in `config.env` the server reads the password from that file instead,
   and this section shows the file rather than the button.
-- **Set Up Remote Desktop preset**: one click for the typical unattended setup (a virtual display,
+- **Set Up Remote Desktop Preset**: one click for the typical unattended setup (a virtual display,
   the Mac's own screen switched off while connected, H.264 video, the app switcher). Review the
   result, then Apply.
 
@@ -247,10 +252,10 @@ clients a normal one (see [Configuration](configuration.md)).
   sign-in limits and the audit log see the actual client rather than the Mac itself. Leave it off
   unless your relay's instructions ask for it. Setting one up, with an HAProxy example:
   [The local relay socket](relay-socket.md).
-- **Extra flags**, **Edit config.env directly…**, **Open Logs**: for settings not in the window,
+- **Extra flags**, **Edit config.env Directly…**, **Open Logs**: for settings not in the window,
   and for troubleshooting (see [Configuration](configuration.md) for every option).
 - **Permissions** shows the server's Screen Recording and Accessibility status.
-  **Refresh status** checks again without prompting. **Setup Guide…** opens the
+  **Refresh Status** checks again without prompting. **Setup Guide…** opens the
   [step-by-step instructions](#first-start) and the app icon you can drag into System Settings.
 
 ## Common setups
@@ -259,7 +264,7 @@ clients a normal one (see [Configuration](configuration.md)).
 *Move windows to the remote session* and *Make the remote display the main one* on. You get your
 windows, Dock and menu bar remotely; when you leave, everything comes back to the Mac's screen.
 
-**An unattended Mac (a Mac mini in a cupboard, say).** Use **Set Up Remote Desktop preset** in
+**An unattended Mac (a Mac mini in a cupboard, say).** Use **Set Up Remote Desktop Preset** in
 Connection, or: *Headless virtual display* on and *Blank (lockable)*. Turn on *Lock while away* if
 the Mac could be reached by someone in person. Keep it on power, with the lid open if it's a
 laptop: a sleeping Mac doesn't answer connections, and macOS won't stay awake on battery or with
@@ -286,7 +291,7 @@ PC's **Edit › Devices & Audio** (names vary a little by platform).
 | **Drives** | Drive redirection | Drives (pick which) | a volume in Finder, read-write |
 | **Microphone** | Microphone redirection + **Install macrdp Microphone…** once | Record from this computer | "macrdp Microphone" in FaceTime, Zoom… |
 | **Webcam** | Camera redirection + **Enable macrdp Camera…** once | Video capture devices | "macrdp Camera" in FaceTime, Photo Booth, Zoom… |
-| **Smart card** | Smart-card redirection + **Install smart-card handler…** once | Smart cards | usable by Mac apps that support smart cards |
+| **Smart card** | Smart-card redirection + **Install Smart-Card Handler…** once | Smart cards | usable by Mac apps that support smart cards |
 | **USB devices** | in config.env (experimental) | USB devices (mstsc needs a Group Policy setting) | the device appears on the Mac |
 
 Notes:
