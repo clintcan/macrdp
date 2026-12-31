@@ -4,6 +4,20 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v1.0.2 — the virtual display back to its size after a phone, blank recovery for Windows App for macOS, and Screen Recording on Intel Macs
+
+- **The virtual display goes back to its configured size when the last client leaves (#415, thanks @antonmos).** A client far from that size, such as a phone, left the display at its own size after disconnecting, until the next connection changed it again. It now returns to the configured size once nobody is connected, if it was under half or over twice the configured area; a client near the configured size keeps its fast reconnect.
+- **Blank recovery is back on for Windows App for macOS (#435, thanks @antonmos).** It had been off for this client since #273, because it advertises the same graphics versions as the iOS app. The check now also looks at the client's platform, so a Mac client whose connection comes up black heals itself again. Windows App on Windows and on iOS stay off.
+- **Screen Recording is recognised on Intel Macs (#477, thanks @jed-smallwood).** The permission check read a C `bool` as 4 bytes, so on x86_64 a granted permission could read as missing and clients were disconnected. macrdp's releases are for Apple silicon; this helps anyone who builds it for Intel.
+- **With H.264 off, the last change before the screen goes idle is no longer lost, and small changes send less (#391, thanks @wakewon).** Idle notifications could push the final picture (a last keystroke after scrolling, say) out of the capture queue, so it showed only after the next repaint, and a small change on a scaled desktop sent the whole frame. The newest picture is now kept, and updates are worked out by comparing pixels, within ScreenCaptureKit's changed areas where they can be trusted.
+- **Settings stays responsive while applying (#443, thanks @wakewon).** Saving now happens in the background, a second Apply waits for the first, edits made during the restart are kept, and Settings says "restarted" only once the new server is listening on its port. Otherwise it says what went wrong: the save failed, the restart failed, or the listener couldn't be confirmed.
+
+**Verified before release**
+
+- Live by the contributors: #415 on a MacBook Air with an iPhone (back to size after disconnects, and a reconnect during the restore); #435 over two days with Windows App for macOS; #477 on an Intel MacBook Air; #391 with Windows App on iOS and with FreeRDP on two macOS versions; #443 with two Applies in a row.
+- On a Mac mini, the release candidate with a client connecting over ZeroTier: two Applies from Settings in a row (Sharp text off, then on), each saved, restarted the server and showed "Applied — server restarted" once the new server was listening, about a second after each restart; the client reconnected after each.
+- fmt, clippy (stable and nightly), all 718 tests, the controller's 44 Swift tests, the translation check and the IronRDP pin check; CI green on `main` after every merge.
+
 ## v1.0.1 — a security release, plus Print Screen and the mouse side buttons
 
 A security release: **upgrade if you use UDP multitransport, auto-unlock or smart-card redirection.** All three are off by default.
