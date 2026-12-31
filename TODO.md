@@ -29,6 +29,9 @@ then delete; promote a parked item to *In flight* when work actually starts.
   unauthenticated peers) and GHSA-j32f-wvfp-g73x (auto-unlock per-key lock check; smart-card reset,
   bridge protocol 3), both found in internal testing on 2026-12-30; plus #459, #460, #461, #462,
   #469, #472. Live-verified on the mini. Not live-tested: the smart-card reset itself (unit tests).
+- [x] **1.0.2 — released (2026-12-31).** Contributor fixes: #415, #435 (antonmos), #477 (jed-smallwood,
+  the first Intel fix accepted), #391, #443 (wakewon). Still open from antonmos: #409 and #473 (waiting on
+  rebases), then #474 and #476.
 - [ ] **The 2026-12-16 mini freeze: follow-up.** Root cause likely, not proven: the server runs on the
   main thread and a synchronous call there never returned (WindowServer logged `universalaccessd`
   failing its pings from the session's connect; on the mini it fails them all day, with or without a
