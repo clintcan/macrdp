@@ -22,6 +22,8 @@ pub(crate) use recovery::Trial;
 use recovery::{State, GATE};
 mod fresh;
 #[cfg(target_os = "macos")]
+mod screen;
+#[cfg(target_os = "macos")]
 pub use fresh::{run_probe, PROBE_ARG};
 
 const STATUS: &str = "permission-status.json";
@@ -348,14 +350,13 @@ pub fn record_capture_rejection(definite: bool) {
 
 #[cfg(target_os = "macos")]
 pub fn screen_allowed() -> bool {
-    GATE.lock().unwrap().state == State::Normal
-        && core_graphics::access::ScreenCaptureAccess.preflight()
+    GATE.lock().unwrap().state == State::Normal && screen::preflight()
 }
 
 #[cfg(target_os = "macos")]
 fn probe() -> Access {
     Access {
-        screen: core_graphics::access::ScreenCaptureAccess.preflight(),
+        screen: screen::preflight(),
         accessibility: crate::input::accessibility_access(false),
     }
 }
@@ -371,7 +372,7 @@ fn timestamp() -> u64 {
 fn prompt(action: Action) {
     match action {
         Action::Screen if !screen_allowed() => {
-            let _ = core_graphics::access::ScreenCaptureAccess.request();
+            let _ = screen::request();
         }
         Action::Accessibility => {
             crate::input::accessibility_access(true);
