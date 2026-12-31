@@ -18,10 +18,11 @@ This is the macOS equivalent of `xrdp`. Not a client, not a VNC bridge.
 
 1.0 — daily-driver usable on a trusted LAN and over a VPN (ZeroTier, high-latency and mobile links included), with settings and outputs that stay compatible across 1.x ([compatibility promise](docs/compatibility.md)). Scope and limits: [Production readiness](#production-readiness).
 
-**Latest: [v1.0.0](https://github.com/clintcan/macrdp/releases/latest)** — the compatibility promise takes effect, after a 48-hour soak.
+**Latest: [v1.0.1](https://github.com/clintcan/macrdp/releases/latest)** — a security release (unauthenticated UDP peers, auto-unlock, smart-card reset), plus Print Screen as F13 and the mouse side buttons.
 
 **Recent releases**
 
+- **v1.0.0** (2026-12-30) — the compatibility promise takes effect, after a 48-hour soak
 - **v0.19.6** (2026-12-27) — the server's memory no longer grows with every keystroke and mouse move
 - **v0.19.5** (2026-12-26) — the microphone from mstsc on Windows 11 at the right speed, faster connects on a Mac that has been up a long time, and a sooner first picture
 - **v0.19.4** (2026-12-22) — a security release (the redirected drive and the stored password closed to other accounts on the Mac), and a file paste that survives a new copy on the client

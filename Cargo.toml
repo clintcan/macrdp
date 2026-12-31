@@ -1,6 +1,6 @@
 [package]
 name = "macrdp"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Native RDP server for macOS"
 license = "MIT OR Apache-2.0"
@@ -106,35 +106,35 @@ screencapturekit = { version = "2.1", features = ["async"] }
 # branch. ironrdp-rdpeusb, -str and -error aren't direct dependencies, but other
 # ironrdp crates name them as crates.io dependencies, so they are listed too.
 [patch.crates-io]
-ironrdp-server         = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-acceptor       = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-rdpdr          = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-dvc            = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-rdpeusb        = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-str            = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-error          = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp                = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-ainput         = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-async          = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-cliprdr        = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-connector      = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-core           = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-displaycontrol = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-egfx           = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-graphics       = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-pdu            = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-rdpsnd         = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-svc            = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-tokio          = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-echo           = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-nscodec        = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-rdpeai         = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-rdpei          = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-rdpemt         = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-rdpeudp        = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-rdpeudp-tokio  = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-tls            = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
-ironrdp-usb            = { git = "https://github.com/clintcan/IronRDP.git", rev = "85e4fa1d57023464aedaadd64269b5cf78a6c330" }
+ironrdp-server         = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-acceptor       = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-rdpdr          = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-dvc            = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-rdpeusb        = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-str            = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-error          = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp                = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-ainput         = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-async          = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-cliprdr        = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-connector      = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-core           = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-displaycontrol = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-egfx           = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-graphics       = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-pdu            = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-rdpsnd         = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-svc            = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-tokio          = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-echo           = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-nscodec        = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-rdpeai         = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-rdpei          = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-rdpemt         = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-rdpeudp        = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-rdpeudp-tokio  = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-tls            = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
+ironrdp-usb            = { git = "https://github.com/clintcan/IronRDP.git", rev = "7972a21a5574aea0d402f1c9613be9154224476e" }
 
 # ironrdp-server's `multitransport` feature takes macrdp-rdpeudp as a git
 # dependency on this repo. Use the local copy, so there is one.

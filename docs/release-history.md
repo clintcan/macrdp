@@ -4,6 +4,24 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v1.0.1 — a security release, plus Print Screen and the mouse side buttons
+
+A security release: **upgrade if you use UDP multitransport, auto-unlock or smart-card redirection.** All three are off by default.
+
+- **Unauthenticated UDP peers can no longer degrade a session or fill the peer table ([GHSA-g36r-c8rw-374p](https://github.com/clintcan/macrdp/security/advisories/GHSA-g36r-c8rw-374p)).** Only with UDP multitransport on (`ENABLE_UDP_MULTITRANSPORT` or `ENABLE_LOSSY_AUDIO`). A host that could reach the UDP port, without logging in, could lower a live session's picture quality, keep new clients off UDP, and flood the log; one that could spoof a client's address could also drop its tunnel. Now the bitrate controller counts only a session's own tunnel, and only when its video is on UDP; one address may hold 8 of the 256 peers; a flow starts only with a valid SYN; a peer whose TLS fails is dropped after one warning; and a SYN replaces a live tunnel only once it has been silent for 5 s. Against the same attacks from our internal testing: 3,000 bad datagrams gave one warning (3,000 before), and one host got 8 flows (253 before).
+- **Auto-unlock checks the lock before every key ([GHSA-j32f-wvfp-g73x](https://github.com/clintcan/macrdp/security/advisories/GHSA-j32f-wvfp-g73x)).** Only with `--auto-unlock`. It checked once, then typed for about a second, so if someone unlocked the Mac at the keyboard meanwhile, the Backspaces and the password went into the app in front and Return could send them. It now stops as soon as the screen isn't confirmed locked, and two reconnects can no longer run attempts at the same time.
+- **A smart-card reset now resets the client's card (same advisory).** Only with smart-card redirection. A reset or power-down from macOS left the card as it was, so a PIN verified on the client's card stayed verified until the session ended. **The smart-card driver needs updating:** the controller offers it (Settings › Media › **Update Smart-Card Handler…**, approved once as administrator). Updating now keeps the USB trigger you chose; before, it went back to the default.
+- **Print Screen arrives as F13 (#469, #458),** as with a PC keyboard plugged into a Mac, so a screenshot tool bound to F13 works over RDP.
+- **The mouse back and forward buttons work (#461).** They used to be dropped.
+- **The controller's buttons, a menu item and window titles are in Title Case (#462, #436),** as Apple's guidelines ask; settings labels stay in sentence case.
+- **`macrdp listening` is logged only once the port is bound (#460, thanks @kevinswiber),** so a port already in use no longer prints it just before the error; and the docs no longer say port 3389 needs root (#459, thanks @kevinswiber). Also a release-history wording fix (#472).
+
+**Verified before release**
+
+- Live on a Mac mini with Windows 11 mstsc: auto-unlock after a lock on disconnect; audio over the UDP tunnel through the new listener; the updated smart-card driver loaded and its reader answered (the reset itself is covered by unit tests); Print Screen as F13; the back and forward buttons.
+- The UDP attacks from the internal test, run again against the fixed server (numbers above).
+- fmt, clippy (stable and nightly), all 703 tests, the controller's 41 Swift tests, the translation check and the IronRDP pin check. The two security fixes were developed privately and checked locally; CI ran for the public PRs, apart from macOS jobs GitHub's runner outage cancelled.
+
 ## v1.0.0 — the compatibility promise takes effect
 
 **What 1.0 means.** From this release on, macrdp keeps the promise in [compatibility.md](compatibility.md): the command-line flags, the `config.env` keys, the audit and stats outputs and the install paths keep working across 1.x. A setting that has to go is first deprecated (a warning at startup names its replacement) and removed only in the next major release. Experimental features and hidden flags are not covered. 1.0 is a promise about stability, not a claim that macrdp is finished.
