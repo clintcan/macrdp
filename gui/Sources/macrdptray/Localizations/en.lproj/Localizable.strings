@@ -21,7 +21,13 @@
 "Allowed, restart required" = "Allowed, restart required";
 "App switching" = "App switching";
 "App-switcher HUD overlay" = "App-switcher HUD overlay";
-"Applied (server not running)" = "Applied (server not running)";
+"Saving settings…" = "Saving settings…";
+"Saved — restarting server…" = "Saved — restarting server…";
+"Save failed — check config.env permissions" = "Save failed — check config.env permissions";
+"Saved — restart failed" = "Saved — restart failed";
+"Saved — listener not confirmed" = "Saved — listener not confirmed";
+"Unsaved changes" = "Unsaved changes";
+"Saved — takes effect on next start" = "Saved — takes effect on next start";
 "Applied — server restarted" = "Applied — server restarted";
 "Apply" = "Apply";
 "Approve “macrdp Camera”" = "Approve “macrdp Camera”";

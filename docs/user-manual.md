@@ -142,9 +142,14 @@ The controller remembers your choice and updates open windows, including the
 setup guide, without losing unsaved edits or changing your remote keyboard layout.
 macOS controls the language of system dialogs.
 
-The settings window has five sections. Change what you need and click **Apply**: the server
-restarts with the new settings, which drops a connected client for a moment. **Revert** undoes
-changes you haven't applied.
+Click **Apply** to save your changes. If the server is running, it restarts in the background
+and disconnects any connected client. The message at the bottom of Settings tells you when
+the file is saved and when the new server is listening. If the server was stopped, the changes
+take effect the next time you start it.
+
+You can keep editing during a restart. Click **Apply** again when it becomes available to save
+those later changes, or **Revert** to discard them. If the restart fails or the controller
+can't confirm the listener, check **Status** and the server log before reconnecting.
 
 ### Status
 

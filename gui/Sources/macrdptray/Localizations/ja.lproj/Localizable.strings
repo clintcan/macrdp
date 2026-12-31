@@ -21,7 +21,13 @@
 "Allowed, restart required" = "許可済み・要再起動";
 "App switching" = "アプリの切り替え";
 "App-switcher HUD overlay" = "アプリ切り替え画面を表示";
-"Applied (server not running)" = "適用しました（サーバは停止中）";
+"Saving settings…" = "設定を保存中…";
+"Saved — restarting server…" = "保存済み、サーバを再起動中…";
+"Save failed — check config.env permissions" = "保存失敗。config.env の権限を確認してください";
+"Saved — restart failed" = "保存済み、再起動に失敗しました";
+"Saved — listener not confirmed" = "保存済み、待ち受けを確認できません";
+"Unsaved changes" = "未保存の変更あり";
+"Saved — takes effect on next start" = "保存済み、次回起動時に反映されます";
 "Applied — server restarted" = "適用し、サーバを再起動しました";
 "Apply" = "適用";
 "Approve “macrdp Camera”" = "「macrdp Camera」を許可";

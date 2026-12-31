@@ -21,7 +21,13 @@
 "Allowed, restart required" = "已授權，待重新啟動";
 "App switching" = "切換 App";
 "App-switcher HUD overlay" = "顯示 App 切換浮層";
-"Applied (server not running)" = "已套用（服務未執行）";
+"Saving settings…" = "正在儲存設定…";
+"Saved — restarting server…" = "已儲存，正在重新啟動服務…";
+"Save failed — check config.env permissions" = "儲存失敗，請檢查 config.env 讀寫權限";
+"Saved — restart failed" = "已儲存，服務重新啟動失敗";
+"Saved — listener not confirmed" = "已儲存，尚未確認服務恢復監聽";
+"Unsaved changes" = "另有未儲存的變更";
+"Saved — takes effect on next start" = "已儲存，下次啟動服務時生效";
 "Applied — server restarted" = "已套用，服務已重新啟動";
 "Apply" = "套用";
 "Approve “macrdp Camera”" = "允許「macrdp Camera」";
