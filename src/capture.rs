@@ -421,6 +421,8 @@ pub struct SessionTracker {
     /// Read leases span overlay work, including pending disconnect locks.
     pub overlay_work: Arc<tokio::sync::RwLock<()>>,
     pub count: Arc<AtomicUsize>,
+    /// Connections whose capture is being set up, not in `count` yet.
+    starting: Arc<AtomicUsize>,
     /// Notified whenever `count` changes. `tokio::sync::Notify` is
     /// edge-triggered; we wake one waiter per state transition, which
     /// is what the watchdog needs.
@@ -435,7 +437,31 @@ pub struct SessionTracker {
 /// (the client left during the reactivation).
 const REACTIVATION_HOLD_MAX: Duration = Duration::from_secs(15);
 
+/// Marks a connection's capture as being set up until dropped.
+struct Starting(Arc<AtomicUsize>);
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl SessionTracker {
+    /// Take before touching the virtual display for a connection, and hold
+    /// until it is counted.
+    fn starting(&self) -> Starting {
+        self.starting.fetch_add(1, Ordering::SeqCst);
+        Starting(Arc::clone(&self.starting))
+    }
+
+    /// Whether a client is connected or its capture is being set up. Idle-time
+    /// display changes check this, holding the virtual display's lock: setup
+    /// takes seconds after a re-mode, and `count` is still 0 then.
+    pub fn in_use(&self) -> bool {
+        // This order: a connection is counted before it stops starting.
+        self.starting.load(Ordering::SeqCst) > 0 || self.count.load(Ordering::SeqCst) > 0
+    }
+
     /// Keeps the session counted across a reactivation macrdp triggered: the
     /// old display stream ends before the new one starts, and a multi-monitor
     /// re-layout takes 2-4 s in between (re-moding and arranging displays),
@@ -1823,6 +1849,7 @@ impl CaptureDisplay {
     /// The slow part of `updates()`: wake the displays, bring the virtual
     /// display(s) to the session's layout, start capture.
     async fn setup_updates(&mut self) -> Result<Box<dyn RdpServerDisplayUpdates + Send>> {
+        let _starting = self.session_tracker.as_ref().map(SessionTracker::starting);
         // Reconnecting clients must not repeatedly request permission via SCK
         // (or disturb the local layout for a session we cannot capture).
         #[cfg(target_os = "macos")]
@@ -4029,6 +4056,25 @@ mod tests {
         // The hold is used up: a real disconnect reaches zero.
         t.leave();
         assert_eq!(t.count.load(Ordering::SeqCst), 0);
+    }
+
+    /// Between sessions the display is changed only when nobody uses it; a
+    /// connection counts as using it from the start of its setup.
+    #[test]
+    fn a_connecting_client_is_in_use_before_it_is_counted() {
+        let t = SessionTracker::default();
+        assert!(!t.in_use());
+        let starting = t.starting();
+        assert_eq!(t.count.load(Ordering::SeqCst), 0);
+        assert!(t.in_use());
+        t.enter();
+        drop(starting);
+        assert!(t.in_use());
+        t.leave();
+        assert!(!t.in_use());
+        // A setup that failed was never counted.
+        drop(t.starting());
+        assert!(!t.in_use());
     }
 
     #[test]
