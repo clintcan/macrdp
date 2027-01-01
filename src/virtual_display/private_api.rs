@@ -45,6 +45,8 @@ type CGDirectDisplayID = u32;
 extern "C" {
     fn CFDictionaryGetValue(dict: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
     fn CFBooleanGetValue(boolean: CFTypeRef) -> u8;
+    fn CFGetTypeID(cf: CFTypeRef) -> usize;
+    fn CFBooleanGetTypeID() -> usize;
 }
 
 /// `CGSessionCopyCurrentDictionary()` — undocumented CoreGraphics/SkyLight
@@ -73,6 +75,31 @@ extern "C" {
 /// mechanism with a longer track record, not a drop-in replacement for this
 /// function's shape.
 pub(super) fn screen_is_locked() -> Option<bool> {
+    with_session_dict(|dict| unsafe {
+        let key = CFString::new("CGSSessionScreenIsLocked");
+        let value = CFDictionaryGetValue(dict, key.as_concrete_TypeRef() as CFTypeRef);
+        !value.is_null() && CFBooleanGetValue(value) != 0
+    })
+}
+
+/// Whether this login session is the one on the Mac's screen
+/// (`kCGSessionOnConsoleKey`, public in `CGSession.h`, a CFBoolean). With
+/// fast user switching it is false for a session in the background. `None`
+/// when the lookup failed or the key is missing or not a boolean: unknown,
+/// which callers treat as "not on the console".
+pub(super) fn session_on_console() -> Option<bool> {
+    with_session_dict(|dict| unsafe {
+        let key = CFString::new("kCGSSessionOnConsoleKey");
+        let value = CFDictionaryGetValue(dict, key.as_concrete_TypeRef() as CFTypeRef);
+        (!value.is_null() && CFGetTypeID(value) == CFBooleanGetTypeID())
+            .then(|| CFBooleanGetValue(value) != 0)
+    })
+    .flatten()
+}
+
+/// Runs `read` on `CGSessionCopyCurrentDictionary()`, or `None` when the
+/// symbol or the dictionary isn't there.
+fn with_session_dict<T>(read: impl FnOnce(CFTypeRef) -> T) -> Option<T> {
     unsafe {
         let rtld_default = -2isize as *mut c_void;
         let name = CString::new("CGSessionCopyCurrentDictionary").unwrap();
@@ -85,13 +112,11 @@ pub(super) fn screen_is_locked() -> Option<bool> {
         if dict.is_null() {
             return None;
         }
+        let out = read(dict);
         // CGSessionCopyCurrentDictionary follows the Copy naming convention
         // (+1 owned reference) — release it once we're done reading it.
-        let key = CFString::new("CGSSessionScreenIsLocked");
-        let value = CFDictionaryGetValue(dict, key.as_concrete_TypeRef() as CFTypeRef);
-        let locked = !value.is_null() && CFBooleanGetValue(value) != 0;
         CFRelease(dict);
-        Some(locked)
+        Some(out)
     }
 }
 

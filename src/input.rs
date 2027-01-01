@@ -562,6 +562,20 @@ fn ainput_wheel_units(rest: i32, value: i32) -> (i32, i32) {
 }
 
 #[cfg(test)]
+mod input_tap_tests {
+    use super::posts_as_hardware;
+
+    /// GHSA-fqq4-j52r-g448: hardware posting only from the session on the
+    /// Mac's screen; another session, or not knowing, posts to macrdp's own.
+    #[test]
+    fn input_goes_out_as_hardware_only_from_the_session_on_the_screen() {
+        assert!(posts_as_hardware(Some(true)));
+        assert!(!posts_as_hardware(Some(false)));
+        assert!(!posts_as_hardware(None));
+    }
+}
+
+#[cfg(test)]
 mod coord_tests {
     use super::{
         ainput_wheel_units, is_remappable_shortcut, layout_route, map_client_to_display,
@@ -1236,6 +1250,14 @@ mod keystate;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::gather_windows_onto_display;
 
+/// Whether input may be posted as hardware (`kCGHIDEventTap`), which reaches
+/// the session on the Mac's screen: only while macrdp's own session is
+/// confirmed to be that one. Pure, unit-tested; see `macos::input_tap`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn posts_as_hardware(session_on_console: Option<bool>) -> bool {
+    session_on_console == Some(true)
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::collections::HashSet;
@@ -1278,6 +1300,37 @@ mod macos {
             flags |= CGEventFlags::CGEventFlagSecondaryFn;
         }
         flags
+    }
+
+    /// Where to post input so it reaches macrdp's own login session. The
+    /// hardware tap (where a real keyboard's events enter) feeds the session
+    /// on the Mac's screen, which with fast user switching can be another
+    /// account's: that account would get the client's clicks and keys
+    /// (GHSA-fqq4-j52r-g448). So the hardware tap is used only while
+    /// macrdp's session is confirmed on the screen, asked for every event
+    /// (a remembered answer could send a key to the next account), and the
+    /// session tap otherwise, unknown included.
+    fn input_tap() -> CGEventTapLocation {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static BEHIND: AtomicBool = AtomicBool::new(false);
+        let hardware = super::posts_as_hardware(crate::virtual_display::session_on_console());
+        if BEHIND.swap(!hardware, Ordering::Relaxed) == hardware {
+            if hardware {
+                tracing::info!(
+                    "this session is on the Mac's screen again: posting input as hardware"
+                );
+            } else {
+                tracing::info!(
+                    "this session isn't the one on the Mac's screen (fast user switching): \
+                     posting input to it only"
+                );
+            }
+        }
+        if hardware {
+            CGEventTapLocation::HID
+        } else {
+            CGEventTapLocation::Session
+        }
     }
 
     // kVK_* constants we match on for symbolic-hotkey interception.
@@ -1956,7 +2009,7 @@ mod macos {
                     };
                     let f = flags | hardware_key_flags(vk);
                     ev.set_flags(f);
-                    ev.post(CGEventTapLocation::HID);
+                    ev.post(input_tap());
                 }
                 released.1 = self.remapped_keys.drain().collect();
                 released.1.sort_unstable();
@@ -2232,7 +2285,7 @@ mod macos {
                                     CGEvent::new_keyboard_event(self.source.clone(), 0, down)
                                 {
                                     ev.set_string_from_utf16_unchecked(&utf16);
-                                    ev.post(CGEventTapLocation::HID);
+                                    ev.post(input_tap());
                                 }
                             }
                         }
@@ -2252,7 +2305,7 @@ mod macos {
             };
             let flags = self.mods.cg_flags() | hardware_key_flags(vk);
             ev.set_flags(flags);
-            ev.post(CGEventTapLocation::HID);
+            ev.post(input_tap());
             self.held_keys.note(vk, down);
         }
 
@@ -2272,7 +2325,7 @@ mod macos {
             };
             ev.set_flags(self.mods.cg_flags());
             ev.set_type(CGEventType::FlagsChanged);
-            ev.post(CGEventTapLocation::HID);
+            ev.post(input_tap());
         }
 
         /// Swap Control→Command in both the public CGEventFlag bits and the
@@ -2338,14 +2391,14 @@ mod macos {
                 {
                     ev.set_flags(swapped);
                     ev.set_type(CGEventType::FlagsChanged);
-                    ev.post(CGEventTapLocation::HID);
+                    ev.post(input_tap());
                 } else {
                     warn!("CGEvent::new_keyboard_event failed (ctrl→cmd flags)");
                 }
             }
             if let Ok(ev) = CGEvent::new_keyboard_event(self.source.clone(), vk, down) {
                 ev.set_flags(swapped);
-                ev.post(CGEventTapLocation::HID);
+                ev.post(input_tap());
             } else {
                 warn!(vk, "CGEvent::new_keyboard_event failed (ctrl→cmd key)");
             }
@@ -2372,14 +2425,14 @@ mod macos {
             if let Ok(ev) = CGEvent::new_keyboard_event(self.source_hid.clone(), VK_LCMD, true) {
                 ev.set_flags(swapped);
                 ev.set_type(CGEventType::FlagsChanged);
-                ev.post(CGEventTapLocation::HID);
+                ev.post(input_tap());
             } else {
                 warn!("CGEvent::new_keyboard_event failed (alt→cmd flags)");
             }
             for down in [true, false] {
                 if let Ok(ev) = CGEvent::new_keyboard_event(self.source.clone(), vk, down) {
                     ev.set_flags(swapped);
-                    ev.post(CGEventTapLocation::HID);
+                    ev.post(input_tap());
                 } else {
                     warn!(vk, down, "CGEvent::new_keyboard_event failed (alt→cmd key)");
                 }
@@ -2600,7 +2653,7 @@ mod macos {
                 return;
             };
             ev.set_string_from_utf16_unchecked(&text);
-            ev.post(CGEventTapLocation::HID);
+            ev.post(input_tap());
         }
 
         pub fn mouse(
@@ -2765,7 +2818,7 @@ mod macos {
             // set — and so this path, which fires hundreds of times a second,
             // never evaluates the frontmost-app check itself.
             ev.set_flags(self.mouse_flags(self.left_down && self.left_click_remapped));
-            ev.post(CGEventTapLocation::HID);
+            ev.post(input_tap());
 
             // Hovering an icon on the app-switcher HUD selects it, as in the
             // native switcher. `hit_test` is one atomic load while no switcher
@@ -2806,7 +2859,7 @@ mod macos {
             ev.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, number);
             ev.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, 1);
             ev.set_flags(self.mouse_flags(false));
-            ev.post(CGEventTapLocation::HID);
+            ev.post(input_tap());
         }
 
         fn button(&mut self, button: CGMouseButton, down: bool) {
@@ -2914,7 +2967,7 @@ mod macos {
             // Windows-style Ctrl+click opens a link in a new tab (Cmd+click)
             // rather than firing a secondary/context click.
             ev.set_flags(self.mouse_flags(remapped));
-            ev.post(CGEventTapLocation::HID);
+            ev.post(input_tap());
 
             // On a button-down, record which app's window is under the cursor so
             // the Ctrl→Cmd suppression knows the real focus target — the only way
@@ -2984,7 +3037,7 @@ mod macos {
             // accessibility gesture — silently rewriting it to Cmd+scroll would
             // hijack a system binding.
             ev.set_flags(self.mods.cg_flags());
-            ev.post(CGEventTapLocation::HID);
+            ev.post(input_tap());
         }
     }
 
@@ -5756,9 +5809,9 @@ mod macos {
                     m.set_flags(CGEventFlags::empty());
                     d.set_flags(CGEventFlags::empty());
                     u.set_flags(CGEventFlags::empty());
-                    m.post(CGEventTapLocation::HID);
-                    d.post(CGEventTapLocation::HID);
-                    u.post(CGEventTapLocation::HID);
+                    m.post(input_tap());
+                    d.post(input_tap());
+                    u.post(input_tap());
                     debug!("ax_press_spotlight: mouse move+click posted");
                     true
                 }
