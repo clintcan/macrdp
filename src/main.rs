@@ -1991,6 +1991,31 @@ end run"#,
 #[cfg(not(target_os = "macos"))]
 fn alert_auto_unlock_gave_up() {}
 
+/// The lock state auto-unlock may act on: the screen's, but only while
+/// macrdp's session is confirmed to be the one on it. Auto-unlock types as
+/// hardware, which reaches the session on the screen; with fast user switching
+/// that can be another account, which would get the password
+/// (GHSA-fqq4-j52r-g448). Anything else is `None`, which stops the typing.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn lock_state_for_typing(
+    session_on_console: Option<bool>,
+    screen_is_locked: impl FnOnce() -> Option<bool>,
+) -> Option<bool> {
+    if session_on_console == Some(true) {
+        screen_is_locked()
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn auto_unlock_lock_state() -> Option<bool> {
+    lock_state_for_typing(
+        virtual_display::session_on_console(),
+        virtual_display::screen_is_locked,
+    )
+}
+
 /// Attempt to unlock the local session by typing `password` into the
 /// screensaver lock screen, if (and only if) it's currently locked
 /// ([`virtual_display::screen_is_locked`]). Types it as REAL per-character
@@ -2043,7 +2068,7 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
         tracing::info!("auto-unlock: an attempt is already running; not starting another");
         return AutoUnlockOutcome::StoppedTyping;
     };
-    match virtual_display::screen_is_locked() {
+    match auto_unlock_lock_state() {
         Some(true) => {}
         Some(false) => {
             // CONFIRMED not locked — a lock-cycle boundary. Clear the shared
@@ -2062,8 +2087,8 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
             // AUTO_UNLOCK_MAX_SUBMISSIONS exists to enforce. Skip this
             // attempt (safe direction); the next reconnect tries again.
             warn!(
-                "auto-unlock: could not determine whether the screen is \
-                 locked — skipping this attempt"
+                "auto-unlock: this session isn't confirmed on the Mac's screen, or \
+                 could not determine whether it is locked — skipping this attempt"
             );
             return AutoUnlockOutcome::SkippedUnsafe;
         }
@@ -2164,7 +2189,7 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
         AutoUnlockOutcome::StoppedTyping
     };
     for _ in 0..(plan.len() + 4).min(64) {
-        if !may_keep_typing(virtual_display::screen_is_locked()) {
+        if !may_keep_typing(auto_unlock_lock_state()) {
             return stopped("clearing the field");
         }
         if let Ok(down) = CGEvent::new_keyboard_event(source.clone(), VK_DELETE, true) {
@@ -2199,7 +2224,7 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
         f
     };
     for (vk, shift, option) in &plan {
-        if !may_keep_typing(virtual_display::screen_is_locked()) {
+        if !may_keep_typing(auto_unlock_lock_state()) {
             if shift_held || option_held {
                 post_flags(CGEventFlags::empty());
             }
@@ -2265,7 +2290,7 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
     const RETURN_ATTEMPT_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
     const UNLOCK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
     loop {
-        match virtual_display::screen_is_locked() {
+        match auto_unlock_lock_state() {
             Some(true) => {}
             // Unlocked since the last look: by the last Return after its poll
             // window, or by someone at the Mac. Either way, done.
@@ -2299,7 +2324,7 @@ fn attempt_auto_unlock(password: &str) -> AutoUnlockOutcome {
             // same as "still locked": keep polling within this Return's
             // budget, then fall through to retry (which still costs a
             // real reserved submission, so this can't loop forever).
-            if virtual_display::screen_is_locked() == Some(false) {
+            if auto_unlock_lock_state() == Some(false) {
                 use std::sync::atomic::Ordering as AtomicOrdering;
                 AUTO_UNLOCK_SUBMISSIONS.store(0, AtomicOrdering::SeqCst);
                 AUTO_UNLOCK_GAVE_UP.store(false, AtomicOrdering::SeqCst);
@@ -5425,6 +5450,23 @@ mod auto_unlock_flag_tests {
 #[cfg(test)]
 mod auto_unlock_submission_budget_tests {
     use super::try_reserve_submission;
+
+    /// GHSA-fqq4-j52r-g448: auto-unlock reads the lock only while its own
+    /// session is on the screen; otherwise the state is unknown, which skips
+    /// or stops the typing, and the lock isn't even asked.
+    #[test]
+    fn auto_unlock_acts_only_from_the_session_on_the_screen() {
+        use super::lock_state_for_typing;
+        assert_eq!(lock_state_for_typing(Some(true), || Some(true)), Some(true));
+        assert_eq!(
+            lock_state_for_typing(Some(true), || Some(false)),
+            Some(false)
+        );
+        assert_eq!(lock_state_for_typing(Some(true), || None), None);
+        let never = || -> Option<bool> { panic!("read the lock") };
+        assert_eq!(lock_state_for_typing(Some(false), never), None);
+        assert_eq!(lock_state_for_typing(None, never), None);
+    }
     use std::sync::atomic::AtomicU32;
 
     #[test]

@@ -17,7 +17,7 @@ pub use macos::{
     activate_without_windows, arrange_displays, arrange_displays_for_session,
     is_hidpi_virtual_display, mirror_stranded_panel, online_display, online_display_ids,
     restore_unmirrored, right_edge_excluding, run_arrange_helper, run_mirror_helper,
-    run_select_mode_helper, screen_is_locked, shield_keeps_physical_main,
+    run_select_mode_helper, screen_is_locked, session_on_console, shield_keeps_physical_main,
     take_detach_reenable_failed, unmirrored_ago, wait_until_unmirrored, CapturedPrimary,
     DetachedPrimary, PrimaryOverride, ShieldedPrimary, VirtualDisplay, ARRANGE_ARG,
     FOR_SESSION_ARG, MIRROR_ARG, SELECT_MODE_ARG,
@@ -27,9 +27,9 @@ pub use macos::{
 pub use stub::{
     arrange_displays, arrange_displays_for_session, is_hidpi_virtual_display,
     mirror_stranded_panel, online_display_ids, restore_unmirrored, right_edge_excluding,
-    screen_is_locked, shield_keeps_physical_main, take_detach_reenable_failed, unmirrored_ago,
-    wait_until_unmirrored, CapturedPrimary, DetachedPrimary, PrimaryOverride, ShieldedPrimary,
-    VirtualDisplay,
+    screen_is_locked, session_on_console, shield_keeps_physical_main, take_detach_reenable_failed,
+    unmirrored_ago, wait_until_unmirrored, CapturedPrimary, DetachedPrimary, PrimaryOverride,
+    ShieldedPrimary, VirtualDisplay,
 };
 
 /// What [`VirtualDisplay::unmirror`] found.
@@ -828,6 +828,12 @@ mod macos {
     /// mechanism and its maintenance/fallback notes.
     pub fn screen_is_locked() -> Option<bool> {
         private_api::screen_is_locked()
+    }
+
+    /// Whether macrdp's login session is the one on the Mac's screen; `None`
+    /// when that can't be read. See `private_api::session_on_console`.
+    pub fn session_on_console() -> Option<bool> {
+        private_api::session_on_console()
     }
 
     /// Bring `pid` to the front without making it open a window (a
@@ -3451,6 +3457,11 @@ mod stub {
     /// "unknown" (there's nothing to fail to look up).
     pub fn screen_is_locked() -> Option<bool> {
         Some(false)
+    }
+
+    /// No fast user switching off macOS: the one session is the console's.
+    pub fn session_on_console() -> Option<bool> {
+        Some(true)
     }
 
     /// No virtual display off macOS.
