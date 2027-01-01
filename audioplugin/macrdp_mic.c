@@ -21,6 +21,7 @@
 
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <SystemConfiguration/SystemConfiguration.h>
 #include <mach/mach_time.h>
 #include <os/log.h>
 #include <pthread.h>
@@ -140,15 +141,29 @@ static void ensure_log(void) {
     }
 }
 
-// The console user (owner of /dev/console), or -1 at the login window. macrdp
-// runs in that user's session, so only a feed that user owns is macrdp's: the
-// segment name is global, and any account can create a well-formed one.
+// The console user, or -1 at the login window. macrdp runs in that user's
+// session, so only a feed that user owns is macrdp's: the segment name is
+// global, and any account can create a well-formed one.
+//
+// Up to macOS 26 /dev/console belongs to the console user. On macOS 27 it
+// stays root-owned with a user logged in (#456), so then ask the system, which
+// names the user at the screen (with fast user switching too), or
+// "loginwindow". Anything else, including a failed call, is -1: no feed.
 static int console_uid(void) {
+#ifndef MACRDP_TEST_SKIP_DEV_CONSOLE
     struct stat st;
-    if (stat("/dev/console", &st) != 0 || st.st_uid == 0) {
+    if (stat("/dev/console", &st) == 0 && st.st_uid != 0) {
+        return (int)st.st_uid;
+    }
+#endif
+    uid_t uid = 0;
+    CFStringRef name = SCDynamicStoreCopyConsoleUser(NULL, &uid, NULL);
+    if (name == NULL) {
         return -1;
     }
-    return (int)st.st_uid;
+    Boolean login = CFStringCompare(name, CFSTR("loginwindow"), 0) == kCFCompareEqualTo;
+    CFRelease(name);
+    return login || uid == 0 ? -1 : (int)uid;
 }
 
 // Read-only map of the segment the name currently refers to, or NULL. Rejects
@@ -169,12 +184,16 @@ static MacrdpMicRing* feed_map(void) {
         close(fd);
         return NULL;
     }
-    // Log a rejection once, not on every tick while it persists.
+    // Log a rejection once, not on every tick while it persists, but again
+    // when the owner or the console user changes.
     static Boolean sLoggedReject = false;
+    static int sRejectedOwner = -1, sRejectedConsole = -1;
     int console = console_uid();
     if ((size_t)st.st_size < sizeof(MacrdpMicRing) || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0 ||
         console < 0 || st.st_uid != (uid_t)console) {
-        if (!sLoggedReject) {
+        if (!sLoggedReject || (int)st.st_uid != sRejectedOwner || console != sRejectedConsole) {
+            sRejectedOwner = (int)st.st_uid;
+            sRejectedConsole = console;
             os_log(gLog, "macrdp-mic: ignoring a feed with size %lld / mode %o / owner %d (console %d)",
                    (long long)st.st_size, (unsigned)(st.st_mode & 0777), (int)st.st_uid, console);
             sLoggedReject = true;
