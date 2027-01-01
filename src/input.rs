@@ -1245,7 +1245,8 @@ mod macos {
     use super::is_remappable_shortcut;
     use super::keystate::{FocusIn, KeypadKeys, NumLock, SCANCODE_NUM_LOCK};
     use super::scancodes::{
-        is_numeric_pad_vk, keypad_navigation_vk, scancode_to_cgkeycode, to_iso_key_order,
+        is_function_key_vk, is_numeric_pad_vk, keypad_navigation_vk, scancode_to_cgkeycode,
+        to_iso_key_order,
     };
     use super::unicode_keys::{UnicodeAction, UnicodeKeys};
 
@@ -1255,12 +1256,29 @@ mod macos {
         CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
         ScrollEventUnit,
     };
+
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
     use core_graphics::geometry::CGPoint;
     use ironrdp_pdu::input::fast_path::SynchronizeFlags;
     use ironrdp_server::{KeyboardEvent, MouseButton, MouseEvent};
     use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
     use tracing::{debug, trace, warn};
+
+    /// The flags a Mac keyboard puts on `vk` whatever modifiers are held:
+    /// numeric pad on the keypad and the arrows, Fn on the F-keys and the
+    /// navigation keys. Some apps (Finder's arrow navigation, games) key off
+    /// them, and an app matching "no modifiers" by the exact flags hardware
+    /// sends doesn't recognise a key without them.
+    fn hardware_key_flags(vk: u16) -> CGEventFlags {
+        let mut flags = CGEventFlags::empty();
+        if is_numeric_pad_vk(vk) {
+            flags |= CGEventFlags::CGEventFlagNumericPad;
+        }
+        if is_function_key_vk(vk) {
+            flags |= CGEventFlags::CGEventFlagSecondaryFn;
+        }
+        flags
+    }
 
     // kVK_* constants we match on for symbolic-hotkey interception.
     const VK_TAB: u16 = 0x30;
@@ -1936,10 +1954,7 @@ mod macos {
                         warn!(vk, "CGEvent::new_keyboard_event failed (release)");
                         continue;
                     };
-                    let mut f = flags;
-                    if is_numeric_pad_vk(vk) {
-                        f |= CGEventFlags::CGEventFlagNumericPad;
-                    }
+                    let f = flags | hardware_key_flags(vk);
                     ev.set_flags(f);
                     ev.post(CGEventTapLocation::HID);
                 }
@@ -2235,13 +2250,7 @@ mod macos {
                 warn!(vk, down, "CGEvent::new_keyboard_event failed");
                 return;
             };
-            let mut flags = self.mods.cg_flags();
-            // macOS adds CGEventFlagNumericPad on events from the numeric
-            // keypad. Some apps (Finder for arrow navigation, games) key off
-            // it. The keypad vk range is in the `scancodes` module.
-            if is_numeric_pad_vk(vk) {
-                flags |= CGEventFlags::CGEventFlagNumericPad;
-            }
+            let flags = self.mods.cg_flags() | hardware_key_flags(vk);
             ev.set_flags(flags);
             ev.post(CGEventTapLocation::HID);
             self.held_keys.note(vk, down);
