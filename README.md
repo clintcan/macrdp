@@ -18,10 +18,11 @@ This is the macOS equivalent of `xrdp`. Not a client, not a VNC bridge.
 
 1.0 — daily-driver usable on a trusted LAN and over a VPN (ZeroTier, high-latency and mobile links included), with settings and outputs that stay compatible across 1.x ([compatibility promise](docs/compatibility.md)). Scope and limits: [Production readiness](#production-readiness).
 
-**Latest: [v1.0.2](https://github.com/clintcan/macrdp/releases/latest)** — the virtual display back to its size after a phone, blank recovery for Windows App for macOS, Screen Recording on Intel Macs, and fixes for legacy bitmaps and the Settings window.
+**Latest: [v1.0.3](https://github.com/clintcan/macrdp/releases/latest)** — a security release for fast user switching, plus fixes for opening a MacBook's lid and for the microphone and smart cards on macOS 27.
 
 **Recent releases**
 
+- **v1.0.2** (2026-12-31) — the virtual display back to its size after a phone, blank recovery for Windows App for macOS, Screen Recording on Intel Macs, and fixes for legacy bitmaps and the Settings window
 - **v1.0.1** (2026-12-31) — a security release (unauthenticated UDP peers, auto-unlock, smart-card reset), plus Print Screen as F13 and the mouse side buttons
 - **v1.0.0** (2026-12-30) — the compatibility promise takes effect, after a 48-hour soak
 - **v0.19.6** (2026-12-27) — the server's memory no longer grows with every keystroke and mouse move
