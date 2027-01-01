@@ -9,6 +9,7 @@
 "Account" = "帳號";
 "Account password for %@" = "%@ 的帳號密碼";
 "Active clients will disconnect. Make sure you can finish setup on this Mac." = "目前的遠端連線將會中斷。請確認你能在這台 Mac 上完成設定。";
+"Adaptive H.264 lowers the bitrate under congestion and returns to the ceiling as the link recovers. Progressive uses this value to pace updates. Large redraws can exceed it." = "自動調整會在網路壅塞時降低 H.264 位元率，網路恢復時逐步升回上限。Progressive 依此值調整更新頻率，大範圍重繪時可能超出上限。";
 "Adaptive bitrate (lower under congestion)" = "自動調整位元率（壅塞時降低）";
 "Add App…" = "加入 App…";
 "Address" = "位址";
@@ -96,9 +97,11 @@
 "Frames sent" = "已傳送影格數";
 "French (AZERTY)" = "法文（AZERTY）";
 "German (QWERTZ)" = "德文（QWERTZ）";
+"H.264 uses less bandwidth than legacy bitmaps. Turning this off disables Progressive too." = "H.264 比傳統點陣圖更節省頻寬。關閉此選項也會停用 Progressive。";
 "H.264 video (EGFX / AVC420)" = "H.264 影片（EGFX / AVC420）";
 "Handler installed" = "已安裝驅動程式";
 "Headless virtual display" = "啟用虛擬顯示器（無須連接實體螢幕）";
+"Helps on a low-latency link. Packet loss can stall video for a few seconds before it returns to TCP. High-latency links use TCP. Enables H.264 and rules out Progressive even if no UDP tunnel opens." = "適用於低延遲網路。封包遺失時，畫面可能停頓幾秒才切回 TCP。高延遲網路使用 TCP。此選項會啟用 H.264 並停用 Progressive，即使未建立 UDP 通道。";
 "HiDPI capture (Retina pixels)" = "HiDPI 擷取（Retina 解析度）";
 "Hide macrdp" = "隱藏 macrdp";
 "Hungarian" = "匈牙利文";
@@ -139,7 +142,6 @@
 "Move macrdp.app and macrdp Controller to /Applications or ~/Applications, then click Start again." = "將 macrdp.app 和 macrdp 控制器移至 /Applications 或 ~/Applications，再按一下「啟動」。";
 "Move video onto UDP (experimental, clean link only)" = "透過 UDP 傳送影片（實驗性，僅適用於穩定網路）";
 "Move windows to the remote session while connected" = "連線時將視窗移到遠端桌面";
-"Moving video onto the reliable UDP tunnel helps on a clean, low-latency link. Under packet loss the picture can stall for a few seconds until it moves back to TCP. Auto-enables H.264. High-latency links never get UDP." = "在低延遲且穩定的網路上，使用可靠 UDP 通道可改善影片傳輸。發生封包遺失時，畫面可能停頓幾秒後才切回 TCP。此選項會自動啟用 H.264。高延遲網路不會使用 UDP。";
 "Native RDP server for macOS.\n\nRDP clients connect over TLS to your Mac and get the desktop with keyboard, mouse, clipboard and audio, plus optional H.264 video, headless virtual displays, and drive, smart-card, camera and USB redirection." = "適用於 macOS 的原生 RDP 伺服器。\n\nRDP 用戶端透過 TLS 連接這台 Mac，可使用遠端桌面、鍵盤、滑鼠、剪貼板和音訊。另支援 H.264 影片、無實體螢幕的虛擬顯示器，以及磁碟機、智慧卡、相機和 USB 重新導向。";
 "Needs access" = "待授權";
 "Needs one of the Detach/Blank modes above." = "請先在上方選擇中斷螢幕或黑畫面。";
@@ -182,6 +184,7 @@
 "Refresh Status" = "更新狀態";
 "Remap Ctrl → Cmd (copy/paste etc.)" = "將 Ctrl 對應至 Cmd（拷貝、貼上等）";
 "Remote sign-in uses your Mac account." = "遠端連線使用你的 Mac 帳號。";
+"RemoteFX Progressive for clients without H.264" = "未啟用 H.264 的用戶端使用 RemoteFX Progressive";
 "Remove…" = "移除…";
 "Reopen this guide anytime from the display icon in the menu bar." = "你可以隨時從選單列的顯示器圖像重新開啟此指南。";
 "Report connection quality to the client" = "向用戶端回報連線品質";
@@ -203,6 +206,7 @@
 "Screen Recording will be verified on the next connection." = "將在下次連線時驗證螢幕錄製權限。";
 "Section" = "設定類別";
 "Select All" = "全選";
+"Sends compressed tiles to compatible clients. Requires H.264 video, one screen, BGRA capture and TCP video. Small text may look softer." = "向相容的用戶端傳送壓縮圖塊。需開啟 H.264 影片，並使用單一螢幕、BGRA 擷取和 TCP 影片傳輸。小字可能略顯模糊。";
 "Server" = "伺服器";
 "Server crashed — see Open Logs" = "服務意外結束，請查看記錄";
 "Server installed and stopped" = "伺服器已安裝，目前已停止";
@@ -237,13 +241,11 @@
 "Still waiting for the server. Check for a macOS prompt and try again." = "伺服器尚未回應。請檢查系統提示，稍後再試。";
 "Stop" = "停止";
 "Stopped" = "已停止";
-"Streams the screen as H.264 — far less bandwidth than legacy bitmaps. Recommended. Clients without an H.264 decoder fall back automatically." = "H.264 比傳統點陣圖耗用更少頻寬。不支援 H.264 解碼的用戶端會自動改用點陣圖。";
 "Swedish" = "瑞典文";
 "Swiss German" = "瑞士德文";
 "System Default" = "跟隨系統";
 "That password isn't right" = "密碼不正確";
 "The Dock, the menu bar and new windows appear in the remote session; the Mac's own screen stays on as a second display, and is main again, with the windows back on it, when the last client leaves." = "Dock、選單列和新視窗會顯示在遠端桌面，本機螢幕保持開啟並作為副螢幕。最後一個用戶端中斷連線後，本機螢幕恢復為主螢幕，視窗也會移回。";
-"The ceiling is the maximum. With Adaptive on, the server drops below it under congestion (thin/lossy link) and climbs back when it clears; on a clean link it stays at the ceiling. H.264 only." = "開啟自動調整位元率後，網路壅塞時會降低 H.264 位元率，網路恢復時會逐步升回上限。";
 "The client layout is detected automatically. You can override it without changing the Mac’s input source." = "預設自動偵測用戶端鍵盤佈局，也可手動指定。不會更改 Mac 的輸入方式。";
 "The client's drive mounts on the Mac as a real volume (read-write)." = "將用戶端磁碟機掛載為 Mac 上可讀寫的卷宗。";
 "The connecting client must also opt in to each redirection." = "每項重新導向也需在連線的用戶端開啟。";

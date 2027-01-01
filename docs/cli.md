@@ -318,9 +318,13 @@ MACRDP_TCP_DROP_SECS=10   # config TCP_DROP_SECS: drop an RDP connection after
                           #   keycode events into a secure field and a private
                           #   lock-state check. See the auto-unlock note in
                           #   known-quirks.md. macOS-only.
---no-h264                 # legacy bitmaps only; by default the display is H.264 over
-                          #   EGFX (AVC420). Config key: ENABLE_H264=0. (--enable-h264
-                          #   is still accepted and does nothing.)
+--no-h264                 # legacy bitmaps only (ENABLE_H264=0). AVC420 is on by
+                          #   default. Optional RemoteFX Progressive needs
+                          #   AVC_DISABLED on the negotiated EGFX 10.4–10.7 set and
+                          #   no --multi-monitor, --capture-nv12 or --udp-migrate-egfx.
+                          #   ENABLE_PROGRESSIVE=1 (env MACRDP_ENABLE_PROGRESSIVE=1)
+                          #   enables Progressive. It is off by default.
+                          #   --enable-h264 remains accepted and does nothing.
 --h264-max-unacked-frames N # cap how many shipped frames may be awaiting the
                           #   client's FrameAcknowledge on the TCP path; past it,
                           #   captures drop (10 fps trickle) until the client
@@ -330,10 +334,10 @@ MACRDP_TCP_DROP_SECS=10   # config TCP_DROP_SECS: drop an RDP connection after
                           #   (default). Try 3-4. The --flush-frames
                           #   re-sends are exempt, so the last change still shows.
                           #   Config: H264_MAX_UNACKED_FRAMES.
---bitrate N               # H.264 bitrate ceiling in Mbps (default 6; only with
-                          #   H.264). With --adaptive-bitrate it's the
-                          #   ceiling the encoder backs off from under congestion;
-                          #   otherwise a fixed target. Config key: BITRATE.
+--bitrate N               # H.264 target in Mbps (default 6, config BITRATE), or a
+                          #   ceiling with --adaptive-bitrate. Progressive uses it
+                          #   for pacing, with up to 200 ms of delay per update.
+                          #   Bursts can exceed it. Legacy bitmaps ignore this setting.
 --keyframe-interval SECS  # periodic IDR safety net (default 2; only with H.264)
 --flush-frames N          # trailing skip-P-frames re-sent after each change to drain
                           #   mstsc's presentation buffer (default 4; 0 disables; H.264)
