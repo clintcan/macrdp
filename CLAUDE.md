@@ -30,7 +30,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Status
 
 1.0 — daily-driver usable on a trusted LAN and over the internet (VPN/ZeroTier), under the
-compatibility promise (`docs/compatibility.md`). **Latest release: v1.0.2** (virtual display back to size when the last client leaves #415, blank recovery on for Windows App
+compatibility promise (`docs/compatibility.md`). **Latest release: v1.0.3** (security release GHSA-fqq4-j52r-g448: input and auto-unlock only into macrdp's own
+session under fast user switching; lid-open un-mirror #409; macOS 27 console user for mic + smart card #479; key
+flags like hardware #480; v1.0.2: virtual display back to size when the last client leaves #415, blank recovery on for Windows App
 for macOS #435, Intel Screen Recording preflight #477, legacy bitmaps keep the final paint #391, Settings Apply off the
 main thread #443; v1.0.1: security release GHSA-g36r-c8rw-374p + GHSA-j32f-wvfp-g73x: UDP listener keeps
 unauthenticated peers off sessions, auto-unlock re-checks the lock per key, a smart-card reset resets the card + bridge
