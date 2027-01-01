@@ -15,6 +15,11 @@ description = "macrdp PC/SC IFD handler — bridges a redirected smart card to m
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+# Test builds only: ignore /dev/console and ask the system for the console
+# user, as on macOS 27, so that path can be tried on an older Mac.
+test-skip-dev-console = []
+
 [dependencies]
 libc = "0.2"
 

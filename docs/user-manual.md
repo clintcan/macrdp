@@ -372,6 +372,13 @@ mstsc's **Display** tab, move the size slider back to **Full Screen**, then conn
 **Keys type the wrong characters.** Pick your keyboard layout in Advanced, or check the client's
 keyboard setting.
 
+**Mac apps record silence from "macrdp Microphone".** Check that the client sends its microphone
+(in mstsc: Local Resources, Remote audio, Settings, **Record from this computer**). The driver's
+messages aren't in macrdp's log; to see them, run
+`log stream --predicate 'subsystem == "com.clintcan.macrdp.mic"'` in Terminal while an app records.
+`feed mapped` means the audio reached the driver; `ignoring a feed` means it refused it, and that
+line is the one to include in a report.
+
 **Something else.** **Open Logs** (Advanced) shows what the server did; please include the
 relevant lines when you [report an issue](https://github.com/clintcan/macrdp/issues).
 

@@ -16,6 +16,9 @@
 #                       wants a real identity).
 #   ARCHS               space-separated arches (default "arm64 x86_64" universal).
 #   OUT_DIR             where to drop macrdp-mic.driver (default $REPO_ROOT/target).
+#   MIC_CFLAGS          extra compiler flags, for test builds only. With
+#                       -DMACRDP_TEST_SKIP_DEV_CONSOLE the plug-in ignores /dev/console
+#                       and asks the system for the console user, as on macOS 27.
 #
 # Usage:
 #   packaging/make-audio-plugin.sh
@@ -48,7 +51,8 @@ echo "==> clang -bundle"
 clang -bundle "${ARCH_FLAGS[@]}" \
     -mmacosx-version-min=12.3 \
     -O2 -fobjc-arc -Wall -Wextra \
-    -framework CoreAudio -framework CoreFoundation \
+    -framework CoreAudio -framework CoreFoundation -framework SystemConfiguration \
+    ${MIC_CFLAGS:-} \
     -o "$DRIVER/Contents/MacOS/macrdp-mic" \
     "$SRC"
 

@@ -95,12 +95,71 @@ fn power_on_command(action: Dword) -> Option<u8> {
 /// `src/rdpdr/smartcard.rs` in macrdp.
 const SOCKET: &str = "Library/Application Support/macrdp/scard.sock";
 
-/// The console user (the owner of /dev/console), or `None` at the login window.
-/// macrdp runs in that user's session.
+/// The console user, or `None` at the login window. macrdp runs in that
+/// user's session.
 fn console_uid() -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
-    let uid = std::fs::metadata("/dev/console").ok()?.uid();
-    (uid != 0).then_some(uid)
+    let owner = if cfg!(feature = "test-skip-dev-console") {
+        None
+    } else {
+        std::fs::metadata("/dev/console").ok().map(|m| m.uid())
+    };
+    pick_console_uid(owner, system_console_user)
+}
+
+/// Up to macOS 26 /dev/console belongs to the console user. On macOS 27 it
+/// stays root-owned with a user logged in (#456), so then `system` is asked:
+/// it names the user at the screen (with fast user switching too), or
+/// "loginwindow". Anything else, a failed call included, is `None`.
+fn pick_console_uid(
+    dev_console_owner: Option<u32>,
+    system: impl FnOnce() -> Option<(String, u32)>,
+) -> Option<u32> {
+    if let Some(uid) = dev_console_owner.filter(|&uid| uid != 0) {
+        return Some(uid);
+    }
+    let (name, uid) = system()?;
+    (name != "loginwindow" && uid != 0).then_some(uid)
+}
+
+/// `SCDynamicStoreCopyConsoleUser`: the console user's name and uid.
+fn system_console_user() -> Option<(String, u32)> {
+    use std::ffi::{c_char, c_void};
+    type CFStringRef = *const c_void;
+    #[link(name = "SystemConfiguration", kind = "framework")]
+    extern "C" {
+        fn SCDynamicStoreCopyConsoleUser(
+            store: *const c_void,
+            uid: *mut u32,
+            gid: *mut u32,
+        ) -> CFStringRef;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringGetCString(s: CFStringRef, buf: *mut c_char, len: isize, encoding: u32) -> u8;
+        fn CFRelease(cf: *const c_void);
+    }
+    const UTF8: u32 = 0x0800_0100; // kCFStringEncodingUTF8
+    let mut uid = 0u32;
+    // SAFETY: a null store means the default one; `uid` is a valid out-pointer
+    // and the gid is not wanted.
+    let name =
+        unsafe { SCDynamicStoreCopyConsoleUser(std::ptr::null(), &mut uid, std::ptr::null_mut()) };
+    if name.is_null() {
+        return None;
+    }
+    let mut buf = [0 as c_char; 256];
+    // SAFETY: `name` is a CFString we own, `buf` is writable for its length.
+    let ok = unsafe { CFStringGetCString(name, buf.as_mut_ptr(), buf.len() as isize, UTF8) } != 0;
+    // SAFETY: released once, after its last use.
+    unsafe { CFRelease(name) };
+    // SAFETY: on success `buf` holds a NUL-terminated string.
+    let name = ok.then(|| {
+        unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
+    })?;
+    Some((name, uid))
 }
 
 /// `uid`'s home directory.
@@ -473,6 +532,35 @@ pub extern "C" fn IFDHICCPresence(_Lun: Dword) -> ResponseCode {
 
 #[cfg(test)]
 mod tests {
+    use super::pick_console_uid;
+
+    #[test]
+    fn the_console_user_comes_from_dev_console_then_from_the_system() {
+        let never = || -> Option<(String, u32)> { panic!("asked the system") };
+        // Up to macOS 26: the owner of /dev/console, without asking.
+        assert_eq!(pick_console_uid(Some(501), never), Some(501));
+        // macOS 27: /dev/console is root's, so the system names the user.
+        assert_eq!(
+            pick_console_uid(Some(0), || Some(("user".into(), 501))),
+            Some(501)
+        );
+        assert_eq!(
+            pick_console_uid(None, || Some(("user".into(), 502))),
+            Some(502)
+        );
+        // At the login window, or when the call fails: nobody.
+        assert_eq!(
+            pick_console_uid(Some(0), || Some(("loginwindow".into(), 0))),
+            None
+        );
+        assert_eq!(
+            pick_console_uid(Some(0), || Some(("loginwindow".into(), 501))),
+            None
+        );
+        assert_eq!(pick_console_uid(Some(0), || None), None);
+        assert_eq!(pick_console_uid(None, || Some(("root".into(), 0))), None);
+    }
+
     use super::*;
 
     /// A reset reaches the client's card as a reset (bridge protocol 3), not
