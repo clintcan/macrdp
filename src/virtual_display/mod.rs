@@ -10,6 +10,8 @@
 //! module should touch that file.
 
 #[cfg(target_os = "macos")]
+pub(crate) mod owner;
+#[cfg(target_os = "macos")]
 mod private_api;
 
 #[cfg(target_os = "macos")]
@@ -1136,7 +1138,7 @@ mod macos {
     pub struct VirtualDisplay {
         // RAII: dropped last so the CG handle is released after we've
         // logged anything we want to log about it.
-        handle: Option<private_api::Handle>,
+        handle: Option<super::owner::Owner>,
         display_id: u32,
         refresh_hz: u32,
         /// The descriptor serial: the stable per-user one (or the pid) for the
@@ -1326,12 +1328,10 @@ mod macos {
         ) -> Result<Self> {
             let ui_scale = if hidpi { ui_scale.max(1) } else { 1 };
             let (mode_w, mode_h) = (mode_points(width, ui_scale), mode_points(height, ui_scale));
-            let handle = private_api::create(
+            let handle = super::owner::Owner::start(
                 mode_w,
                 mode_h,
                 refresh_hz,
-                "macrdp",
-                hidpi,
                 hidpi,
                 {
                     let (pw, ph) = super::panel_basis(width, height);
@@ -1348,7 +1348,20 @@ mod macos {
             // is what we add to mouse coords so CGEventPost lands events
             // on the vdisplay, not on the user's main screen.
             let id = handle.display_id();
-            let bounds = CGDisplay::new(id).bounds();
+            // Locked or waking desktops can publish an id before its bounds.
+            // Keep the same handle alive instead of immediately trying to
+            // allocate its still-registered identity again.
+            let mut bounds = CGDisplay::new(id).bounds();
+            for poll in 0..30 {
+                if bounds.size.width > 0.0 && bounds.size.height > 0.0 {
+                    break;
+                }
+                if poll == 0 {
+                    super::wake_display();
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                bounds = CGDisplay::new(id).bounds();
+            }
             if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
                 return Err(anyhow!(
                     "virtual display registered (id={id}) but CGDisplayBounds \
