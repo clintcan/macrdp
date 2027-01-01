@@ -202,6 +202,15 @@ struct MacRdpsndBackend {
 // `wFormatNo`, so the load-bearing "wFormatNo indexes the CLIENT's list" rule is
 // enforced upstream. macrdp only picks the top entry (see `choose_format`).
 
+impl Drop for MacRdpsndBackend {
+    fn drop(&mut self) {
+        // Retire a pending audio start even if the client left mid-setup.
+        if self.my_gen != 0 {
+            self.stop();
+        }
+    }
+}
+
 impl RdpsndServerHandler for MacRdpsndBackend {
     fn get_formats(&self) -> &[AudioFormat] {
         &self.formats
@@ -317,15 +326,26 @@ fn boost_audio_qos() {
         let _ = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     }
 }
+
+// Only a mirrored session may use the first SCK display. While a virtual
+// target is missing, wait for it instead of binding to a physical panel
+// that the session is about to capture or detach.
+#[cfg(any(target_os = "macos", test))]
+fn audio_display<T>(displays: &[T], target: Option<u32>, id: impl Fn(&T) -> u32) -> Option<&T> {
+    match target {
+        Some(wanted) => displays.iter().find(|display| id(display) == wanted),
+        None => displays.first(),
+    }
+}
+
 #[cfg(target_os = "macos")]
 /// The content filter the audio stream captures through, bound to the display
-/// the video captures (see the comment inside). Rebuilt on a rebind
+/// the video captures. Rebuilt on a rebind
 /// ([`crate::REBIND_AUDIO`]): a filter made before a re-mode can leave the
 /// stream delivering only zeros.
 async fn audio_filter(
     target_display_id: Option<u32>,
 ) -> anyhow::Result<screencapturekit::prelude::SCContentFilter> {
-    use anyhow::Context;
     use screencapturekit::prelude::SCContentFilter;
     // Audio can start before video. Do not let it independently trigger
     // ScreenCaptureKit's permission prompt on each reconnect.
@@ -333,46 +353,36 @@ async fn audio_filter(
         crate::permissions::screen_allowed(),
         "Screen Recording permission is not granted"
     );
-    let content = crate::capture::shareable_content_for_displays()
-        .await
-        .map_err(|e| {
-            crate::capture::screen_recording_denied(anyhow::anyhow!(
-                "SCShareableContent for audio: {e:?}"
-            ))
-        })?;
-    let displays = content.displays();
-    // Bind to the SAME display the video path captures. With --detach-primary /
-    // --capture-primary the physical primary is disabled/captured once a client
-    // connects, so binding the audio stream to it (the old `displays.first()`)
-    // killed the stream's content source — audio cut out, or the restart loop
-    // thrashed it in and out. The virtual display survives both, so follow it.
-    // Falls back to the first display if the id isn't enumerated (transient).
-    let target_display_id = target_display_id.map(crate::virtual_display::current_id);
-    let display = match target_display_id {
-        Some(id) => displays
-            .iter()
-            .find(|d| d.display_id() == id)
-            .or_else(|| {
-                warn!(
-                    target_id = id,
-                    "audio: no SCK display with that id; using the first display"
-                );
-                displays.first()
-            })
-            .context("no displays for audio capture")?,
-        None => displays.first().context("no displays for audio capture")?,
-    };
-    let bound_display_id = display.display_id();
-    tracing::debug!(
-        bound_display_id,
-        requested = ?target_display_id,
-        "audio: SCStream content filter bound to display"
-    );
-
-    Ok(SCContentFilter::create()
-        .with_display(display)
-        .with_excluding_windows(&[])
-        .build())
+    let mut retries = 0;
+    loop {
+        let content = crate::capture::shareable_content_for_displays()
+            .await
+            .map_err(|e| {
+                crate::capture::screen_recording_denied(anyhow::anyhow!(
+                    "SCShareableContent for audio: {e:?}"
+                ))
+            })?;
+        let displays = content.displays();
+        let target = target_display_id.map(crate::virtual_display::current_id);
+        if let Some(selected) = audio_display(&displays, target, |d| d.display_id()) {
+            tracing::debug!(
+                bound_display_id = selected.display_id(),
+                requested = ?target,
+                "audio: SCStream content filter bound to display"
+            );
+            return Ok(SCContentFilter::create()
+                .with_display(selected)
+                .with_excluding_windows(&[])
+                .build());
+        }
+        // A display may be online in CoreGraphics before SCK lists it.
+        // Never retry authorization failures or enumeration errors.
+        if target.is_none() || retries >= 10 {
+            anyhow::bail!("audio display {target:?} not enumerated by ScreenCaptureKit");
+        }
+        retries += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1079,6 +1089,15 @@ fn float_to_i16(v: f32) -> i16 {
 #[cfg(test)]
 mod tests {
     use rubato::Resampler;
+
+    #[test]
+    fn missing_virtual_audio_target_never_uses_the_physical_display() {
+        let panels = [11, 12];
+        assert_eq!(super::audio_display(&panels, None, |d| *d), Some(&11));
+        assert_eq!(super::audio_display(&panels, Some(91), |d| *d), None);
+        let ready = [11, 12, 91];
+        assert_eq!(super::audio_display(&ready, Some(91), |d| *d), Some(&91));
+    }
 
     /// The resampler takes one SCK buffer per chunk and delays its output by
     /// less than 4 ms (1024 frames and 1 sub-chunk: 11.7 ms).
