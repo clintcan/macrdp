@@ -671,8 +671,8 @@ private struct PermissionSummary: View {
 
     var body: some View {
         Section(L("Permissions")) {
-            row(L("Screen Recording"), .screen)
-            row(L("Accessibility"), .accessibility)
+            row(model.layout.screenTitle, .screen)
+            row(model.layout.inputTitle, .accessibility)
             HStack {
                 Button(L("Setup Guide…")) { model.controller.showSetupGuide() }
                 Spacer()
@@ -695,9 +695,9 @@ private struct PermissionSummary: View {
 
     private func row(_ name: String, _ action: PermissionAction) -> some View {
         HStack {
-            Text(name)
+            Text(name).fixedSize(horizontal: false, vertical: true)
             Spacer()
-            PermissionActions(model: model, action: action)
+            PermissionActions(model: model, action: action).fixedSize()
         }
     }
 }

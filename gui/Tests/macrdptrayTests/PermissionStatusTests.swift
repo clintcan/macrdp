@@ -65,6 +65,41 @@ final class PermissionStatusTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: requestURL.path))
     }
 
+    func testContradictoryInputGrantsAreNotTrusted() throws {
+        let status = PermissionSnapshot(pid: pid, screen: true, accessibility: true,
+                                        checkedAt: Int(Date().timeIntervalSince1970), requestID: "",
+                                        restartNeeded: true, idleApply: true, inputRestricted: true)
+        try JSONEncoder().encode(status).write(to: statusURL)
+        XCTAssertNil(store.read(pid: pid))
+        XCTAssertThrowsError(try store.request(.apply, pid: pid))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: requestURL.path))
+    }
+
+    func testRunningAgentSelectsItsOwnBundleEvenWithMultipleCopies() throws {
+        let server = directory.appendingPathComponent("Other copy 远程/macrdp.app", isDirectory: true)
+        let executable = server.appendingPathComponent("Contents/MacOS/macrdp")
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        // Harmless stand-in with a known path. No server or TCC calls.
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["15"]
+        try process.run()
+        defer {
+            if process.isRunning { process.terminate() }
+            process.waitUntilExit()
+        }
+        let running = try XCTUnwrap(ServerBundle.running(pid: Int(process.processIdentifier)))
+        XCTAssertEqual(running.resolvingSymlinksInPath().path, server.resolvingSymlinksInPath().path)
+        XCTAssertNil(ServerBundle.running(pid: -1))
+        XCTAssertNil(ServerBundle.running(pid: Int.max))
+        for path in ["macrdp", "macrdp.app/Contents/MacOS/helper",
+                     "macrdpController.app/Contents/MacOS/macrdp"] {
+            XCTAssertNil(ServerBundle.bundle(containing: directory.appendingPathComponent(path)))
+        }
+    }
+
     func testRequestsUseWireKeysAndDistinctIDsAndReadBackAcknowledgements() throws {
         try report()
         var ids = Set<String>()
@@ -92,11 +127,12 @@ final class PermissionStatusTests: XCTestCase {
         XCTAssertTrue(legacy.pendingRestart(.screen))
         XCTAssertFalse(legacy.pendingRestart(.accessibility))
         XCTAssertNil(legacy.freshCheckFailed)
+        XCTAssertNil(legacy.inputRestricted)
 
         let response = """
         {"pid":\(pid),"checkedAt":\(Int(Date().timeIntervalSince1970)),"requestID":"",
          "screen":true,"accessibility":true,"restartNeeded":true,"screenRestartNeeded":false,
-         "accessibilityRestartNeeded":true,"freshCheckFailed":false}
+         "accessibilityRestartNeeded":true,"freshCheckFailed":false,"inputRestricted":false}
         """
         try Data(response.utf8).write(to: statusURL, options: .atomic)
         let current = try XCTUnwrap(store.read(pid: pid))
@@ -104,13 +140,30 @@ final class PermissionStatusTests: XCTestCase {
         XCTAssertTrue(current.pendingRestart(.accessibility))
         XCTAssertTrue(current.pendingRestart(.check))
         XCTAssertEqual(current.freshCheckFailed, false)
+        XCTAssertEqual(current.inputRestricted, false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: requestURL.path))
+    }
+
+    func testRestrictedInputIsDistinctFromARequestedRestartForScreenRecording() throws {
+        let response = """
+        {"pid":\(pid),"checkedAt":\(Int(Date().timeIntervalSince1970)),"requestID":"",
+         "screen":true,"accessibility":false,"inputRestricted":true,"restartNeeded":true,
+         "screenRestartNeeded":true,"accessibilityRestartNeeded":false,"idleApply":true}
+        """
+        try Data(response.utf8).write(to: statusURL, options: .atomic)
+        let snapshot = try XCTUnwrap(store.read(pid: pid))
+        XCTAssertEqual(snapshot.inputRestricted, true)
+        XCTAssertFalse(snapshot.accessibility)
+        XCTAssertTrue(snapshot.pendingRestart(.screen))
+        XCTAssertFalse(snapshot.pendingRestart(.accessibility))
+        XCTAssertFalse(PermissionFlow().shouldRestart(snapshot, now: Date()))
         XCTAssertFalse(FileManager.default.fileExists(atPath: requestURL.path))
     }
 
     func testReturningFromSettingsWhileWaitingQueuesExactlyOneCheck() {
         var queue = PermissionQueue()
         XCTAssertFalse(queue.deferCheckIfBusy())
-        queue.begin("prompt")
+        queue.begin("prompt", action: .screen)
         XCTAssertTrue(queue.deferCheckIfBusy())
         XCTAssertTrue(queue.deferCheckIfBusy())
         XCTAssertFalse(queue.finish("older-request"))
@@ -118,20 +171,60 @@ final class PermissionStatusTests: XCTestCase {
         XCTAssertTrue(queue.finish("prompt"))
         XCTAssertFalse(queue.waiting)
         XCTAssertFalse(queue.queuedCheck)
-        queue.begin("check")
+        queue.begin("check", action: .check)
         XCTAssertFalse(queue.finish("prompt"))
         XCTAssertEqual(queue.id, "check")
         XCTAssertFalse(queue.finish("check"))
         XCTAssertFalse(queue.waiting)
     }
 
+    func testInputSetupCanOnlyWaitBehindOnePassiveCheck() {
+        var queue = PermissionQueue()
+        for action in [PermissionAction.check, .screen, .apply, .accessibility] {
+            queue.begin("current", action: action)
+            queue.deferInputSetupDuringCheck()
+            queue.deferInputSetupDuringCheck()
+            XCTAssertEqual(queue.queuedInputSetup, action == .check)
+            XCTAssertFalse(queue.finish("old"))
+            XCTAssertEqual(queue.action, action)
+            XCTAssertEqual(queue.queuedInputSetup, action == .check)
+            XCTAssertFalse(queue.finish("current"))
+            XCTAssertFalse(queue.queuedInputSetup)
+            XCTAssertNil(queue.action)
+        }
+    }
+
     func testOnlyExplicitRequestsOpenTheMatchingPrivacyPane() {
-        XCTAssertNil(PermissionAction.check.privacyURL)
+        for action in [PermissionAction.check, .apply] {
+            XCTAssertNil(action.privacyURL)
+            XCTAssertFalse(action.openPane { _ in
+                XCTFail("A silent action tried to open System Settings")
+                return true
+            })
+        }
         // System Settings uses a nonhierarchical URL. Foundation can
         // return nil for .query even when the full pane URL is correct.
-        XCTAssertEqual(PermissionAction.screen.privacyURL?.absoluteString,
-                       "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-        XCTAssertEqual(PermissionAction.accessibility.privacyURL?.absoluteString,
-                       "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        for (action, pane): (PermissionAction, String) in [
+            (.screen, "Privacy_ScreenCapture"), (.accessibility, "Privacy_Accessibility")
+        ] {
+            let expected = "x-apple.systempreferences:com.apple.preference.security?" + pane
+            var opened: [String] = []
+            XCTAssertTrue(action.openPane { url in
+                opened.append(url.absoluteString)
+                return true
+            })
+            XCTAssertEqual(opened, [expected])
+
+            // Opening the general page still leaves a manual step.
+            let fallback = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+            for fallbackWorks in [false, true] {
+                opened.removeAll()
+                XCTAssertFalse(action.openPane { url in
+                    opened.append(url.absoluteString)
+                    return fallbackWorks && url.absoluteString == fallback
+                })
+                XCTAssertEqual(opened, [expected, fallback])
+            }
+        }
     }
 }

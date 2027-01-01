@@ -6211,8 +6211,8 @@ pub fn accessibility_access(prompt: bool) -> bool {
         return unsafe { AXIsProcessTrusted() };
     }
 
-    // kAXTrustedCheckOptionPrompt — passing true makes macOS surface the
-    // "Allow X to control this computer" prompt the first time we ask.
+    // kAXTrustedCheckOptionPrompt can show a prompt on older releases.
+    // macOS 27.3 may only list this app under Recently Requested.
     let key = CFString::from_static_string("AXTrustedCheckOptionPrompt");
     let value = CFBoolean::true_value();
     let opts = CFDictionary::from_CFType_pairs(&[(key, value)]);

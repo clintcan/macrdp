@@ -3,7 +3,7 @@
 Wraps the `macrdp` binary in a stably-signed `.app` bundle and runs it as a
 per-user **LaunchAgent**. The point is not double-click UX (macrdp is a
 flag-driven server) — it's a **stable signed identity at a fixed path** so the
-Screen Recording / Accessibility TCC grants survive rebuilds, plus
+Screen Recording and input permissions survive rebuilds, plus
 non-interactive autostart via the Keychain.
 
 The LaunchAgent runs the **signed binary directly** as
@@ -76,10 +76,17 @@ security add-generic-password -s macrdp -a "$(id -un)" -w 'YOUR_PASSWORD'
 # 3. Install + load the LaunchAgent.
 packaging/install-launchagent.sh
 
-# 4. First launch will need TCC grants. Grant macrdp.app under
-#    System Settings -> Privacy & Security -> Screen Recording AND Accessibility,
-#    then: launchctl kickstart -k gui/$(id -u)/com.clintcan.macrdp
+# 4. Grant access to macrdp.app as described below, then restart the idle server:
+#    launchctl kickstart -k gui/$(id -u)/com.clintcan.macrdp
 ```
+
+In **System Settings › Privacy & Security**, enable **Screen Recording** for the
+installed **macrdp.app**. For keyboard and mouse control, use **Accessibility**
+through macOS 26 or **Device Control and Data Access** on 27.0–27.2. On 27.3
+and later use **System & App Protection Override › +**. If you need to browse
+for the app, press **⇧⌘G** in the file picker and enter the installed path
+printed by `make-app.sh`. Review the [access options](../docs/user-manual.md#keyboard-and-mouse-control)
+before allowing control of the whole Mac.
 
 ## Day to day
 

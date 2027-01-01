@@ -50,6 +50,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // Reopen the same model if the user closes Settings during a restart.
     var pendingSettings: SettingsModel?
     var setupWindowController: SetupWindowController?
+    var inputPanel: InputSetupPanel?
     var aboutWindowController: AboutWindowController?
     lazy var setupModel = SetupModel(controller: self)
 

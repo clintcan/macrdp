@@ -17,6 +17,9 @@ struct PermissionSnapshot: Codable, Equatable {
     var idleApply: Bool? = nil
     var restartDeferred: Bool? = nil
     var captureRetryPending: Bool? = nil
+    // New servers report accessibility=false when AX trust alone is
+    // insufficient to post global events. Older reports omit the detail.
+    var inputRestricted: Bool? = nil
 
     func pendingRestart(_ action: PermissionAction) -> Bool {
         switch action {
@@ -24,6 +27,46 @@ struct PermissionSnapshot: Codable, Equatable {
         case .screen: return screen && (screenRestartNeeded ?? restartNeeded)
         case .accessibility: return accessibility && (accessibilityRestartNeeded ?? restartNeeded)
         }
+    }
+}
+
+/// The server action and the privacy pane identifier still refer to
+/// Accessibility on all three generations. Resolve titles at display time
+/// so changing the controller language also updates an open guide.
+enum PermissionLayout {
+    case classic, deviceControl, protectionOverride
+
+    init(_ version: OperatingSystemVersion) {
+        switch (version.majorVersion, version.minorVersion) {
+        case (..<27, _): self = .classic
+        case (27, ..<3): self = .deviceControl
+        default: self = .protectionOverride
+        }
+    }
+
+    static let current = Self(ProcessInfo.processInfo.operatingSystemVersion)
+
+    var inputTitle: String {
+        switch self {
+        case .classic: return L("Accessibility")
+        case .deviceControl: return L("Device Control and Data Access")
+        case .protectionOverride: return L("System & App Protection Override")
+        }
+    }
+
+    var screenTitle: String {
+        self == .classic ? L("Screen Recording") : L("Screen & System Audio Recording")
+    }
+
+    var addHint: String {
+        self != .protectionOverride
+            ? L("Open each pane below. Drag this icon into its list or use + to add macrdp.app, then turn on the switch.")
+            : L("If macrdp.app is missing, click + and drag this icon into the file picker. Only the server needs access.")
+    }
+
+    func showsSteps(for action: PermissionAction, report: PermissionSnapshot?) -> Bool {
+        self == .protectionOverride && action == .accessibility &&
+            (report?.accessibility != true || report?.freshCheckFailed == true || report?.inputRestricted == nil)
     }
 }
 
@@ -39,16 +82,38 @@ enum PermissionAction: String, Codable {
         }
         return URL(string: "x-apple.systempreferences:com.apple.preference.security?" + pane)
     }
+
+    // Pane URLs are best effort. Keep the manual path visible even when
+    // the system accepts a link but opens the wrong page.
+    func openPane(using open: (URL) -> Bool) -> Bool {
+        guard let url = privacyURL else { return false }
+        if open(url) { return true }
+        if let privacy = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension") {
+            _ = open(privacy)
+        }
+        return false
+    }
 }
 
 /// One request file per server. Coalesce rechecks after a trip to System
 /// Settings without overwriting an in-flight request or replaying a prompt.
 struct PermissionQueue {
     private(set) var id: String?
+    private(set) var action: PermissionAction?
     private(set) var queuedCheck = false
+    private(set) var queuedInputSetup = false
     var waiting: Bool { id != nil }
 
-    mutating func begin(_ id: String) { self.id = id }
+    mutating func begin(_ id: String, action: PermissionAction) {
+        self.id = id
+        self.action = action
+    }
+
+    // A click just after opening the guide can race its initial silent
+    // check. Never overwrite the inbox or queue a second prompt behind one.
+    mutating func deferInputSetupDuringCheck() {
+        if action == .check { queuedInputSetup = true }
+    }
 
     mutating func deferCheckIfBusy() -> Bool {
         if waiting { queuedCheck = true }
@@ -61,6 +126,26 @@ struct PermissionQueue {
         let check = queuedCheck
         self = PermissionQueue()
         return check
+    }
+}
+
+/// The LaunchAgent can still be running an older copy after the controller
+/// has moved. Never suggest granting access to a different installation.
+enum ServerBundle {
+    static func running(pid: Int) -> URL? {
+        guard pid > 0, let processID = pid_t(exactly: pid) else { return nil }
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = UInt32(buffer.count)
+        guard proc_pidpath(processID, &buffer, length) > 0 else { return nil }
+        let executable = URL(fileURLWithFileSystemRepresentation: buffer, isDirectory: false, relativeTo: nil)
+        return bundle(containing: executable)
+    }
+
+    static func bundle(containing executable: URL) -> URL? {
+        guard executable.isFileURL,
+              executable.pathComponents.suffix(4).elementsEqual(["macrdp.app", "Contents", "MacOS", "macrdp"])
+        else { return nil }
+        return executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
 }
 
@@ -92,6 +177,7 @@ struct PermissionStore {
               let data = try? Data(contentsOf: url),
               let status = try? JSONDecoder().decode(PermissionSnapshot.self, from: data),
               status.pid == pid, status.checkedAt > 0,
+              !status.accessibility || status.inputRestricted != true,
               status.requestID.isEmpty || UUID(uuidString: status.requestID) != nil
         else { return nil }
 
