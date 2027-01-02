@@ -88,6 +88,20 @@ fn panels_mirroring(vd: u32, others: &[OtherDisplay]) -> Vec<u32> {
         .collect()
 }
 
+/// Which of `others` (online and showing a picture) `--capture-primary` has yet
+/// to take: those mirroring the virtual display `vd`, which must be separated
+/// first, and those that are screens of their own. One it holds that mirrors
+/// `vd` counts again: it went away and came back (a lid closed and opened).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn screens_to_capture(vd: u32, others: &[OtherDisplay], held: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    let own = others
+        .iter()
+        .filter(|d| d.id != vd && d.mirrors == 0 && !held.contains(&d.id))
+        .map(|d| d.id)
+        .collect();
+    (panels_mirroring(vd, others), own)
+}
+
 /// Screens `--shield-primary` separated from the virtual display after it
 /// engaged. The lock is held while separating them, so the teardown waits for
 /// it and then undoes it.
@@ -2075,6 +2089,8 @@ mod macos {
             // disabled set and retry, rather than wedging until logout.
             let actives = CGDisplay::active_displays()
                 .map_err(|e| anyhow!("CGGetActiveDisplayList: CGError {e}"))?;
+            // Screens this can't switch off: they mirror the virtual display.
+            let mut still_on = 0;
             let mut detached: Vec<(u32, (i32, i32))> = actives
                 .iter()
                 .copied()
@@ -2091,12 +2107,26 @@ mod macos {
                     .into_iter()
                     .filter(|id| *id != virtual_display_id && !actives.contains(id))
                     .collect();
-                if !stuck.is_empty() {
+                still_on = stuck
+                    .iter()
+                    .filter(|id| CGDisplay::new(**id).mirrors_display() == virtual_display_id)
+                    .count();
+                if still_on > 0 {
+                    tracing::warn!(
+                        still_on,
+                        "--detach-primary can't switch off a screen that mirrors the virtual \
+                         display (a MacBook's built-in screen with no other monitor): THE \
+                         MAC'S OWN SCREEN KEEPS SHOWING THE SESSION. Use --shield-primary \
+                         instead."
+                    );
+                } else if !stuck.is_empty() {
                     tracing::warn!(
                         stuck_count = stuck.len(),
                         "found online-but-inactive physical displays — a previous \
                          restore left them disabled; treating as already-detached"
                     );
+                }
+                if !stuck.is_empty() {
                     // No reliable way to recover their original origin (the
                     // disabled state hides their pre-detach bounds). (0, 0)
                     // is the conventional "back to primary" target so Drop
@@ -2154,10 +2184,12 @@ mod macos {
             any.complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
                 .map_err(|e| anyhow!("CGCompleteDisplayConfiguration (disable-tx): CGError {e}"))?;
 
-            tracing::info!(
-                detached_count = detached.len(),
-                "physical displays detached"
-            );
+            if still_on < detached.len() {
+                tracing::info!(
+                    detached_count = detached.len() - still_on,
+                    "physical displays detached"
+                );
+            }
 
             Ok(Self {
                 virtual_id: virtual_display_id,
@@ -2319,6 +2351,14 @@ mod macos {
             blue_gamma: f32,
         ) -> CGError;
         fn CGDisplayRestoreColorSyncSettings();
+        fn CGGetDisplayTransferByTable(
+            display: CGDirectDisplayID,
+            capacity: u32,
+            red: *mut f32,
+            green: *mut f32,
+            blue: *mut f32,
+            count: *mut u32,
+        ) -> CGError;
     }
 
     // NOTE: a CGDisplayRegisterReconfigurationCallback-based re-blank was tried
@@ -2356,204 +2396,129 @@ mod macos {
     pub struct CapturedPrimary {
         virtual_id: u32,
         virtual_old_origin: (i32, i32),
-        /// Physical displays we hold a capture token for, with the
-        /// pre-install origin so Drop can put them back.
-        captured: Vec<(u32, (i32, i32))>,
+        panels: Arc<Mutex<CapturedPanels>>,
     }
 
-    impl CapturedPrimary {
-        pub fn install(virtual_display_id: u32) -> Result<Self> {
-            let vd = CGDisplay::new(virtual_display_id);
-            let vd_bounds = vd.bounds();
-            let virtual_old_origin = (
-                vd_bounds.origin.x.round() as i32,
-                vd_bounds.origin.y.round() as i32,
-            );
+    /// The screens a [`CapturedPrimary`] holds. Shared with its
+    /// [`CaptureCover`]; locked while a screen is being taken, so the teardown
+    /// waits for that and then undoes it.
+    #[derive(Default)]
+    struct CapturedPanels {
+        /// Being taken down: take nothing more.
+        ended: bool,
+        /// Captured and blacked out.
+        held: Vec<u32>,
+        /// Where the screens of their own were, to put them back.
+        origins: Vec<(u32, (i32, i32))>,
+        /// Screens that mirrored the virtual display, to mirror it again.
+        broke_mirror: Vec<u32>,
+        /// Whether macOS undoing the black-out has been logged.
+        relit: bool,
+    }
 
-            let actives = CGDisplay::active_displays()
-                .map_err(|e| anyhow!("CGGetActiveDisplayList: CGError {e}"))?;
-            let targets: Vec<(u32, (i32, i32))> = actives
-                .iter()
-                .copied()
-                .filter(|id| *id != virtual_display_id)
-                .map(|id| {
-                    let b = CGDisplay::new(id).bounds();
-                    (id, (b.origin.x.round() as i32, b.origin.y.round() as i32))
-                })
-                .collect();
-            if targets.is_empty() {
-                return Err(anyhow!(
-                    "no physical display to capture — the virtual display is \
-                     the only active one already"
-                ));
+    impl CapturedPanels {
+        /// Separates, moves aside, captures and blacks out every screen not
+        /// held yet. Returns how many there were. On an error the ones already
+        /// done stay recorded, for [`Self::release`] or the next try.
+        fn take(&mut self, vd: u32) -> Result<usize> {
+            if self.ended {
+                return Ok(0);
             }
-
-            // Origin tx: vd → (0, 0), physicals shifted aside. Done
-            // *before* capture so cursor coords resolved against the
-            // vd's bounds line up with the RDP frame's (0, 0). After
-            // capture the layout is frozen from our perspective; only
-            // the vd is being composited to.
-            //
-            // ConfigureForSession (NOT ForAppOnly) is load-bearing for live
-            // resize: ForAppOnly is process-scoped and never enters the
-            // WindowServer's persisted arrangement, which therefore still says
-            // "vd at its creation origin, physical is main" — so EVERY live
-            // re-mode (`applySettings` on a client resize) re-derived the
-            // arrangement from that store and snapped the vd off (0,0)/main
-            // (confirmed in the log: `drifted off (0,0)/main after re-mode` on
-            // each resize), yanking the menu bar + Dock back to the blanked
-            // physical panel and re-stranding windows mid-gather. ForSession
-            // persists vd@(0,0) into the session store, so a re-mode has
-            // nothing to snap back to. Crash-safety is unchanged: the capture
-            // tokens + gamma below are process-scoped regardless (SIGKILL
-            // un-blanks the panels), and when the vd vanishes with a dead
-            // process the remaining physical automatically becomes main at
-            // (0,0) again (a lone display always anchors the arrangement);
-            // logout clears the session store as a backstop.
-            let any = CGDisplay::new(virtual_display_id);
-            let config = any
-                .begin_configuration()
-                .map_err(|e| anyhow!("CGBeginDisplayConfiguration (move-tx): CGError {e}"))?;
-            vd.configure_display_origin(&config, 0, 0)
-                .map_err(|e| anyhow!("CGConfigureDisplayOrigin(vd, 0, 0): CGError {e}"))?;
-            configure_physicals_aside(
-                &config,
-                virtual_display_id,
-                targets
-                    .iter()
-                    .map(|(id, _)| *id)
-                    .filter(|id| CGDisplay::new(*id).is_active()),
-            )?;
-            any.complete_configuration(&config, CGConfigureOption::ConfigureForSession)
-                .map_err(|e| anyhow!("CGCompleteDisplayConfiguration (move-tx): CGError {e}"))?;
-
-            std::thread::sleep(TX_SETTLE);
-
-            // Capture each physical display. Track successes so a
-            // partial failure rolls back cleanly instead of leaving
-            // some panels captured and others live.
-            let mut held: Vec<(u32, (i32, i32))> = Vec::with_capacity(targets.len());
-            for (id, origin) in &targets {
-                let err = unsafe { CGDisplayCapture(*id) };
-                if err == 0 {
-                    held.push((*id, *origin));
-                } else {
-                    for (rid, _) in &held {
-                        let _ = unsafe { CGDisplayRelease(*rid) };
+            let others: Vec<super::OtherDisplay> = other_displays(vd)
+                .into_iter()
+                .filter(|d| d.mirrors == vd || CGDisplay::new(d.id).is_active())
+                .collect();
+            // One that went away (a lid closed) lost its capture.
+            self.held.retain(|id| others.iter().any(|d| d.id == *id));
+            let (mirrored, own) = super::screens_to_capture(vd, &others, &self.held);
+            if mirrored.is_empty() && own.is_empty() {
+                return Ok(0);
+            }
+            for &id in &own {
+                if !self.origins.iter().any(|(known, _)| *known == id) {
+                    let o = CGDisplay::new(id).bounds().origin;
+                    self.origins
+                        .push((id, (o.x.round() as i32, o.y.round() as i32)));
+                }
+            }
+            if !mirrored.is_empty() {
+                // The same picture as the virtual display until separated:
+                // blacking it out would black out the client too.
+                let unmirror: Vec<(u32, u32)> = mirrored.iter().map(|&id| (id, 0)).collect();
+                mirror_displays(&unmirror)
+                    .context("separating a screen that mirrors the virtual display")?;
+                for &id in &mirrored {
+                    wait_until_unmirrored(id);
+                    if !self.broke_mirror.contains(&id) {
+                        self.broke_mirror.push(id);
                     }
+                }
+            }
+            let new: Vec<u32> = mirrored.iter().chain(&own).copied().collect();
+            // Now, not only after the move below: it shows the desktop.
+            new.iter().for_each(|&id| {
+                black_out(id);
+            });
+            // The virtual display to (0, 0) as main, the screens above it:
+            // cursor coordinates then match the client's picture. For the
+            // login session, or every re-mode moves the virtual display back
+            // off (0, 0), with the menu bar and Dock (#161).
+            let mut all = new.clone();
+            all.extend(self.held.iter().filter(|id| !new.contains(id)));
+            if reposition_physicals_aside(vd, &all)? {
+                std::thread::sleep(TX_SETTLE);
+            }
+            for &id in &new {
+                let err = unsafe { CGDisplayCapture(id) };
+                if err != 0 {
                     return Err(anyhow!(
                         "CGDisplayCapture(display={id}) returned CGError {err} \
                          — another process may already hold this display"
                     ));
                 }
-            }
-
-            // Force each captured panel's gamma LUT to all-black so the
-            // desktop the WindowServer is still compositing to it doesn't
-            // visibly show. Best-effort per-display — a gamma-set
-            // rejection means that one panel keeps showing the desktop,
-            // but the capture is still in effect.
-            for (id, _) in &held {
-                let err = unsafe {
-                    CGSetDisplayTransferByFormula(*id, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0)
-                };
-                if err != 0 {
-                    tracing::warn!(
-                        "CGSetDisplayTransferByFormula(display={id}) returned \
-                         CGError {err} — that panel will keep showing the \
-                         desktop, but capture is in effect"
-                    );
+                if !self.held.contains(&id) {
+                    self.held.push(id);
                 }
             }
-
-            tracing::info!(
-                captured_count = held.len(),
-                "physical displays captured + gamma-blanked"
-            );
-
-            // SECURITY: the blanked panel is NOT a lock, and while the capture
-            // is engaged the Mac CANNOT be locked at all. Apple menu → Lock
-            // Screen (and ⌃⌘Q) appear to work — no error, no feedback — but
-            // `loginwindow` cannot draw onto a display this process holds via
-            // CGDisplayCapture, so the lock never engages and the session stays
-            // live behind the black panel. Experimentally isolated 2026-07-20
-            // across ~340 samples / 3 independent signals; `caffeinate` was the
-            // obvious suspect and is exonerated (killing it changes nothing).
-            // A plain --virtual-display session is unaffected and locks fine.
-            //
-            // The failure is silent to the user standing at the machine, so we
-            // say it loudly here at least once per engage.
-            tracing::warn!(
-                "SECURITY: while --capture-primary is engaged this Mac CANNOT be \
-                 locked — Lock Screen silently does nothing, and the black panel \
-                 is gamma trickery (a crash or kill restores a live, unlocked \
-                 desktop). Treat the machine as physically unsecured until the \
-                 last client disconnects. See docs/known-quirks.md."
-            );
-
-            Ok(Self {
-                virtual_id: virtual_display_id,
-                virtual_old_origin,
-                captured: held,
-            })
-        }
-
-        /// Re-apply the all-black gamma LUT to every captured panel. Needed
-        /// after a live re-mode (`applySettings` when the client maximizes /
-        /// moves to a different-resolution monitor): a display reconfiguration
-        /// **resets the gamma tables**, so the blanking installed at `install`
-        /// time is lost and the physical panel shows the desktop again. The
-        /// capture tokens survive the re-mode (they're process-held), so only
-        /// the gamma needs re-asserting. Called SYNCHRONOUSLY from the capture
-        /// path right after the re-mode (same timing rule as `reanchor_as_main`
-        /// — a few hundred ms late and the desktop has already flashed).
-        /// Returns the number of panels that could not be re-blanked (0 = all ok).
-        pub fn reassert_blanking(&self) -> usize {
-            let mut failed = 0usize;
-            for (id, _) in &self.captured {
-                let err = unsafe {
-                    CGSetDisplayTransferByFormula(*id, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0)
-                };
-                if err != 0 {
-                    failed += 1;
-                    tracing::warn!(
-                        "reassert_blanking: CGSetDisplayTransferByFormula(display={id}) \
-                         returned CGError {err}"
-                    );
-                }
+            // The move reset the gamma.
+            self.black_out_all();
+            if !mirrored.is_empty() {
+                gather_after_displace(vd);
             }
-            failed
+            Ok(new.len())
         }
 
-        /// Re-places the captured panels for the virtual display's current
-        /// width after a live re-mode (see `reposition_physicals_aside`).
-        /// Call before `reassert_blanking`: a move is a reconfiguration, which
-        /// resets the gamma.
-        pub fn reposition_aside(&self) -> Result<bool> {
-            let ids: Vec<u32> = self.captured.iter().map(|(id, _)| *id).collect();
-            reposition_physicals_aside(super::current_id(self.virtual_id), &ids)
+        /// Blacks out every held screen. Returns how many refused.
+        fn black_out_all(&self) -> usize {
+            self.held.iter().filter(|&&id| !black_out(id)).count()
         }
-    }
 
-    impl Drop for CapturedPrimary {
-        fn drop(&mut self) {
-            tracing::info!(
-                captured_count = self.captured.len(),
-                "CapturedPrimary::drop running — restoring gamma + releasing displays"
-            );
+        /// Blacks out again any held screen macOS has lit up: it resets the
+        /// gamma whenever displays or windows are rearranged, without saying so.
+        fn keep_black(&mut self) {
+            let lit: Vec<u32> = self.held.iter().copied().filter(|&id| is_lit(id)).collect();
+            if lit.is_empty() {
+                return;
+            }
+            lit.iter().for_each(|&id| {
+                black_out(id);
+            });
+            if !std::mem::replace(&mut self.relit, true) {
+                tracing::info!(
+                    screens = ?lit,
+                    "macOS undid the --capture-primary black-out; applied it again (logged \
+                     once per session)"
+                );
+            }
+        }
 
-            // Restore the gamma LUTs first so the panels become visible
-            // again before we hand control back. CGDisplayRestoreColorSyncSettings
-            // reverts every display whose LUT THIS process altered to
-            // the user's ColorSync profile — it does not clobber gamma
-            // changes made by other apps.
+        /// Gives everything back and takes nothing more. Best-effort.
+        fn release(&mut self, vd: u32, vd_origin: (i32, i32)) {
+            self.ended = true;
+            // The gamma first, so the screens are visible again. Reverts only
+            // what this process changed.
             unsafe { CGDisplayRestoreColorSyncSettings() };
-
-            // Release the capture tokens. CGDisplayRelease is best-effort
-            // from our perspective — any non-zero return just means we
-            // never held it (process-scoped capture may have already
-            // been auto-released).
-            for (id, _) in &self.captured {
+            for id in &self.held {
                 let err = unsafe { CGDisplayRelease(*id) };
                 if err != 0 {
                     tracing::warn!(
@@ -2562,54 +2527,190 @@ mod macos {
                     );
                 }
             }
-
             std::thread::sleep(TX_SETTLE);
-
-            // Best-effort restore of the pre-install origins.
-            let any = CGDisplay::new(super::current_id(self.virtual_id));
-            let config = match any.begin_configuration() {
-                Ok(c) => c,
-                Err(e) => {
+            // For the login session, matching `take`: otherwise the stored
+            // arrangement still has the virtual display as main and the Dock
+            // sometimes follows it off-screen on disconnect.
+            let online = online_display_ids();
+            let mut origins: Vec<(u32, i32, i32)> = self
+                .origins
+                .iter()
+                .filter(|(id, _)| online.contains(id) && !self.broke_mirror.contains(id))
+                .map(|&(id, (x, y))| (id, x, y))
+                .collect();
+            if !origins.is_empty() {
+                origins.push((vd, vd_origin.0, vd_origin.1));
+                if let Err(e) = arrange_displays_for_session(&origins) {
                     tracing::warn!(
-                        "displays released but could not begin reposition-tx \
-                         (CGError {e}); layout will revert on process exit"
+                        error = format!("{e:#}"),
+                        "displays released but restoring the layout failed"
                     );
-                    return;
+                }
+            }
+            let mirrors: Vec<u32> = self
+                .broke_mirror
+                .drain(..)
+                .filter(|id| online.contains(id))
+                .collect();
+            remirror_onto_vd(vd, &mirrors);
+            tracing::info!(
+                captured_count = self.held.len(),
+                "released captured displays and restored layout"
+            );
+        }
+    }
+
+    /// Forces a screen's gamma to all black. Returns whether macOS took it.
+    fn black_out(id: u32) -> bool {
+        let err = unsafe {
+            CGSetDisplayTransferByFormula(id, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0)
+        };
+        if err != 0 {
+            tracing::warn!(
+                "CGSetDisplayTransferByFormula(display={id}) returned CGError {err} — \
+                 that screen keeps showing the desktop"
+            );
+        }
+        err == 0
+    }
+
+    /// Whether a screen's gamma lets any picture through.
+    fn is_lit(id: u32) -> bool {
+        const N: usize = 256;
+        let (mut r, mut g, mut b) = ([0f32; N], [0f32; N], [0f32; N]);
+        let mut count = 0u32;
+        let err = unsafe {
+            CGGetDisplayTransferByTable(
+                id,
+                N as u32,
+                r.as_mut_ptr(),
+                g.as_mut_ptr(),
+                b.as_mut_ptr(),
+                &mut count,
+            )
+        };
+        err == 0 && r.iter().chain(&g).chain(&b).any(|&v| v > 0.01)
+    }
+
+    /// Keeps a [`CapturedPrimary`]'s screens black and takes ones that appear
+    /// while it is up. Separate from it so its slot isn't locked meanwhile.
+    pub struct CaptureCover {
+        virtual_id: u32,
+        panels: Arc<Mutex<CapturedPanels>>,
+    }
+
+    impl CaptureCover {
+        /// Returns whether a new screen was taken. Blocks for a second or more
+        /// when there is one.
+        pub fn cover(&self) -> Result<bool> {
+            let mut panels = self.panels.lock().unwrap_or_else(|e| e.into_inner());
+            if panels.ended {
+                return Ok(false);
+            }
+            let taken = panels.take(super::current_id(self.virtual_id));
+            panels.keep_black();
+            let taken = taken?;
+            if taken > 0 {
+                tracing::info!(
+                    taken,
+                    "a screen appeared during the session (the lid was probably opened); \
+                     captured it and blacked it out"
+                );
+                warn_cannot_lock();
+            }
+            Ok(taken > 0)
+        }
+    }
+
+    /// The black panel is NOT a lock, and while a screen is captured the Mac
+    /// can't be locked at all: `loginwindow` can't draw onto a display this
+    /// process holds, so Lock Screen does nothing, silently (isolated
+    /// 2026-07-20). Said at least once per engage because someone at the Mac
+    /// gets no sign of it.
+    fn warn_cannot_lock() {
+        tracing::warn!(
+            "SECURITY: while --capture-primary is engaged this Mac CANNOT be \
+             locked — Lock Screen silently does nothing, and the black panel \
+             is gamma trickery (a crash or kill restores a live, unlocked \
+             desktop). Treat the machine as physically unsecured until the \
+             last client disconnects. See docs/known-quirks.md."
+        );
+    }
+
+    impl CapturedPrimary {
+        pub fn install(virtual_display_id: u32) -> Result<Self> {
+            let vd_origin = CGDisplay::new(virtual_display_id).bounds().origin;
+            let virtual_old_origin = (vd_origin.x.round() as i32, vd_origin.y.round() as i32);
+            let mut panels = CapturedPanels::default();
+            let taken = match panels.take(virtual_display_id) {
+                // A screen that is there but off (asleep): the caller wakes the
+                // displays and tries again.
+                Ok(0) if !other_displays(virtual_display_id).is_empty() => {
+                    return Err(anyhow!("no physical display is on to capture"));
+                }
+                Ok(taken) => taken,
+                Err(e) => {
+                    panels.release(virtual_display_id, virtual_old_origin);
+                    return Err(e);
                 }
             };
-            for (id, origin) in &self.captured {
-                let _ = CGDisplay::new(*id).configure_display_origin(&config, origin.0, origin.1);
-            }
-            let _ = CGDisplay::new(super::current_id(self.virtual_id)).configure_display_origin(
-                &config,
-                self.virtual_old_origin.0,
-                self.virtual_old_origin.1,
-            );
-            // ConfigureForSession (NOT ForAppOnly) — MUST match `install`'s
-            // ConfigureForSession. `install` persists "vd@(0,0) is main" into the
-            // WindowServer's session store; if this restore reverts the origins
-            // only process-scoped (ForAppOnly), that store STILL says the vd is
-            // main while the live arrangement puts the physical back at (0,0) —
-            // and the Dock/menu bar (which follow the main display) then
-            // *sometimes* follow the persisted vd off-screen on disconnect
-            // ("the Dock disappears"). Persisting the restore updates the store to
-            // "physical@(0,0) is main again", so it agrees with reality and the
-            // Dock stays put. Crash-safety is unchanged: on SIGKILL/panic drop
-            // never runs, the vd vanishes with the process, and the lone physical
-            // auto-becomes main at (0,0); logout clears the session store.
-            if let Err(e) =
-                any.complete_configuration(&config, CGConfigureOption::ConfigureForSession)
-            {
-                tracing::warn!(
-                    "displays released but reposition-tx failed (CGError {e}); \
-                     layout will revert on process exit"
+            if taken == 0 {
+                tracing::info!(
+                    "no physical display to capture (the lid is probably closed); one that \
+                     appears during the session will be"
                 );
             } else {
                 tracing::info!(
-                    captured_count = self.captured.len(),
-                    "released captured displays and restored layout"
+                    captured_count = taken,
+                    "physical displays captured + gamma-blanked"
                 );
+                warn_cannot_lock();
             }
+            Ok(Self {
+                virtual_id: virtual_display_id,
+                virtual_old_origin,
+                panels: Arc::new(Mutex::new(panels)),
+            })
+        }
+
+        /// What keeps the screens black from now on, new ones included.
+        pub fn cover(&self) -> CaptureCover {
+            CaptureCover {
+                virtual_id: self.virtual_id,
+                panels: Arc::clone(&self.panels),
+            }
+        }
+
+        /// Re-apply the all-black gamma to every captured panel after a live
+        /// re-mode, which **resets the gamma tables**. The capture tokens
+        /// survive it. [`CaptureCover`] would get to it too, up to a tick
+        /// later. Returns the number of panels that could not be re-blanked.
+        /// Doesn't wait while a screen is being taken: this runs on the RDP
+        /// server's thread, and taking one ends with a black-out.
+        pub fn reassert_blanking(&self) -> usize {
+            self.panels.try_lock().map_or(0, |p| p.black_out_all())
+        }
+
+        /// Re-places the captured panels for the virtual display's current
+        /// width after a live re-mode (see `reposition_physicals_aside`).
+        /// Call before `reassert_blanking`: a move is a reconfiguration, which
+        /// resets the gamma.
+        pub fn reposition_aside(&self) -> Result<bool> {
+            let Ok(ids) = self.panels.try_lock().map(|p| p.held.clone()) else {
+                return Ok(false);
+            };
+            reposition_physicals_aside(super::current_id(self.virtual_id), &ids)
+        }
+    }
+
+    impl Drop for CapturedPrimary {
+        fn drop(&mut self) {
+            let mut panels = self.panels.lock().unwrap_or_else(|e| e.into_inner());
+            tracing::info!(
+                captured_count = panels.held.len(),
+                "CapturedPrimary::drop running — restoring gamma + releasing displays"
+            );
+            panels.release(super::current_id(self.virtual_id), self.virtual_old_origin);
         }
     }
 
@@ -3560,9 +3661,20 @@ mod stub {
         }
     }
 
+    pub struct CaptureCover;
+
+    impl CaptureCover {
+        pub fn cover(&self) -> Result<bool> {
+            Ok(false)
+        }
+    }
+
     pub struct CapturedPrimary;
 
     impl CapturedPrimary {
+        pub fn cover(&self) -> CaptureCover {
+            CaptureCover
+        }
         pub fn install(_virtual_display_id: u32) -> Result<Self> {
             Err(anyhow!("primary-display capture is macOS-only"))
         }
@@ -3616,6 +3728,26 @@ mod tests {
         // A screen of its own, or a mirror of another monitor.
         assert_eq!(panels_mirroring(23, &[d(1, 0), d(5, 1)]), Vec::<u32>::new());
         assert_eq!(panels_mirroring(23, &[]), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn capture_takes_every_screen_it_does_not_hold() {
+        let d = |id, mirrors| OtherDisplay {
+            id,
+            builtin: id == 1,
+            mirrors,
+        };
+        // A MacBook alone: its panel starts as a mirror of the virtual display.
+        assert_eq!(screens_to_capture(23, &[d(1, 23)], &[]), (vec![1], vec![]));
+        // An external monitor beside it.
+        assert_eq!(
+            screens_to_capture(23, &[d(1, 23), d(5, 0)], &[]),
+            (vec![1], vec![5])
+        );
+        // Held already: nothing to do, unless it came back as a mirror.
+        assert_eq!(screens_to_capture(23, &[d(1, 0)], &[1]), (vec![], vec![]));
+        assert_eq!(screens_to_capture(23, &[d(1, 23)], &[1]), (vec![1], vec![]));
+        assert_eq!(screens_to_capture(23, &[], &[]), (vec![], vec![]));
     }
 
     #[test]
