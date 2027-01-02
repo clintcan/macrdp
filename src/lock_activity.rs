@@ -130,6 +130,31 @@ pub fn decide(
     }
 }
 
+/// What `--shield-primary` does with its shield while the lock is pending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShieldStep {
+    /// A client is back: leave the shield up and drop the pending lock.
+    KeepUp,
+    /// The Mac is already locked (by hand, or during the session): nothing to
+    /// hide, and the password prompt has to be visible.
+    Lower,
+    /// Neither yet: keep it up and look again.
+    Wait,
+    /// The buffer is over: lock, then lower.
+    LockNow,
+}
+
+/// A client coming back wins, since its session needs the shield even while
+/// the Mac is locked.
+pub fn shield_step(session_live: bool, locked: bool, due: bool) -> ShieldStep {
+    match (session_live, locked, due) {
+        (true, _, _) => ShieldStep::KeepUp,
+        (_, true, _) => ShieldStep::Lower,
+        (_, _, true) => ShieldStep::LockNow,
+        _ => ShieldStep::Wait,
+    }
+}
+
 /// Records connection activity for [`ConnectionActivity`]. Runs after the auth
 /// guard in [`ConnectionHooks`](crate::conn_hooks::ConnectionHooks), which stops at
 /// the first rejection, so a connection the guard refused (rate limit / lockout)
@@ -156,6 +181,19 @@ mod tests {
     use std::sync::Arc;
 
     const S: fn(u64) -> Duration = Duration::from_secs;
+
+    #[test]
+    fn the_shield_stays_up_until_the_lock() {
+        assert_eq!(shield_step(false, false, false), ShieldStep::Wait);
+        assert_eq!(shield_step(false, false, true), ShieldStep::LockNow);
+        // Locked by hand meanwhile: the prompt must be visible, due or not.
+        assert_eq!(shield_step(false, true, false), ShieldStep::Lower);
+        assert_eq!(shield_step(false, true, true), ShieldStep::Lower);
+        // A client that is back needs the shield, locked or not.
+        for (locked, due) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert_eq!(shield_step(true, locked, due), ShieldStep::KeepUp);
+        }
+    }
 
     #[test]
     fn a_live_session_always_skips_the_lock() {

@@ -3348,19 +3348,20 @@ mod macos {
             let mut broke_mirror = self.broke_mirror.clone();
             broke_mirror.extend(late.iter().filter(|id| !self.broke_mirror.contains(id)));
 
-            // Lower the shields first so the panels are usable again even if
-            // the arrangement restore below fails.
+            // Restore any vd→physical mirror `install` broke, so the built-in
+            // panel shows the desktop again between sessions. Without it the
+            // built-in is left a separate, empty extended desktop. Done with
+            // the shields still up, so that empty desktop never shows.
+            remirror_onto_vd(super::current_id(self.virtual_id), &broke_mirror);
+
+            // Before the arrangement restore below, so the panels are usable
+            // again even if that fails.
             if let Err(e) = crate::shield::hide() {
                 tracing::warn!(
                     "could not lower the shield windows: {e:#} — they will vanish \
                      when the helper exits with this process"
                 );
             }
-
-            // Restore any vd→physical mirror `install` broke, so the built-in
-            // panel shows the desktop again between sessions. Without it the built-in
-            // is left a separate, empty extended desktop.
-            remirror_onto_vd(super::current_id(self.virtual_id), &broke_mirror);
 
             // In keep-physical-main mode `install` never moved the arrangement,
             // so there is nothing to restore — lowering the shields (and any
