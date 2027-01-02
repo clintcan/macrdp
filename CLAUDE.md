@@ -19,7 +19,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 >   process model, audio rate). Read before adding a module or touching a cross-cutting path.
 > - `docs/cli.md` — build/run/test commands, the full CLI flag + env-var reference.
 >   Read before adding or changing a flag, or when a command/tunable is needed.
-> - `docs/compatibility.md` — the 1.0 compatibility promise (draft): which flags, `config.env` keys,
+> - `docs/compatibility.md` — the compatibility promise, in effect from v1.0.0: which flags, `config.env` keys,
 >   audit/stats fields and install paths are stable, and how deprecation works. Read before renaming or
 >   removing any of them, or changing a default.
 > - `docs/oss-rdp-server-comparison.md` — the verified evidence behind the "first OSS
@@ -29,11 +29,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Functional v0 — daily-driver usable on a trusted LAN and over the internet
-(VPN/ZeroTier). **Latest release: v0.19.2** (picky-asn1-der 0.5.9 for the pre-auth NTLM/SPNEGO token #395; CURSOR_SCALE key +
-controller picker #398; Cmd+`/Spotlight off the server thread #405; v0.19.1: stuck server thread ends in a restart with a
-stack sample #401, relay socket no longer exempts loopback #400, audio stream stops capturing video #399; v0.16.0:
-security release, GHSA-hj29-c88f-pgxc and GHSA-cq74-q9j5-33c7).
+1.0 — daily-driver usable on a trusted LAN and over the internet (VPN/ZeroTier), under the
+compatibility promise (`docs/compatibility.md`). **Latest release: v1.0.3** (security release GHSA-fqq4-j52r-g448: input and auto-unlock only into macrdp's own
+session under fast user switching; lid-open un-mirror #409; macOS 27 console user for mic + smart card #479; key
+flags like hardware #480; v1.0.2: virtual display back to size when the last client leaves #415, blank recovery on for Windows App
+for macOS #435, Intel Screen Recording preflight #477, legacy bitmaps keep the final paint #391, Settings Apply off the
+main thread #443; v1.0.1: security release GHSA-g36r-c8rw-374p + GHSA-j32f-wvfp-g73x: UDP listener keeps
+unauthenticated peers off sessions, auto-unlock re-checks the lock per key, a smart-card reset resets the card + bridge
+protocol 3; Print Screen→F13 #469, mouse side buttons #461, Title Case #462; IronRDP pin 7972a21a; v1.0.0: the promise takes effect;
+mouse deltas #433, dead-connection drop with lock-on-disconnect #413/#440, 48 h soak passed; v0.19.6: autorelease pools around input and the NSCursor fallback #431; v0.19.5: mic in stereo: mstsc 26100 sends half-rate mono #427/#432; display-only SCK queries #426;
+connect-time auto-detect off, IronRDP pin 85e4fa1d; v0.19.4: security release GHSA-w8w5-9q5x-4v5p: drive NFS mount token + bind at mount,
+Keychain password via `security -i` stdin; paste survives a client copy #422; Sharp text switch #421; v0.19.3: ClearCodec
+sequence across ResetGraphics #419, config.env read one way #410-#417; v0.16.0: security release, GHSA-hj29-c88f-pgxc and
+GHSA-cq74-q9j5-33c7).
 **Per-release detail — what shipped, what was verified live, the war stories — lives in
 `docs/release-history.md`; read it before reasoning about when/why something changed.**
 Release cuts update that file, the README Status (replace the **Latest** line and push the

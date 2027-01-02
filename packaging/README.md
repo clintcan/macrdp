@@ -100,13 +100,15 @@ never disturb the code signature or the TCC grants.
 > argv *after* every dedicated key, which has three outcomes:
 > - **On/off flags in `EXTRA_FLAGS` override their dedicated key silently.** For example,
 >   `ALT_TAB_SWITCH=0` plus `EXTRA_FLAGS="--alt-tab-switch"` leaves Alt+Tab **on**.
-> - **A flag that takes a value can't appear in both.** macrdp refuses to start
->   (`the argument '--bind <BIND>' cannot be used multiple times`).
-> - **`BITRATE` always wins** over a `--bitrate` in `EXTRA_FLAGS`, which is dropped.
+> - **A flag that takes a value and appears in both takes the `EXTRA_FLAGS` value**,
+>   since it comes later (before 0.19.3 macrdp refused to start:
+>   `the argument '--bind <BIND>' cannot be used multiple times`).
+> - **`BITRATE` and `CURSOR_SCALE` always win** over the same flag in `EXTRA_FLAGS`.
 >
-> Unrecognised keys are silently ignored (for forward compatibility), so a typo or an
-> older installed binary also fails quietly. If a setting seems to have no effect,
-> check `EXTRA_FLAGS` first.
+> A key macrdp doesn't read, an on/off key with a value other than 1/0, true/false,
+> yes/no or on/off, and an unknown `PRIMARY_MODE` are reported as warnings in
+> macrdp.log at startup (since 0.19.3; older binaries ignore them silently). If a
+> setting seems to have no effect, check those warnings and `EXTRA_FLAGS` first.
 
 ## Smart-card redirection (optional)
 

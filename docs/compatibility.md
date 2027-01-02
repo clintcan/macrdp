@@ -1,9 +1,8 @@
 # Compatibility promise
 
-**Status: draft for 1.0.** This is the promise macrdp makes from v1.0.0 on: what keeps
-working across 1.x releases, what may change, and how a change is announced. Before 1.0
-(every 0.x release) none of it is guaranteed, though most of it already holds. The items
-under [Before 1.0](#before-10) must be done for the promise to be true.
+**In effect from v1.0.0.** This is the promise macrdp makes from v1.0.0 on: what keeps
+working across 1.x releases, what may change, and how a change is announced. The 0.x
+releases before it made no such promise.
 
 ## Version numbers
 
@@ -85,13 +84,18 @@ notice.
   `--no-keyframe-on-change`): accepted so old command lines keep starting; they may do
   nothing.
 - **`MACRDP_*` environment variables without a `config.env` key:** tuning and diagnostic
-  knobs (blank-recovery timings, adaptive-bitrate thresholds, debug dumps and so on).
+  knobs (adaptive-bitrate thresholds, debug dumps and so on).
+- **The blank-recovery tuning keys:** every `BLANK_RECOVERY_*` key except
+  `BLANK_RECOVERY`, `BLANK_RECOVERY_REACTIVATE` and `BLANK_RECOVERY_MAX_RTT_MS`. They tune
+  a detector that follows how clients behave, so their names, defaults and meaning may
+  change. A key that goes away is still reported at startup, never dropped silently.
 - **Human-readable log lines** in `macrdp.log`, and their levels. Read the audit JSON
   stream instead.
 - **The controller's window layout, wording and translations.**
 - **The channels between macrdp's own parts**: the app-switcher HUD and shield helpers,
   the smart-card bridge socket, the microphone's shared memory, the camera extension, the
-  display helper modes (`--select-display-mode`, `--arrange`) and `--permission-probe`.
+  display helper modes (`--select-display-mode`, `--arrange`), `--permission-probe` and the
+  `--usb-spike` research check.
   They ship together in one release and change together.
 - **How a given RDP client behaves.** macrdp follows the RDP specifications; which client
   versions work well, and the workarounds for their quirks, can change with the clients.
@@ -107,9 +111,9 @@ notice.
    ignored with a warning; a flag stops the server with an error naming the replacement),
    never silently dropped.
 
-## Before 1.0
+## What 1.0 needed (done)
 
-What the promise above needs that 0.19 doesn't do yet:
+What the promise above needed that 0.19 didn't do yet, all done before v1.0.0:
 
 - [x] **Warn about unknown `config.env` keys at startup** (0.19.3). A key nothing reads
   (a typo, a removed key, or one from a newer release) is logged as a warning naming it,
@@ -118,6 +122,11 @@ What the promise above needs that 0.19 doesn't do yet:
 - [x] **A way to deprecate a key or flag** (0.19.3): `DEPRECATED_CONFIG_KEYS` and
   `DEPRECATED_FLAGS` in `src/main.rs`, each entry naming the replacement; startup logs a
   warning for each one in use. Both lists are empty so far.
-- [ ] **Review the covered lists against the code** at the 1.0 release (the flags in
-  `macrdp --help`, the keys in `config.env.example`, the audit and stats fields), so the
-  promise starts from what 1.0 actually ships.
+- [x] **Review the covered lists against the code** (2026-12-27, for 1.0). Every key in
+  `config.env.example` is read by the server; the keys it reads beyond those are in
+  [configuration.md](configuration.md) or [cli.md](cli.md) (`CAPTURE_PRIMARY`, the old
+  name `PRIMARY_MODE` replaced, was added then). Every flag in `macrdp --help` is now
+  documented in [cli.md](cli.md) (14 were missing). The hidden and EXPERIMENTAL flags, the
+  stats endpoint's eleven fields, exit code 70 and the server's minimum macOS (14.0) match
+  this page. Fixed on the way: three outdated `--help` texts (`--config`,
+  `--unminimize-on-switch`, `--no-network-autodetect`).

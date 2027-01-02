@@ -326,7 +326,6 @@ async fn audio_filter(
     target_display_id: Option<u32>,
 ) -> anyhow::Result<screencapturekit::prelude::SCContentFilter> {
     use anyhow::Context;
-    use screencapturekit::async_api::AsyncSCShareableContent;
     use screencapturekit::prelude::SCContentFilter;
     // Audio can start before video. Do not let it independently trigger
     // ScreenCaptureKit's permission prompt on each reconnect.
@@ -334,11 +333,13 @@ async fn audio_filter(
         crate::permissions::screen_allowed(),
         "Screen Recording permission is not granted"
     );
-    let content = AsyncSCShareableContent::get().await.map_err(|e| {
-        crate::capture::screen_recording_denied(anyhow::anyhow!(
-            "SCShareableContent for audio: {e:?}"
-        ))
-    })?;
+    let content = crate::capture::shareable_content_for_displays()
+        .await
+        .map_err(|e| {
+            crate::capture::screen_recording_denied(anyhow::anyhow!(
+                "SCShareableContent for audio: {e:?}"
+            ))
+        })?;
     let displays = content.displays();
     // Bind to the SAME display the video path captures. With --detach-primary /
     // --capture-primary the physical primary is disabled/captured once a client

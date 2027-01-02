@@ -10,7 +10,7 @@
 "Account password for %@" = "%@ 的帳號密碼";
 "Active clients will disconnect. Make sure you can finish setup on this Mac." = "目前的遠端連線將會中斷。請確認你能在這台 Mac 上完成設定。";
 "Adaptive bitrate (lower under congestion)" = "自動調整位元率（壅塞時降低）";
-"Add app…" = "加入 App…";
+"Add App…" = "加入 App…";
 "Address" = "位址";
 "Advanced" = "進階";
 "Allow" = "允許";
@@ -21,7 +21,13 @@
 "Allowed, restart required" = "已授權，待重新啟動";
 "App switching" = "切換 App";
 "App-switcher HUD overlay" = "顯示 App 切換浮層";
-"Applied (server not running)" = "已套用（服務未執行）";
+"Saving settings…" = "正在儲存設定…";
+"Saved — restarting server…" = "已儲存，正在重新啟動服務…";
+"Save failed — check config.env permissions" = "儲存失敗，請檢查 config.env 讀寫權限";
+"Saved — restart failed" = "已儲存，服務重新啟動失敗";
+"Saved — listener not confirmed" = "已儲存，尚未確認服務恢復監聽";
+"Unsaved changes" = "另有未儲存的變更";
+"Saved — takes effect on next start" = "已儲存，下次啟動服務時生效";
 "Applied — server restarted" = "已套用，服務已重新啟動";
 "Apply" = "套用";
 "Approve “macrdp Camera”" = "允許「macrdp Camera」";
@@ -43,9 +49,9 @@
 "Change Account Password…" = "更改已儲存的帳號密碼…";
 "Check permissions" = "檢查權限";
 "Check that the server is running and try again." = "無法要求伺服器檢查，請確認服務已啟動。";
-"Choose an app to keep Ctrl unmapped in" = "選擇保留 Ctrl 原有功能的 App";
+"Choose an App to Keep Ctrl Unmapped In" = "選擇保留 Ctrl 原有功能的 App";
 "Choose the USB trigger device" = "選擇用來載入驅動程式的 USB 裝置";
-"Clear list" = "清除列表";
+"Clear List" = "清除列表";
 "Client" = "用戶端";
 "Close" = "關閉";
 "Compresses forwarded audio as AAC-LC (~11× less bandwidth than PCM). Clients without AAC fall back to PCM. Adds ~40–50 ms latency, so it's off by default." = "用 AAC-LC 壓縮轉送的音訊，頻寬約為 PCM 的 1/11。不支援 AAC 的用戶端仍使用 PCM。壓縮會增加約 40 至 50 毫秒延遲，預設關閉。";
@@ -75,7 +81,7 @@
 "Driver not installed" = "尚未安裝驅動程式";
 "Dutch" = "荷蘭文";
 "Edit" = "編輯";
-"Edit config.env directly…" = "直接編輯 config.env…";
+"Edit config.env Directly…" = "直接編輯 config.env…";
 "Enable a headless virtual display, detach the physical screen and turn on H.264 and the app switcher. Review Display and Media, then click Apply." = "預設會啟用虛擬顯示器、中斷本機螢幕，並開啟 H.264 和 App 切換浮層。請先檢查「顯示器」和「媒體」，再按「套用」。";
 "Enable both permissions in System Settings. The server will restart automatically." = "請在系統設定中開啟兩項權限。全部開啟後，服務會自動重新啟動。";
 "Enable macrdp Camera…" = "啟用 macrdp Camera…";
@@ -100,12 +106,12 @@
 "Install failed" = "安裝失敗";
 "Install macrdp Microphone…" = "安裝 macrdp Microphone…";
 "Install macrdp.app first, then run this again." = "請先安裝 macrdp.app，再試一次。";
-"Install smart-card handler…" = "安裝智慧卡驅動程式…";
+"Install Smart-Card Handler…" = "安裝智慧卡驅動程式…";
 "Installer not found" = "找不到安裝程式";
 "It no longer appears as an input device." = "它已從輸入裝置列表中移除。";
 "Italian" = "義大利文";
 "Keep Ctrl unmapped in these apps (e.g. editors with an embedded terminal, so Ctrl+C stays SIGINT). Standalone terminals are auto-excluded." = "在下列 App 中保留 Ctrl 原有功能。例如，在內建終端機的編輯器中，Ctrl+C 仍會傳送 SIGINT。獨立的終端機 App 會自動排除。";
-"Keep default trigger" = "保留預設設定";
+"Keep Default Trigger" = "保留預設設定";
 "Keep local screen on" = "保持本機螢幕開啟";
 "Keep macrdp.app and the controller in the same folder." = "請將 macrdp.app 和控制器放在同一個檔案夾。";
 "Keyboard" = "鍵盤";
@@ -123,7 +129,7 @@
 "Locking starts the screen saver about 25 s after you leave; it's only a real lock if “Require password after screen saver begins” is set to Immediately (Lock Screen settings). Automatic unlock types your account password into the lock screen — while it's unlocked, anyone at the Mac has your desktop." = "中斷連線約 25 秒後，Mac 會啟動螢幕保護程式。只有將「系統設定」>「鎖定畫面」中的「螢幕保護程式啟動或螢幕關閉後需要密碼」設為「立即」，Mac 才會在螢幕保護程式啟動時鎖定。自動解鎖會在鎖定畫面輸入你的帳號密碼。解鎖期間，任何人都可以直接操作這台 Mac。";
 "Login failed — check the account password" = "登入失敗，請檢查帳號密碼";
 "Make the remote display the main one while connected" = "連線期間將遠端螢幕設為主螢幕";
-"Measures round-trip time and bandwidth (a short burst at login, then small probes) and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network." = "登入時短暫測速，接著用少量資料測量往返延遲和頻寬，並將結果傳給 mstsc、Windows App 等用戶端。關閉後，即使網路順暢，用戶端仍可能提示網速過慢。";
+"Measures round-trip time with small probes and bandwidth from large pictures, and reports them to clients that show connection quality, such as mstsc and Windows App. Without it they can warn “Your network might be slow” on a fast network." = "用少量資料測量往返延遲，用較大的畫面更新測量頻寬，並將結果傳給 mstsc、Windows App 等用戶端。關閉後，即使網路順暢，用戶端仍可能提示網速過慢。";
 "Media" = "媒體";
 "Memory" = "記憶體";
 "Microphone" = "麥克風";
@@ -173,7 +179,7 @@
 "Re-enter Password…" = "重新輸入密碼…";
 "Recheck" = "重新檢查";
 "Redo" = "重做";
-"Refresh status" = "更新狀態";
+"Refresh Status" = "更新狀態";
 "Remap Ctrl → Cmd (copy/paste etc.)" = "將 Ctrl 對應至 Cmd（拷貝、貼上等）";
 "Remote sign-in uses your Mac account." = "遠端連線使用你的 Mac 帳號。";
 "Remove…" = "移除…";
@@ -207,8 +213,8 @@
 "Server stopped" = "服務已停止";
 "Serves a headless display at the resolution below instead of mirroring the physical panel — the local Mac screen stays free." = "在虛擬顯示器上顯示遠端桌面。下方的解析度決定初始大小，預設會依用戶端的解析度自動調整。";
 "Set Account Password…" = "設定帳號密碼…";
-"Set Up Remote Desktop preset" = "載入遠端桌面預設";
-"Set up macrdp" = "開始使用 macrdp";
+"Set Up Remote Desktop Preset" = "載入遠端桌面預設";
+"Set Up macrdp" = "開始使用 macrdp";
 "Set up remote desktop" = "設定遠端桌面";
 "Setup Guide…" = "開始使用…";
 "Share the desktop" = "向遠端裝置顯示桌面";
@@ -266,7 +272,7 @@
 "Update Password" = "更新密碼";
 "Update macrdp Microphone to use this." = "請先更新 macrdp Microphone。";
 "Update macrdp Microphone…" = "更新 macrdp Microphone…";
-"Update smart-card handler…" = "更新智慧卡驅動程式…";
+"Update Smart-Card Handler…" = "更新智慧卡驅動程式…";
 "Update the Mac login password in your Keychain." = "請更新鑰匙圈中的 Mac 登入密碼。";
 "Update the smart-card handler" = "更新智慧卡驅動程式";
 "Update…" = "更新…";
@@ -291,7 +297,7 @@
 "macOS needs your approval for the camera extension. In System Settings → Privacy & Security, find the system software message for your developer and click Allow. Reconnect the client with webcam redirection enabled." = "macOS 需要你允許相機延伸功能。請前往「系統設定 → 隱私權與安全性」，找到對應開發者的系統軟體訊息，按一下「允許」。請在用戶端開啟相機重新導向後重新連線。";
 "macrdp Camera enabled" = "已啟用 macrdp Camera";
 "macrdp Settings" = "macrdp 設定";
-"macrdp now uses a more private connection to the smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once." = "macrdp 現在以更能保護隱私的方式連接智慧卡驅動程式。請更新驅動程式以繼續使用重新導向的智慧卡。macOS 會要求一次管理者授權。";
+"This version of macrdp comes with an updated smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once." = "此版本的 macrdp 附帶了更新的智慧卡驅動程式。請更新驅動程式以繼續使用重新導向的智慧卡。macOS 會要求一次管理者授權。";
 "macrdp server app" = "macrdp 伺服器 App";
 "macrdp uses your Mac account to verify RDP sign-ins. To start in the background, it stores your password in your login Keychain on this Mac only." = "macrdp 使用你的 Mac 帳號驗證 RDP 登入。為了在背景啟動，密碼會儲存在登入鑰匙圈中，只保留在這部 Mac 上。";
 "macrdp will listen on all interfaces (0.0.0.0), so other devices on your network can connect. Access still requires TLS and your macOS account password — enable only on a network you trust." = "macrdp 會監聽所有網路介面（0.0.0.0），同一網路中的其他裝置都可嘗試連線。連線仍需 TLS 和你的 macOS 帳號密碼。請只在可信任的網路上開啟。";
@@ -308,3 +314,10 @@
 "1.0× (native size)" = "1.0×（原生大小）";
 "Cursor pointer scale" = "滑鼠指標縮放";
 "Raise this (e.g. 1.5× or 2.0×) to match your client’s display scale when a client upscales a fixed desktop resolution while drawing the pointer at 1:1 device pixels." = "當用戶端放大固定解析度桌面畫面卻以 1:1 實體像素繪製指標導致指標過小時，可配合用戶端顯示縮放倍率調高（例如 1.5× 或 2.0×）。";
+"The password in the password file is wrong" = "密碼檔案中的密碼不正確";
+"The password file can't be read" = "無法讀取密碼檔案";
+"The server reads the password from %@ (PASSWORD_FILE). RDP clients sign in with your Mac account." = "伺服器從 %@ (PASSWORD_FILE) 讀取密碼。RDP 用戶端使用你的 Mac 帳號登入。";
+"PASSWORD_FILE and USE_KEYCHAIN=1 are both set, so the server won't start. Set USE_KEYCHAIN=0 in config.env to use the file." = "PASSWORD_FILE 和 USE_KEYCHAIN=1 同時設定，伺服器不會啟動。要使用該檔案，請在 config.env 中設定 USE_KEYCHAIN=0。";
+"The server doesn't read the password from the Keychain (USE_KEYCHAIN=0)." = "伺服器不從鑰匙圈讀取密碼 (USE_KEYCHAIN=0)。";
+"Sharp text" = "清晰文字";
+"When the screen is still, text and interface details are sent again without compression, so they look crisp rather than slightly blurred. H.264 only; one-monitor sessions." = "螢幕靜止時，以無損方式重新傳送文字和介面細節，使其清晰而不模糊。僅限 H.264；僅限單一顯示器的工作階段。";

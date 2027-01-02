@@ -133,6 +133,24 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
                           #   secondary click). 0 disables the idle trigger; the
                           #   per-connection reset still applies. Independent of
                           #   --map-ctrl-to-cmd.
+MACRDP_TCP_DROP_SECS=10   # config TCP_DROP_SECS: drop an RDP connection after
+                          #   about this many seconds without hearing from the
+                          #   client (TCP keepalive, plus a limit on unacknowledged
+                          #   data, which can take a few seconds longer). Default:
+                          #   10 with --lock-on-disconnect (and the blanking mode
+                          #   it needs); off otherwise. macOS on its own can keep
+                          #   a dead connection for a minute or more after the
+                          #   network went away, and lock-on-disconnect waits for
+                          #   it. An outage longer than this ends the session, and
+                          #   not every client reconnects by itself. In a blanking
+                          #   mode the Mac's screen then shows the desktop until
+                          #   the client reconnects or the lock starts; with
+                          #   --detach-primary on macOS 26 the server also
+                          #   restarts (#168). Without lock-on-disconnect the
+                          #   shield stays up through such an outage, which is why
+                          #   it is off there. 0 = macOS's own timing;
+                          #   at most 3600. Applies to TCP connections, not the
+                          #   relay socket's.
 --no-client-resolution    # Don't adopt the resolution the client requests at
                           #   connect (the auto-adopt default). Auto-adopt
                           #   applies on the mirror-primary path when no
@@ -638,16 +656,63 @@ MACRDP_MODS_RESYNC_IDLE_MS=10000  # env-only: after this many ms with no input,
 --no-network-autodetect   # Don't report network characteristics to the client (on by
                           #   default; NETWORK_AUTODETECT=0 in config.env). By default
                           #   macrdp uses IronRDP's AutoDetectManager (MS-RDPBCGR 2.2.14
-                          #   auto-detect): a 256 KiB bandwidth burst and an RTT probe
-                          #   while the client logs in, then an RTT probe each second,
-                          #   bandwidth measurements over ordinary traffic, and a
-                          #   Network Characteristics Result at most once a second,
-                          #   e.g. for the Windows connection-quality dialog. Without
+                          #   auto-detect): an RTT probe each second once the session
+                          #   runs, bandwidth measured from the first large picture
+                          #   (and later large ones), and a Network Characteristics
+                          #   Result at most once a second, the first as soon as the
+                          #   client has answered, e.g. for the Windows
+                          #   connection-quality dialog. Until 0.19.5 a 256 KiB burst
+                          #   was also sent while the client logged in; it delayed the
+                          #   first picture and is now off (clintcan/IronRDP#13). Without
                           #   them mstsc and Windows App can warn "Your network might
                           #   be slow" on a fast LAN. Only clients that open the MCS
                           #   message channel take part (mstsc and Windows App do).
                           #   The old opt-in flag --network-autodetect is still
                           #   accepted and does nothing. Idea from #235.
+--config FILE             # Read every setting from a `key=value` file (the config.env
+                          #   the controller writes) instead of from flags; every other
+                          #   flag is then ignored. This is how the LaunchAgent starts
+                          #   the signed binary. Keys: packaging/config.env.example; an
+                          #   unknown key is logged as a warning.
+--keychain                # Read the password from the Keychain (service `macrdp`,
+                          #   account = the user) instead of prompting, so launchd can
+                          #   start macrdp. Config key USE_KEYCHAIN, on by default in
+                          #   config.env.
+--allow-sleep             # Don't run `caffeinate`: keep the Mac's normal sleep and
+                          #   auto-lock. Command line only.
+--alt-tab-switch          # Also take Option+Tab (Alt+Tab from the client) as the app
+                          #   switcher, beside Cmd+Tab; Option+Shift+Tab goes back. For
+                          #   clients that forward Alt+Tab but not Win+Tab (mstsc
+                          #   windowed). Off by default; ALT_TAB_SWITCH.
+--alt-backtick-switch     # Also take Option+` as the window cycle, beside Cmd+`. Off by
+                          #   default; ALT_BACKTICK_SWITCH.
+--alt-space-spotlight     # Also take Option+Space as Spotlight, beside Cmd+Space (a Mac
+                          #   client keeps Cmd+Space for itself). Off by default;
+                          #   ALT_SPACE_SPOTLIGHT.
+--app-switcher-hud        # Show an app-switcher panel during Cmd+Tab / Option+Tab, drawn
+                          #   by a small helper process. A Tab press then moves only the
+                          #   highlight, and the app switches on release. Off by
+                          #   default; APP_SWITCHER_HUD.
+--unminimize-on-switch    # Also restore minimized windows of the apps passed through
+                          #   while Cmd+Tab is held. The app you release on is restored
+                          #   either way. Off by default; UNMINIMIZE.
+--no-mute-on-minimize     # Keep sending sound while the client is minimized. By
+                          #   default it pauses, so mstsc doesn't play a backlog late
+                          #   when restored. Command line only.
+--h264-frames-in-flight N # H.264 frames in the encode/ship pipeline before capture
+                          #   skips to the latest frame (default 2). Lower: snappier
+                          #   under load, more skipped frames; 3-4 if video skips under
+                          #   heavy motion. Command line only.
+--keyframe-on-change      # Force an H.264 keyframe when much of the screen changes at
+                          #   once, and briefly after a click. Off by default: the
+                          #   periodic keyframe and --flush-frames already cover mstsc.
+                          #   Command line only, with its thresholds:
+                          #   --keyframe-change-pct (default 20, percent of the frame),
+                          #   --keyframe-click-pct (default 5, after a click) and
+                          #   --keyframe-click-window-ms (default 400).
+--verbose                 # Debug-level logs from macrdp, IronRDP and rustls, including
+                          #   lines that are filtered as noise otherwise. Command line
+                          #   only; RUST_LOG works too.
 ```
 
 Auth hardening (env-only, **on by default**). macrdp rate-limits and briefly
@@ -844,4 +909,5 @@ To see what a `config.env` actually resolves to, add a throwaway `#[cfg(test)]` 
 that calls `args_from_config(&path)` and prints the fields. One `cargo test` run
 settles it, which is faster than reading logs. `EXTRA_FLAGS` is appended after every
 dedicated key: an on/off flag there silently overrides its key, a duplicated valued flag
-stops startup, and `BITRATE` always wins (see packaging/README.md).
+takes the `EXTRA_FLAGS` value (before 0.19.3 it stopped startup), and `BITRATE` and
+`CURSOR_SCALE` always win (see packaging/README.md).

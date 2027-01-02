@@ -13,14 +13,29 @@ then delete; promote a parked item to *In flight* when work actually starts.
   so everything already shipped stays valid. The three provisioning profiles were regenerated for it
   (local copies `macrdpprov3`, `macrdpprovcontroller2`, `macrdpprovcameracontroller2`; use these for the
   `-usb` DMG), and a full signed build with them was checked (the USB-entitled server and the
-  controller launch). Still to see: the first notarized release with it. The new certificate lasts
-  13 months, not 5 years: renew in December 2027, and regenerate the profiles again then.
-- [ ] **1.0 gates** (`docs/production-readiness-roadmap.md`, "Road to 1.0"): (1) a couple of weeks
-  of only patch releases (v0.19.x) in real use; (2) the compatibility promise, drafted in
-  `docs/compatibility.md`, plus its "Before 1.0" list (warn on unknown `config.env` keys, a
-  deprecation mechanism); (3) a copy on the client no longer aborts a file paste in progress. Also
-  before 1.0: a 48 h soak of the release candidate (the last was v0.11.2), and ideally the two
-  advisories published.
+  controller launch). Notarized releases with it: v0.19.4, v0.19.5 and v0.19.6. The new certificate
+  lasts 13 months, not 5 years: renew in December 2027, and regenerate the profiles again then.
+- [x] **1.0 — released as v1.0.0 (2026-12-30).** The gates held: weeks of only patch releases
+  (v0.19.0 on 2026-12-16, patches through v0.19.6); the compatibility promise
+  (`docs/compatibility.md`) with its code prerequisites (#410/#412) and its lists checked against the
+  code (#444); the paste fix (#422). Merged for 1.0 after v0.19.6, each live-verified on the mini:
+  #433, #413, #440; also #439, #441, #442, #452, #463. The release candidate (main at 5e82abb, server
+  code unchanged since apart from `--help` texts) ran a 48 h soak on the mini: 49 h 47 m, one process
+  throughout, 0 panics, 0 errors, 15 warnings of known kinds, memory 22–123 MB with no growth.
+  Still pending from before: the CVE numbers for the three published advisories (if none by early
+  January, ask MITRE and give the GHSA as the existing advisory). Next: the post-1.0 drafts below
+  and the held outside PRs (#379, #435, #409, #415, #425, wakewon's).
+- [x] **1.0.1 — released (2026-12-31).** A security release: GHSA-g36r-c8rw-374p (UDP listener:
+  unauthenticated peers) and GHSA-j32f-wvfp-g73x (auto-unlock per-key lock check; smart-card reset,
+  bridge protocol 3), both found in internal testing on 2026-12-30; plus #459, #460, #461, #462,
+  #469, #472. Live-verified on the mini. Not live-tested: the smart-card reset itself (unit tests).
+- [x] **1.0.3 — released (2027-01-01).** A security release: GHSA-fqq4-j52r-g448 (fast user switching:
+  input and auto-unlock reached the account on the screen; reported by jed-smallwood). Plus #409 (antonmos),
+  #479 (#456), #480. Still open: antonmos #473, #474, #476. Follow-up from GHSA-fqq4: a background macrdp's
+  other cross-session effects (cursor warp home, the lock-on-disconnect screensaver, the virtual display).
+- [x] **1.0.2 — released (2026-12-31).** Contributor fixes: #415, #435 (antonmos), #477 (jed-smallwood,
+  the first Intel fix accepted), #391, #443 (wakewon). Still open from antonmos: #409 and #473 (waiting on
+  rebases), then #474 and #476.
 - [ ] **The 2026-12-16 mini freeze: follow-up.** Root cause likely, not proven: the server runs on the
   main thread and a synchronous call there never returned (WindowServer logged `universalaccessd`
   failing its pings from the session's connect; on the mini it fails them all day, with or without a
@@ -75,9 +90,16 @@ then delete; promote a parked item to *In flight* when work actually starts.
 - [ ] **Video stays blocky after a burst of congestion** (known issue in the v0.16/v0.17 notes): the
   adaptive bitrate can stay low for a while afterwards. Investigate from the mini's logs like the audio
   bug; on an all-wired setup a fixed bitrate avoids it. A live resize now restarts the controller at
-  the configured bitrate (2026-12-18), which also addresses a likely cause of mstsc's protocol errors
-  when its window moves between monitors (known-quirks, the 0xd06 note); the congestion case itself
-  is still open.
+  the configured bitrate (#411). That did not stop mstsc's protocol errors when its window moves
+  between monitors: the low bitrate was a symptom (known-quirks, the 0xd06 note).
+- [ ] **mstsc 0xd06 after moving between monitors: confirm the ClearCodec sequence fix.** The
+  refinement restarted its sequence number at 0 on every ResetGraphics (each live resize), against
+  MS-RDPEGFX 2.2.4.1 (known-quirks, the 0xd06 note). The fix runs on the mini since 2026-12-19
+  10:46 UTC with lossless text back on (the `LOSSLESS_TEXT=0` test is over; config backup
+  `config.env.before-pr419`): 13 resizes clean so far. Keep using it for a few days; a
+  `GfxEventDecodingW2S1PduFailed` in Event Viewer or a 0xd06 drop ~40 s after a move would mean
+  it isn't the whole story. For certainty, debug logging for the refinement shows each frame sent
+  after a resize. The controller has a switch for it now (Settings › Media › Sharp text).
 - [ ] **A library target (`src/lib.rs`) so other programs can embed macrdp** (capture, encoding,
   input, the auth guard), with the binary as one user of it. Not started.
 - [ ] **IronRDP:** #2663 (the RDPEUDP final ACK) awaits review. Upstream candidate: the public
@@ -184,6 +206,54 @@ then delete; promote a parked item to *In flight* when work actually starts.
   by rophy on #228). We pin 1.95, so CI is unaffected until then.
 
 ## Deferred — scoped, not started
+
+- [ ] **After 1.0, in this order (from a comparison with another macOS RDP server, 2026-12-27):**
+  *Status 2026-12-29, all drafts: 1 is #461; 2 is #464, in Settings › Connection rather than the
+  setup guide; 3 is #465; 4 has its design agreed in #467 (for 1.1); 5 not started. Also drafted:
+  the on-demand microphone (#453) as #466, Title Case (#436) as #462.*
+- [ ] **On-demand camera, after 1.0 (seen 2026-12-30).** With camera redirection on, the client streams
+  its camera for the whole session (its light stays on) even when no Mac app uses "macrdp Camera":
+  the device channel runs Activate → StartStreams at once, and the extension forwards whatever
+  arrives. Plan, as for the microphone (#466): the camera extension exposes how many apps watch its
+  output (a read-only custom property; the device's "running somewhere" can't be used, since
+  macrdp's own feed counts as running), macrdp polls it, and the camera code stops the client's
+  camera a few seconds after the last app stops and starts it again on the next (StopStreams /
+  StartStreams, or Deactivate / Activate if a client keeps its light on while merely activated:
+  to check live on mstsc and Windows App). Needs a camera-extension update (one approval, a
+  reboot per test round) and a small change in our own camera code in the IronRDP fork. Drafted
+  as #470 (stacked on #466) with clintcan/IronRDP#16; the live checks above are still to do.
+  1. **Mouse back/forward buttons.** IronRDP already advertises extended-mouse support and delivers
+     `MouseButton::X1`/`X2`, but `input.rs` handles only left, right and middle, so the client's back
+     and forward clicks go nowhere. Post them as macOS buttons 3 and 4 (other-mouse events with the
+     button number set). Small, macrdp-only; 1.0.x.
+  2. **The server certificate's fingerprint in the setup guide**, so a user can check the client's
+     first "unknown certificate" warning instead of clicking through it. Controller UI.
+  3. **Export Diagnostics** in the controller: one zip of the logs, `config.env` and versions, with
+     secrets removed and client addresses optionally masked, to attach to an issue.
+  4. **An RDP password separate from the Mac login password (opt-in, 1.1).** Today NLA checks the
+     Mac account password, so a leaked RDP password also opens the Mac, the Keychain and `sudo`, and
+     the stored secret is the login password. With a separate password (its own Keychain item) and
+     auto-unlock off, the login password needn't be stored at all; auto-unlock would keep needing it.
+     Changes the auth model, so opt-in in 1.x, possibly the default in 2.0.
+  5. **An address allowlist (opt-in), and a startup warning for public addresses.** The default
+     listen address is already loopback only (`127.0.0.1:3390`); this is for people who open it to the
+     LAN (`0.0.0.0`) and then forward the port. Accept only the local network and listed ranges (e.g.
+     Tailscale's 100.64.0.0/10, a ZeroTier network), applied to the relay socket's reported address too. Not a default: connecting over the internet on purpose
+     must keep working under the compatibility promise. Log a warning when a connection comes from a
+     public address while no allowlist is set.
+- [ ] **Title Case for buttons, menu items and window titles (#436).** Settings labels stay in sentence
+  case, as in System Settings. Not in Title Case today: "Add app…", "Clear list", "Refresh status",
+  "Edit config.env directly…", "Keep default trigger", "Set Up Remote Desktop preset", and the window
+  titles "Set up macrdp" and "Choose an app to keep Ctrl unmapped in". The English strings are also the
+  lookup keys of the translations, so the four tables change together. After 1.0.
+- [ ] **A slider in the ChatGPT app reverts over macrdp (#437).** Clicks, drags and the arrow keys all
+  revert it. #433 (mouse deltas, in 1.0) may fix the dragging; the reporter was asked to retest after
+  the next release, reporting each separately. The arrow keys suggest a second cause.
+- [ ] **CI: GitHub Actions updates.** harden-runner was pinned at v2.19.4 for months, past the fix for
+  its westus2 DNS bug (harden-runner#708, which dropped git and rustup in block mode); #439 moves it to
+  v2.24.0. v2.24.1 (2026-12-18) can follow once it has been out a couple of weeks. Worth considering:
+  a Dependabot config for the `github-actions` ecosystem only, so pinned actions get update PRs to
+  review.
 
 - [ ] **Pre-existing gaps found reviewing the 79e763a0 rebase (clintcan/IronRDP#3, 2026-11-21).** Not
   regressions; present on `macrdp` too. (a) After an in-place Deactivation-Reactivation (blank recovery), the

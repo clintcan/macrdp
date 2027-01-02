@@ -179,6 +179,8 @@ pub struct CameraFeed {
     queue: CmSimpleQueueRef,
     enqueued: u64,
     dropped_full: u64,
+    /// When to log the counts (see [`super::LogCadence`]).
+    log: super::LogCadence,
 }
 
 // SAFETY: only touched from the single decoder thread (the DVC device processor).
@@ -266,6 +268,7 @@ impl CameraFeed {
                 queue,
                 enqueued: 0,
                 dropped_full: 0,
+                log: super::LogCadence::default(),
             })
         }
     }
@@ -330,18 +333,22 @@ impl CameraFeed {
         }
     }
 
-    /// Log enqueue/drop counts every ~90 frames (~3 s at 30 fps) so the extension's
-    /// consumption is observable from the macrdp side (the extension's own os_log is
-    /// invisible under the CMIO role account). A low `dropped_full` means the
-    /// extension is draining the sink; a high one means it isn't.
-    fn log_stats_periodically(&self) {
+    /// Log enqueue/drop counts so the extension's consumption is observable from
+    /// the macrdp side (the extension's own os_log is invisible under the CMIO role
+    /// account): first at 90 frames, then once a minute at info, every ~90 frames
+    /// at debug. A low `dropped_full` means the extension is draining the sink; a
+    /// high one means it isn't.
+    fn log_stats_periodically(&mut self) {
         let total = self.enqueued + self.dropped_full;
-        if total > 0 && total.is_multiple_of(90) {
-            tracing::info!(
-                enqueued = self.enqueued,
-                dropped_full = self.dropped_full,
-                "camera Phase-3b: sink feed stats (low dropped_full = extension draining)"
-            );
+        if total == 0 || !total.is_multiple_of(90) {
+            return;
+        }
+        let (enqueued, dropped_full) = (self.enqueued, self.dropped_full);
+        let msg = "camera: sink feed stats (low dropped_full = extension draining)";
+        match self.log.next(std::time::Instant::now()) {
+            Some(super::LogLevel::Info) => tracing::info!(enqueued, dropped_full, "{msg}"),
+            Some(super::LogLevel::Debug) => tracing::debug!(enqueued, dropped_full, "{msg}"),
+            None => {}
         }
     }
 }

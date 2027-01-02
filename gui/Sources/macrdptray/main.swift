@@ -47,6 +47,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The tabbed Settings window (SettingsWindow.swift); nil while closed.
     var settingsWindowController: SettingsWindowController?
+    // Reopen the same model if the user closes Settings during a restart.
+    var pendingSettings: SettingsModel?
     var setupWindowController: SetupWindowController?
     var aboutWindowController: AboutWindowController?
     lazy var setupModel = SetupModel(controller: self)
@@ -138,11 +140,33 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// (nil when it isn't). Only meaningful while the server is running.
     func authStatus() -> String? {
         guard let text = try? String(contentsOf: authStatusURL, encoding: .utf8) else { return nil }
+        let fromFile: Bool
+        if case .file = passwordSource { fromFile = true } else { fromFile = false }
         switch text.split(separator: "\n").first.map(String.init) {
-        case "wrong-password": return L("The password in the Keychain is wrong")
-        case "no-password": return L("No password in the Keychain")
+        case "wrong-password":
+            return fromFile ? L("The password in the password file is wrong")
+                : L("The password in the Keychain is wrong")
+        case "no-password":
+            return fromFile ? L("The password file can't be read")
+                : L("No password in the Keychain")
         default: return nil
         }
+    }
+
+    /// Where the server reads its password, from the saved config.
+    var passwordSource: PasswordSource {
+        configPasswordSource(readConfig(), user: NSUserName())
+    }
+
+    /// The Keychain account the server reads (USERNAME, else this user).
+    var keychainAccount: String {
+        if case .keychain(let account) = passwordSource { return account }
+        return NSUserName()
+    }
+
+    var usesKeychain: Bool {
+        if case .keychain = passwordSource { return true }
+        return false
     }
 
     /// Most recent error worth surfacing (auth failure / port in use / panic).
@@ -181,7 +205,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let e = NSMenuItem(title: "⚠️ \(why)", action: nil, keyEquivalent: "")
             e.isEnabled = false
             menu.addItem(e)
-            menu.addItem(item(L("Re-enter Password…"), #selector(fixPassword)))
+            // A password file is the user's to fix; the server re-reads it.
+            if usesKeychain {
+                menu.addItem(item(L("Re-enter Password…"), #selector(fixPassword)))
+            }
         }
         menu.addItem(.separator())
 
@@ -196,8 +223,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(languageMenuItem())
         menu.addItem(.separator())
 
-        let running = st.pid != nil
-        if running {
+        if let pending = pendingSettings {
+            let title = pending.applyState == .saving ? L("Saving settings…") : L("Saved — restarting server…")
+            menu.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
+        } else if st.pid != nil {
             menu.addItem(item(L("Stop"), #selector(stop)))
             menu.addItem(item(L("Restart"), #selector(restart)))
         } else {
@@ -225,7 +254,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   L("Move macrdp.app and macrdp Controller to /Applications or ~/Applications, then click Start again."))
             return
         }
-        if !hasKeychainPassword() {
+        if usesKeychain && !hasKeychainPassword() {
             guard promptAndStorePassword() else { return } // user cancelled
         }
         ensureConfigExists()
@@ -280,7 +309,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             print("plist:      \(plistURL.path)")
             print("config:     \(configURL.path)")
             print("log:        \(logURL.path)")
-            print("password:   \(hasKeychainPassword() ? "set" : "MISSING")")
+            switch passwordSource {
+            case .keychain(let account):
+                print("password:   Keychain (\(account)): \(hasKeychainPassword() ? "set" : "MISSING")")
+            case .file(let path): print("password:   file \(path)")
+            case .conflict: print("password:   PASSWORD_FILE and USE_KEYCHAIN=1 both set; the server won't start")
+            case .other: print("password:   not from the Keychain or a file (USE_KEYCHAIN=0)")
+            }
             return 0
         }
         guard let serverApp = locateServerApp() else {
@@ -291,9 +326,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ensureConfigExists()
         loadAndStart(serverApp: serverApp)
         print("installed: \(plistURL.path) -> \(serverApp.path)")
-        if !hasKeychainPassword() {
+        if usesKeychain && !hasKeychainPassword() {
             print("note: Keychain password not set — store it with:")
-            print("  security add-generic-password -U -s macrdp -a \(NSUserName()) -w '<password>'")
+            print("  security add-generic-password -U -s macrdp -a \(keychainAccount) -w '<password>'")
         }
         return 0
     }
@@ -382,33 +417,33 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Keychain via the `security` CLI, so we write it the same way — keeping the
     /// item's access context as /usr/bin/security so no read-time prompt appears.
     func hasKeychainPassword() -> Bool {
-        run("/usr/bin/security", ["find-generic-password", "-s", "macrdp", "-a", NSUserName()]).code == 0
+        run("/usr/bin/security", ["find-generic-password", "-s", "macrdp", "-a", keychainAccount]).code == 0
     }
 
     @discardableResult
     func promptAndStorePassword() -> Bool {
+        let account = keychainAccount
         let a = NSAlert()
         a.messageText = L("Enter your macOS account password")
         a.informativeText = L("macrdp uses your Mac account to verify RDP sign-ins. To start in the background, it stores your password in your login Keychain on this Mac only.")
         a.addButton(withTitle: L("Save"))
         a.addButton(withTitle: L("Cancel"))
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-        field.placeholderString = L("Account password for %@", NSUserName())
+        field.placeholderString = L("Account password for %@", account)
         a.accessoryView = field
         a.window.initialFirstResponder = field
         NSApp.activate(ignoringOtherApps: true)
         guard a.runModal() == .alertFirstButtonReturn, !field.stringValue.isEmpty else { return false }
         // Check it before saving (#266): a mistyped password stored here used to
         // send the server into a restart loop of failed logins.
-        if verifyAccountPassword(field.stringValue) == false {
+        if verifyAccountPassword(field.stringValue, account: account) == false {
             alert(style: .warning, L("That password isn't right"),
-                  L("The password doesn't match the macOS account %@. Nothing was saved. Try again.", NSUserName()))
+                  L("The password doesn't match the macOS account %@. Nothing was saved. Try again.", account))
             return promptAndStorePassword()
         }
-        let r = run("/usr/bin/security",
-                    ["add-generic-password", "-U", "-s", "macrdp", "-a", NSUserName(),
-                     "-w", field.stringValue])
-        if r.code != 0 {
+        // Through stdin, never the arguments: every account can read another
+        // user's process arguments with `ps` (GHSA-w8w5-9q5x-4v5p).
+        if !storeKeychainPassword(service: "macrdp", account: account, password: field.stringValue) {
             alert(style: .critical, L("Couldn't save password"), L("Keychain returned an error."))
             return false
         }
@@ -429,10 +464,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// command line, so it never shows in `ps`). true / false when the account
     /// answered; nil when it couldn't be checked, in which case the caller saves
     /// it anyway and the server's own check decides.
-    func verifyAccountPassword(_ password: String) -> Bool? {
+    func verifyAccountPassword(_ password: String, account: String) -> Bool? {
         do {
             let node = try ODNode(session: ODSession.default(), type: ODNodeType(kODNodeTypeAuthentication))
-            let record = try node.record(withRecordType: kODRecordTypeUsers, name: NSUserName(), attributes: nil)
+            let record = try node.record(withRecordType: kODRecordTypeUsers, name: account, attributes: nil)
             try record.verifyPassword(password)
             return true
         } catch let e as NSError where e.domain == ODFrameworkErrorDomain && e.code == Int(kODErrorCredentialsInvalid.rawValue) {
@@ -512,7 +547,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         a.addButton(withTitle: L("Install"))
         a.addButton(withTitle: L("Cancel"))
         let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
-        popup.addItem(withTitle: L("Keep default trigger"))
+        popup.addItem(withTitle: L("Keep Default Trigger"))
         for d in devices { popup.addItem(withTitle: "\(d.label)  —  \(d.vid):\(d.pid)") }
         a.accessoryView = popup
         a.window.initialFirstResponder = popup
@@ -592,8 +627,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Whether the handler is installed, and whether it speaks an older bridge
-    /// protocol than the one macrdp.app bundles. An outdated handler can't reach
-    /// macrdp at all, so smart cards silently stop working until it's updated.
+    /// protocol than the one macrdp.app bundles. A protocol-1 handler can't reach
+    /// macrdp at all; a protocol-2 one does, but sends a reset as a power-on, so
+    /// the client's card keeps a verified PIN.
     func smartcardHandlerStatus() -> SmartcardHandlerStatus {
         guard let installed = ifdBridgeProtocol(at: Self.ifdInstalledPath) else { return .notInstalled }
         let bundled = locateServerApp()
@@ -605,11 +641,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// At launch: if smart-card redirection is on but the installed handler is
     /// too old to reach this macrdp, say so once and offer to update it.
     func offerSmartcardHandlerUpdateIfNeeded() {
-        guard readConfig()["ENABLE_SMARTCARD_REDIRECTION"] == "1",
+        guard parseConfigBool(readConfig()["ENABLE_SMARTCARD_REDIRECTION"] ?? "") == true,
               smartcardHandlerStatus() == .updateRequired else { return }
         let a = NSAlert()
         a.messageText = L("Update the smart-card handler")
-        a.informativeText = L("macrdp now uses a more private connection to the smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once.")
+        a.informativeText = L("This version of macrdp comes with an updated smart-card driver. Update the driver to keep using redirected cards. macOS will ask for administrator approval once.")
         a.addButton(withTitle: L("Update…"))
         a.addButton(withTitle: L("Later"))
         NSApp.activate(ignoringOtherApps: true)
@@ -819,39 +855,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func readConfig() -> [String: String] {
         guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return [:] }
-        var d: [String: String] = [:]
-        for raw in text.split(separator: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("#") { continue }
-            guard let eq = line.firstIndex(of: "=") else { continue }
-            let k = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
-            var v = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
-            v = v.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            d[k] = v
-        }
-        return d
-    }
-
-    func writeConfig(key: String, value: String) {
-        let value = configSafeValue(value)
-        ensureConfigExists()
-        guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return }
-        var lines = text.components(separatedBy: "\n")
-        var found = false
-        for (i, raw) in lines.enumerated() {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("#") { continue }
-            guard let eq = line.firstIndex(of: "=") else { continue }
-            let k = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
-            if k == key { lines[i] = "\(key)=\(value)"; found = true; break }
-        }
-        if !found { lines.append("\(key)=\(value)") }
-        // Always end with exactly one trailing newline — a config file with no
-        // final newline makes a downstream append concatenate onto the last
-        // key (which silently corrupted VD_HEIGHT + a new key once).
-        let body = lines.joined(separator: "\n")
-        let out = body.hasSuffix("\n") ? body : body + "\n"
-        try? out.write(to: configURL, atomically: true, encoding: .utf8)
+        return parseConfigText(text)
     }
 
     func ensureConfigExists() {

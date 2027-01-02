@@ -18,18 +18,18 @@ pub use macos::{
     gather_after_monitor_change, is_hidpi_virtual_display, layout, mirror_stranded_panel,
     online_display, online_display_ids, restore_unmirrored, right_edge_excluding,
     run_arrange_helper, run_mirror_helper, run_select_mode_helper, screen_is_locked,
-    shield_keeps_physical_main, take_detach_reenable_failed, unmirrored_ago, wait_until_unmirrored,
-    CapturedPrimary, DetachedPrimary, PrimaryOverride, ShieldedPrimary, VirtualDisplay,
-    ARRANGE_ARG, FOR_SESSION_ARG, MIRROR_ARG, SELECT_MODE_ARG,
+    session_on_console, shield_keeps_physical_main, take_detach_reenable_failed, unmirrored_ago,
+    wait_until_unmirrored, CapturedPrimary, DetachedPrimary, PrimaryOverride, ShieldedPrimary,
+    VirtualDisplay, ARRANGE_ARG, FOR_SESSION_ARG, MIRROR_ARG, SELECT_MODE_ARG,
 };
 
 #[cfg(not(target_os = "macos"))]
 pub use stub::{
     arrange_displays, arrange_displays_for_session, gather_after_monitor_change,
     is_hidpi_virtual_display, layout, mirror_stranded_panel, online_display_ids,
-    restore_unmirrored, right_edge_excluding, screen_is_locked, shield_keeps_physical_main,
-    take_detach_reenable_failed, unmirrored_ago, wait_until_unmirrored, CapturedPrimary,
-    DetachedPrimary, PrimaryOverride, ShieldedPrimary, VirtualDisplay,
+    restore_unmirrored, right_edge_excluding, screen_is_locked, session_on_console,
+    shield_keeps_physical_main, take_detach_reenable_failed, unmirrored_ago, wait_until_unmirrored,
+    CapturedPrimary, DetachedPrimary, PrimaryOverride, ShieldedPrimary, VirtualDisplay,
 };
 
 /// What [`VirtualDisplay::unmirror`] found.
@@ -147,6 +147,15 @@ fn can_remirror(
         return Err("that display mirrors the virtual display now");
     }
     Ok(())
+}
+
+/// Whether a display at `now` points would look wrong on a screen meant for
+/// `configured`: less than half its area (a phone's session, everything huge)
+/// or more than twice (tiny).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn far_from_size(now: (f64, f64), configured: (f64, f64)) -> bool {
+    let ratio = (now.0 * now.1) / (configured.0 * configured.1);
+    !(0.5..=2.0).contains(&ratio)
 }
 
 /// When the virtual display runs HiDPI (`--virtual-display-hidpi`).
@@ -862,6 +871,12 @@ mod macos {
         private_api::screen_is_locked()
     }
 
+    /// Whether macrdp's login session is the one on the Mac's screen; `None`
+    /// when that can't be read. See `private_api::session_on_console`.
+    pub fn session_on_console() -> Option<bool> {
+        private_api::session_on_console()
+    }
+
     /// Bring `pid` to the front without making it open a window (a
     /// windowless Finder). See `private_api::activate_without_windows`.
     pub fn activate_without_windows(pid: libc::pid_t) -> bool {
@@ -894,6 +909,13 @@ mod macos {
     /// Every online display's id (an empty list if the query fails).
     pub fn online_display_ids() -> Vec<u32> {
         online_displays().unwrap_or_default()
+    }
+
+    /// Whether some other online display is a hardware mirror of `id`.
+    pub fn is_mirrored_onto(id: u32) -> bool {
+        online_display_ids()
+            .into_iter()
+            .any(|d| d != id && CGDisplay::new(d).mirrors_display() == id)
     }
 
     /// The right edge (global points) of the online displays not in
@@ -1551,6 +1573,38 @@ mod macos {
                 self.mode_px = (0, 0);
             }
             Some(id)
+        }
+
+        /// Puts the display back at `width`x`height` pixels and `ui_scale`
+        /// (its configured size) when another display mirrors it and the last
+        /// client left it at a very different size, so the Mac's own screen
+        /// isn't unreadable while no one is connected. On a MacBook with no external display the built-in panel
+        /// mirrors the virtual display between sessions, at whatever size the
+        /// last session left it (seen live 2026-12-18: 952x510 points after an
+        /// iPhone client, lock screen included). Returns whether it re-moded.
+        /// The next connection re-modes for its client as usual. That costs a
+        /// returning client 2-3 s before its first frame (0.2-0.3 s without a
+        /// re-mode, measured over 86 connections), so a size near the
+        /// configured one is kept.
+        pub fn restore_idle_size(
+            &mut self,
+            width: u32,
+            height: u32,
+            ui_scale: u32,
+        ) -> Result<bool> {
+            if !is_mirrored_onto(self.display_id) {
+                return Ok(false);
+            }
+            let ui_scale = if self.hidpi { ui_scale.max(1) } else { 1 };
+            let configured_pts = (
+                f64::from(width) / f64::from(ui_scale),
+                f64::from(height) / f64::from(ui_scale),
+            );
+            if !super::far_from_size(self.size_pts, configured_pts) {
+                return Ok(false);
+            }
+            self.resize(width, height, ui_scale)?;
+            Ok(true)
         }
 
         /// The framebuffer size in pixels: the session size last applied, else
@@ -3486,6 +3540,11 @@ mod stub {
         Some(false)
     }
 
+    /// No fast user switching off macOS: the one session is the console's.
+    pub fn session_on_console() -> Option<bool> {
+        Some(true)
+    }
+
     /// No virtual display off macOS.
     pub fn is_hidpi_virtual_display(_display_id: u32) -> bool {
         false
@@ -3557,6 +3616,9 @@ mod stub {
         }
         pub fn resize(&mut self, _width: u32, _height: u32, _ui_scale: u32) -> Result<()> {
             Err(anyhow!("virtual display is macOS-only"))
+        }
+        pub fn restore_idle_size(&mut self, _w: u32, _h: u32, _ui_scale: u32) -> Result<bool> {
+            Ok(false)
         }
         pub fn reanchor_as_main(&mut self) -> Result<bool> {
             Err(anyhow!("virtual display is macOS-only"))
@@ -4334,5 +4396,18 @@ mod tests {
     #[test]
     fn the_mirror_is_not_put_back_against_the_shields() {
         assert!(can_remirror(22, 1, 22, &[1, 22]).is_err());
+    }
+
+    /// The Mac's own screen goes back to its configured size after a phone,
+    /// not after a client near that size, whose reconnect would then be slow.
+    #[test]
+    fn only_a_very_different_size_is_restored() {
+        let configured = (1728.0, 1084.0);
+        // Seen live 2026-12-18 after an iPhone client.
+        assert!(far_from_size((952.0, 510.0), configured));
+        assert!(far_from_size((3440.0, 1440.0), configured));
+        assert!(!far_from_size(configured, configured));
+        assert!(!far_from_size((1512.0, 949.0), configured));
+        assert!(!far_from_size((1920.0, 1080.0), configured));
     }
 }
