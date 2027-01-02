@@ -19,6 +19,12 @@
 //! `--shield-primary` both restores then make the panel mirror the virtual
 //! display, its usual state between sessions.
 //!
+//! A monitor plugged in during a session can also move the virtual display, when
+//! macOS has a layout saved with that monitor as the main screen. The windows
+//! stay where they were, now on the monitor. Where the Mac's screens are hidden
+//! (`--shield-primary`, `--capture-primary`) nobody can see them there, so the
+//! watch brings them back.
+//!
 //! [`spawn_shield_watch`] is the other half for `--shield-primary`: a panel that
 //! comes back as a mirror of the virtual display shows the session, unlocked,
 //! until it is separated and covered.
@@ -30,7 +36,7 @@ use std::time::{Duration, Instant};
 use tracing::warn;
 
 use crate::capture::SessionTracker;
-use crate::virtual_display::{self, ShieldedPrimary, Unmirror, VirtualDisplay};
+use crate::virtual_display::{self, Layout, ShieldedPrimary, Unmirror, VirtualDisplay};
 
 const TICK: Duration = Duration::from_secs(1);
 
@@ -87,6 +93,17 @@ fn check(vd: &Mutex<VirtualDisplay>) -> bool {
     display.finish_unmirror() != Unmirror::StillMirrored
 }
 
+/// Brings the windows back if a monitor made macOS move the virtual display
+/// since `before`. Returns the layout now.
+fn gather_if_moved(vd: &Mutex<VirtualDisplay>, before: Option<Layout>) -> Layout {
+    let id = lock(vd).display_id();
+    let now = virtual_display::layout(id);
+    if before.is_some_and(|before| now.left_windows_behind(&before)) {
+        virtual_display::gather_after_monitor_change(id);
+    }
+    now
+}
+
 /// Whether the built-in panel should mirror the virtual display while no
 /// client is connected (`--shield-primary` keeping the panel visible).
 static MIRROR_PANEL: AtomicBool = AtomicBool::new(false);
@@ -118,20 +135,28 @@ fn restore_now(vd: &Mutex<VirtualDisplay>, tracker: &SessionTracker, unmirrored:
     MIRROR_PANEL.load(Ordering::SeqCst) && virtual_display::mirror_stranded_panel(vd.display_id())
 }
 
-/// Starts the watch. Call once, from inside the tokio runtime.
-pub fn spawn(vd: Arc<Mutex<VirtualDisplay>>, tracker: SessionTracker, mirror_panel: bool) {
+/// Starts the watch. `screens_hidden`: the Mac's own screens are blacked out
+/// during a session. Call once, from inside the tokio runtime.
+pub fn spawn(
+    vd: Arc<Mutex<VirtualDisplay>>,
+    tracker: SessionTracker,
+    mirror_panel: bool,
+    screens_hidden: bool,
+) {
     MIRROR_PANEL.store(mirror_panel, Ordering::SeqCst);
     tokio::spawn(async move {
         let mut last_used = Instant::now();
         let mut backoff = Duration::ZERO;
         let mut next_check = Instant::now();
         let mut was_used = false;
+        let mut seen: Option<Layout> = None;
         loop {
             tokio::time::sleep(TICK).await;
             let vd = Arc::clone(&vd);
             if tracker.in_use() {
                 if !was_used {
                     (was_used, backoff, next_check) = (true, Duration::ZERO, Instant::now());
+                    seen = None;
                 }
                 last_used = Instant::now();
                 // Still connecting: capture start un-mirrors for itself.
@@ -139,10 +164,23 @@ pub fn spawn(vd: Arc<Mutex<VirtualDisplay>>, tracker: SessionTracker, mirror_pan
                     continue;
                 }
                 // Display calls block; keep them off the runtime's workers.
-                let free = tokio::task::spawn_blocking(move || check(&vd)).await;
-                if let Err(e) = &free {
-                    warn!(error = ?e, "the un-mirror check panicked");
-                }
+                let before = seen.take();
+                let checked = tokio::task::spawn_blocking(move || {
+                    let free = check(&vd);
+                    let layout = screens_hidden.then(|| gather_if_moved(&vd, before));
+                    (free, layout)
+                })
+                .await;
+                let free = match checked {
+                    Ok((free, layout)) => {
+                        seen = layout;
+                        Ok(free)
+                    }
+                    Err(e) => {
+                        warn!(error = ?e, "the un-mirror check panicked");
+                        Err(e)
+                    }
+                };
                 backoff = match free {
                     Ok(true) => Duration::ZERO,
                     _ => next_backoff(backoff),

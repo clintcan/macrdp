@@ -4314,6 +4314,7 @@ async fn async_main() -> Result<()> {
             Arc::clone(vd),
             session_tracker.clone(),
             args.shield_primary && virtual_display::shield_keeps_physical_main(),
+            args.shield_primary || args.capture_primary,
         );
         if args.shield_primary {
             mirror_watch::spawn_shield_watch(shielded_primary.clone());

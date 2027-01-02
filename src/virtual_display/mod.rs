@@ -15,21 +15,21 @@ mod private_api;
 #[cfg(target_os = "macos")]
 pub use macos::{
     activate_without_windows, arrange_displays, arrange_displays_for_session,
-    is_hidpi_virtual_display, mirror_stranded_panel, online_display, online_display_ids,
-    restore_unmirrored, right_edge_excluding, run_arrange_helper, run_mirror_helper,
-    run_select_mode_helper, screen_is_locked, session_on_console, shield_keeps_physical_main,
-    take_detach_reenable_failed, unmirrored_ago, wait_until_unmirrored, CapturedPrimary,
-    DetachedPrimary, PrimaryOverride, ShieldedPrimary, VirtualDisplay, ARRANGE_ARG,
-    FOR_SESSION_ARG, MIRROR_ARG, SELECT_MODE_ARG,
+    gather_after_monitor_change, is_hidpi_virtual_display, layout, mirror_stranded_panel,
+    online_display, online_display_ids, restore_unmirrored, right_edge_excluding,
+    run_arrange_helper, run_mirror_helper, run_select_mode_helper, screen_is_locked,
+    session_on_console, shield_keeps_physical_main, take_detach_reenable_failed, unmirrored_ago,
+    wait_until_unmirrored, CapturedPrimary, DetachedPrimary, PrimaryOverride, ShieldedPrimary,
+    VirtualDisplay, ARRANGE_ARG, FOR_SESSION_ARG, MIRROR_ARG, SELECT_MODE_ARG,
 };
 
 #[cfg(not(target_os = "macos"))]
 pub use stub::{
-    arrange_displays, arrange_displays_for_session, is_hidpi_virtual_display,
-    mirror_stranded_panel, online_display_ids, restore_unmirrored, right_edge_excluding,
-    screen_is_locked, session_on_console, shield_keeps_physical_main, take_detach_reenable_failed,
-    unmirrored_ago, wait_until_unmirrored, CapturedPrimary, DetachedPrimary, PrimaryOverride,
-    ShieldedPrimary, VirtualDisplay,
+    arrange_displays, arrange_displays_for_session, gather_after_monitor_change,
+    is_hidpi_virtual_display, layout, mirror_stranded_panel, online_display_ids,
+    restore_unmirrored, right_edge_excluding, screen_is_locked, session_on_console,
+    shield_keeps_physical_main, take_detach_reenable_failed, unmirrored_ago, wait_until_unmirrored,
+    CapturedPrimary, DetachedPrimary, PrimaryOverride, ShieldedPrimary, VirtualDisplay,
 };
 
 /// What [`VirtualDisplay::unmirror`] found.
@@ -426,6 +426,34 @@ pub fn aside_origins(vd_width: i32, panels: &[(u32, i32, i32)]) -> Vec<(u32, i32
         .collect()
 }
 
+/// Where the virtual display goes when the panels `moved` are put aside: (0, 0),
+/// as main, unless another screen is main (`main`), which stays so. That is a
+/// monitor the user has as the main screen; `at` is where the display is now.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn aside_anchor(vd: u32, main: u32, moved: &[u32], at: (i32, i32)) -> (i32, i32) {
+    if main == vd || moved.contains(&main) {
+        (0, 0)
+    } else {
+        at
+    }
+}
+
+/// The online displays, in order, and where the virtual display is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    pub displays: Vec<u32>,
+    pub vd_origin: (i32, i32),
+}
+
+impl Layout {
+    /// Whether a monitor plugged in or unplugged since `before` made macOS move
+    /// the virtual display. Windows can keep their coordinates, and are then on
+    /// another screen. Its being moved alone isn't enough: macrdp does that too.
+    pub fn left_windows_behind(&self, before: &Layout) -> bool {
+        self.displays != before.displays && self.vd_origin != before.vd_origin
+    }
+}
+
 /// Old virtual display ids and the ids WindowServer re-registered them under.
 static ID_REMAP: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
 
@@ -575,7 +603,9 @@ mod macos {
     }
 
     /// Moves `physicals` back to where `aside_origins` puts them for the
-    /// virtual display's CURRENT width, with the virtual display at (0,0).
+    /// virtual display's CURRENT width, with the virtual display at (0,0), or
+    /// where it is when a monitor of the user's is main (`aside_anchor`). One
+    /// that mirrors another screen has no place of its own and is left alone.
     /// For a live re-mode: install placed the panels for the width at connect,
     /// and a client that shrinks the virtual display below a centred panel's
     /// width would leave that panel covering both top corners (or beside the
@@ -583,6 +613,11 @@ mod macos {
     /// with every display already in place it opens no transaction, since a
     /// reconfiguration resets the capture-primary gamma blanking.
     pub(super) fn reposition_physicals_aside(vd: u32, physicals: &[u32]) -> Result<bool> {
+        let physicals: Vec<u32> = physicals
+            .iter()
+            .copied()
+            .filter(|&id| CGDisplay::new(id).mirrors_display() == 0)
+            .collect();
         if physicals.is_empty() {
             return Ok(false);
         }
@@ -595,11 +630,17 @@ mod macos {
                 (id, s.width.round() as i32, s.height.round() as i32)
             })
             .collect();
-        let want = super::aside_origins(vd_bounds.size.width.round() as i32, &sizes);
-        let vd_in_place = (
+        let vd_at = (
             vd_bounds.origin.x.round() as i32,
             vd_bounds.origin.y.round() as i32,
-        ) == (0, 0);
+        );
+        let anchor = super::aside_anchor(vd, CGDisplay::main().id, &physicals, vd_at);
+        let want: Vec<(u32, i32, i32)> =
+            super::aside_origins(vd_bounds.size.width.round() as i32, &sizes)
+                .into_iter()
+                .map(|(id, x, y)| (id, anchor.0 + x, anchor.1 + y))
+                .collect();
+        let vd_in_place = vd_at == anchor;
         let panels_in_place = want.iter().all(|&(id, x, y)| {
             let o = CGDisplay::new(id).bounds().origin;
             (o.x.round() as i32, o.y.round() as i32) == (x, y)
@@ -614,7 +655,7 @@ mod macos {
         // worked (system_profiler showed the new mode) looked failed to it.
         // For the session, like the install transactions it re-runs: an
         // app-scoped one would end with the helper.
-        let mut origins = vec![(vd, 0, 0)];
+        let mut origins = vec![(vd, anchor.0, anchor.1)];
         origins.extend(want);
         arrange_displays_for_session(&origins)
             .context("re-placing the hidden panels for the new width")?;
@@ -2761,6 +2802,28 @@ mod macos {
             .collect()
     }
 
+    /// The current [`Layout`](super::Layout), for the virtual display `vd`.
+    pub fn layout(vd: u32) -> super::Layout {
+        let mut displays = online_display_ids();
+        displays.sort_unstable();
+        let o = CGDisplay::new(vd).bounds().origin;
+        super::Layout {
+            displays,
+            vd_origin: (o.x.round() as i32, o.y.round() as i32),
+        }
+    }
+
+    /// Brings windows back onto the virtual display after a monitor plugged in
+    /// or unplugged during a session made macOS move it.
+    pub fn gather_after_monitor_change(vd: u32) {
+        tracing::info!(
+            display_id = vd,
+            "a monitor was plugged in or unplugged and macOS moved the virtual display; \
+             bringing the windows back to it"
+        );
+        gather_after_displace(vd);
+    }
+
     /// Pulls windows that went aside with a displaced panel back onto the
     /// virtual display, off-thread. Two sweeps: the WindowServer's relayout
     /// after the displace can trail the first.
@@ -2775,7 +2838,7 @@ mod macos {
                     first,
                     second,
                     display_id = vd,
-                    "gathered windows onto the vd after displacing the shielded panel"
+                    "gathered windows onto the vd after the displays moved"
                 );
             }
         });
@@ -2922,6 +2985,15 @@ mod macos {
                          those so the desktop is covered"
                     );
                     targets = mirrored.into_iter().map(|id| (id, (0, 0))).collect();
+                }
+            }
+            // With a monitor active, the built-in panel can still mirror the vd
+            // and so show the session. Until 2026-12-30 only the late cover
+            // got to it, about 3 s after connecting. The origin is unknowable,
+            // as above.
+            for id in mirroring(virtual_display_id) {
+                if !targets.iter().any(|(known, _)| *known == id) {
+                    targets.push((id, (0, 0)));
                 }
             }
             // If STILL empty after the online-display fallback above, there is
@@ -3433,6 +3505,15 @@ mod stub {
         false
     }
 
+    pub fn layout(_vd: u32) -> super::Layout {
+        super::Layout {
+            displays: Vec::new(),
+            vd_origin: (0, 0),
+        }
+    }
+
+    pub fn gather_after_monitor_change(_vd: u32) {}
+
     pub fn shield_keeps_physical_main() -> bool {
         true
     }
@@ -3603,6 +3684,32 @@ mod stub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_monitor_the_user_made_main_stays_main() {
+        // The virtual display (54) to the right of a main monitor (2), the
+        // built-in panel (1) moved aside.
+        assert_eq!(aside_anchor(54, 2, &[1], (1600, 0)), (1600, 0));
+        // The virtual display main, or the panel being moved: as before.
+        assert_eq!(aside_anchor(54, 54, &[1], (0, 0)), (0, 0));
+        assert_eq!(aside_anchor(54, 1, &[1], (1440, 0)), (0, 0));
+    }
+
+    #[test]
+    fn windows_are_brought_back_when_a_monitor_moves_the_virtual_display() {
+        let layout = |displays: &[u32], vd_origin| Layout {
+            displays: displays.to_vec(),
+            vd_origin,
+        };
+        let before = layout(&[1, 54], (0, 0));
+        // Plugged in, and macOS had it saved as the main screen (2026-12-30).
+        assert!(layout(&[1, 2, 54], (1600, 0)).left_windows_behind(&before));
+        // Plugged in beside the virtual display, which stayed where it was.
+        assert!(!layout(&[1, 2, 54], (0, 0)).left_windows_behind(&before));
+        // macrdp's own move.
+        assert!(!layout(&[1, 54], (144, 0)).left_windows_behind(&before));
+        assert!(!before.left_windows_behind(&before));
+    }
 
     #[test]
     fn only_screens_mirroring_the_virtual_display_need_separating() {
