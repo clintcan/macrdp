@@ -62,7 +62,7 @@ Known limits, documented and outside the threat model:
   reads it as a system account. See "The feature-gated helper channels…" in
   [docs/macos-gotchas.md](docs/macos-gotchas.md).
 - **Settings documented as unsafe:** `--skip-auth`, a password passed with `--password` (visible
-  in `ps`), or exposing the server directly to the internet. macrdp is meant for a trusted LAN or
+  in `ps` to every account on the Mac), or exposing the server directly to the internet. macrdp is meant for a trusted LAN or
   a VPN; see [Production readiness](README.md#production-readiness).
 - **macOS behaviour macrdp can't change:** for example, the Mac can't be locked while
   `--capture-primary` is engaged (use `--shield-primary`), and protected content (DRM video,

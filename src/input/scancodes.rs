@@ -146,6 +146,7 @@ const fn build_scancode_extended() -> [u16; 256] {
     t[0x1C] = 0x4C; // numpad Enter → kVK_ANSI_KeypadEnter
     t[0x1D] = 0x3E; // right Ctrl → kVK_RightControl
     t[0x35] = 0x4B; // numpad / → kVK_ANSI_KeypadDivide
+    t[0x37] = 0x69; // Print Screen → kVK_F13, as macOS maps a PC keyboard's (#458)
     t[0x38] = 0x3D; // right Alt (Option) → kVK_RightOption
     t[0x47] = 0x73; // Home → kVK_Home
     t[0x48] = 0x7E; // Up arrow
@@ -187,13 +188,16 @@ pub(crate) fn keypad_navigation_vk(scancode: u8) -> Option<u16> {
 
 /// True for any macOS vk that hardware would mark with
 /// `CGEventFlagNumericPad` — keypad digits, operators, decimal,
-/// Enter, Clear. The cluster sits in the kVK_ANSI_Keypad* range
-/// 0x41..=0x5C with two gaps (0x46, 0x48) where macOS reserves
-/// no usage; we just exclude those.
+/// Enter, Clear, and the four arrow keys (Apple: `numericPad` is "also set
+/// if any of the arrow keys are pressed"). The keypad sits in the
+/// kVK_ANSI_Keypad* range 0x41..=0x5C with two gaps (0x46, 0x48) where macOS
+/// reserves no usage; we just exclude those.
 pub(crate) fn is_numeric_pad_vk(vk: u16) -> bool {
     matches!(
         vk,
-        0x41 | 0x43
+        0x7B..=0x7E // arrows
+            | 0x41
+            | 0x43
             | 0x45
             | 0x47
             | 0x4B
@@ -213,9 +217,44 @@ pub(crate) fn is_numeric_pad_vk(vk: u16) -> bool {
     )
 }
 
+/// True for any macOS vk that hardware marks with `CGEventFlagSecondaryFn`:
+/// the F-keys and the navigation keys (Help, Forward Delete, Home, End,
+/// Page Up, Page Down and the arrows), as `NSEvent.ModifierFlags.function`
+/// describes. A real keyboard sets it on these keys whether or not Fn is held.
+pub(crate) fn is_function_key_vk(vk: u16) -> bool {
+    matches!(
+        vk,
+        // F1-F20
+        0x7A | 0x78 | 0x63 | 0x76 | 0x60 | 0x61 | 0x62 | 0x64 | 0x65 | 0x6D
+            | 0x67 | 0x6F | 0x69 | 0x6B | 0x71 | 0x6A | 0x40 | 0x4F | 0x50 | 0x5A
+            // Help, Home, Page Up, Forward Delete, End, Page Down
+            | 0x72 | 0x73 | 0x74 | 0x75 | 0x77 | 0x79
+            // arrows
+            | 0x7B..=0x7E
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_carry_the_flags_a_mac_keyboard_gives_them() {
+        // Arrows: numeric pad and Fn, as on hardware.
+        for vk in 0x7B..=0x7E {
+            assert!(is_numeric_pad_vk(vk), "{vk:#x}");
+            assert!(is_function_key_vk(vk), "{vk:#x}");
+        }
+        // F1, F12, F13 (Print Screen), Home, Forward Delete: Fn only.
+        for vk in [0x7A, 0x6F, 0x69, 0x73, 0x75] {
+            assert!(is_function_key_vk(vk), "{vk:#x}");
+            assert!(!is_numeric_pad_vk(vk), "{vk:#x}");
+        }
+        // Letters, Return, Escape and the keypad digits: no Fn.
+        for vk in [0x00, 0x24, 0x35, 0x52, 0x59] {
+            assert!(!is_function_key_vk(vk), "{vk:#x}");
+        }
+    }
 
     #[test]
     fn normal_letters_and_modifiers_map() {
@@ -297,11 +336,23 @@ mod tests {
     }
 
     #[test]
+    fn print_screen_is_f13() {
+        assert_eq!(scancode_to_cgkeycode(0x37, true), Some(0x69));
+        // Non-extended 0x37 is the keypad's `*`, unchanged.
+        assert_eq!(scancode_to_cgkeycode(0x37, false), Some(0x43));
+    }
+
+    #[test]
     fn no_two_scancodes_share_a_keycode() {
+        // Print Screen and F13 are meant to give the same key, as on a Mac.
+        let shared = [((0x37, true), 0x69)];
         let mut seen = std::collections::HashMap::new();
         for extended in [false, true] {
             for sc in 0u8..=0xFF {
                 if let Some(vk) = scancode_to_cgkeycode(sc, extended) {
+                    if shared.contains(&((sc, extended), vk)) {
+                        continue;
+                    }
                     let prev = seen.insert(vk, (sc, extended));
                     assert!(
                         prev.is_none(),

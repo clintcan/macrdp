@@ -115,9 +115,10 @@ account; without `sudo` you see nothing at all, which looks like "it isn't loggi
 sudo log show --last 5m --info --debug --predicate 'subsystem == "com.clintcan.macrdp.camera"' --style compact
 ```
 
-The quickest health check is actually on the macrdp side — it logs the sink feed every
-~90 frames: `dropped_full=0` with `enqueued` climbing means the extension is draining
-(working); `enqueued` frozen at the queue capacity means it is **not**.
+The quickest health check is actually on the macrdp side — it logs the sink feed at 90
+frames and then once a minute (every ~90 frames with `RUST_LOG=macrdp::camera=debug`):
+`dropped_full=0` with `enqueued` climbing means the extension is draining (working);
+`enqueued` frozen at the queue capacity means it is **not**.
 
 ## Dev iteration & teardown
 
@@ -170,7 +171,7 @@ both report success. Together they cost most of a day; none is guessable from th
   `sudo log show --info --debug --predicate 'subsystem == "com.clintcan.macrdp.camera"'`.
   Without `sudo` you get *nothing*, which looks like "the extension isn't logging".
 - Since the extension is otherwise opaque, macrdp logs **`enqueued`/`dropped_full`**
-  every ~90 frames. `dropped_full` climbing with `enqueued` frozen at the queue
+  at 90 frames, then once a minute (every ~90 frames at debug). `dropped_full` climbing with `enqueued` frozen at the queue
   capacity = **the extension is not draining the sink**; `dropped_full=0` with
   `enqueued` climbing = working.
 - **Every extension code change costs a reboot to test cleanly.** Batch them.

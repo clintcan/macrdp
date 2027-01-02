@@ -7,7 +7,8 @@ packaging side, see [../packaging/README.md](../packaging/README.md).
 ## Full flag reference
 
 ```
---bind 0.0.0.0:3390       Listen address (3390 by default; 3389 needs root)
+--bind 0.0.0.0:3390       Listen address (CLI default 127.0.0.1:3390).
+                          Port 3389 works without root on macOS.
 --username NAME           Defaults to $USER
 --password PASS           Skip the interactive prompt (visible in `ps`)
 --password-file PATH      Read the password from a file (mode 600, owned by
@@ -456,7 +457,9 @@ notes in `docs/known-quirks.md` for the full story and the tuning history.
 
 `--virtual-display --width W --height H` allocates a headless display via undocumented `CGVirtualDisplay*` private API and serves it over RDP instead of mirroring the Mac's panel. Behaves like plugging in an external monitor — the remote session gets its own desktop at the requested resolution, and you keep using the Mac locally as normal. Add `--make-primary` to give the virtual display the menu bar so new app windows open there.
 
-To go *fully* headless while a client is connected, pick one:
+To go *fully* headless while a client is connected, pick one. In `config.env` the key is
+`PRIMARY_MODE` (`none`, `detach`, `capture` or `shield`); the older `CAPTURE_PRIMARY=1` is still
+read, as `capture`, when `PRIMARY_MODE` is unset or `none`.
 
 - **`--detach-primary`** — turns the backlight off on every built-in / external panel via `CGSConfigureDisplayEnabled`. Cleanest visually. On some macOS versions / displays the disable transaction succeeds but the panel keeps showing the desktop; if you hit that, switch to:
 - **`--capture-primary`** — takes exclusive `CGDisplayCapture` of every physical display and forces the gamma LUT to map every input to black. Backlight stays on but panels render solid black. Works everywhere capture is allowed; uses only public CG symbols.

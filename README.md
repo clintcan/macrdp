@@ -16,12 +16,20 @@ This is the macOS equivalent of `xrdp`. Not a client, not a VNC bridge.
 
 ## Status
 
-v0 — daily-driver usable on a trusted LAN and over a VPN (ZeroTier, high-latency and mobile links included). Scope and limits: [Production readiness](#production-readiness).
+1.0 — daily-driver usable on a trusted LAN and over a VPN (ZeroTier, high-latency and mobile links included), with settings and outputs that stay compatible across 1.x ([compatibility promise](docs/compatibility.md)). Scope and limits: [Production readiness](#production-readiness).
 
-**Latest: [v0.19.2](https://github.com/clintcan/macrdp/releases/latest)** — hardened parsing of the client's login token, a cursor-size picker in the controller, and window cycling and Spotlight that can't stall the server.
+**Latest: [v1.0.3](https://github.com/clintcan/macrdp/releases/latest)** — a security release for fast user switching, plus fixes for opening a MacBook's lid and for the microphone and smart cards on macOS 27.
 
 **Recent releases**
 
+- **v1.0.2** (2026-12-31) — the virtual display back to its size after a phone, blank recovery for Windows App for macOS, Screen Recording on Intel Macs, and fixes for legacy bitmaps and the Settings window
+- **v1.0.1** (2026-12-31) — a security release (unauthenticated UDP peers, auto-unlock, smart-card reset), plus Print Screen as F13 and the mouse side buttons
+- **v1.0.0** (2026-12-30) — the compatibility promise takes effect, after a 48-hour soak
+- **v0.19.6** (2026-12-27) — the server's memory no longer grows with every keystroke and mouse move
+- **v0.19.5** (2026-12-26) — the microphone from mstsc on Windows 11 at the right speed, faster connects on a Mac that has been up a long time, and a sooner first picture
+- **v0.19.4** (2026-12-22) — a security release (the redirected drive and the stored password closed to other accounts on the Mac), and a file paste that survives a new copy on the client
+- **v0.19.3** (2026-12-19) — config.env read the same way by the server and the controller, and a likely fix for mstsc drops after moving its window between monitors
+- **v0.19.2** (2026-12-18) — hardened parsing of the client's login token, a cursor-size picker, window cycling and Spotlight that can't stall the server
 - **v0.19.1** (2026-12-17) — a server stuck on a blocked call restarts itself, a relay-socket security fix, less wasted work for audio capture
 - **v0.19.0** (2026-12-16) — the controller in Simplified Chinese, Traditional Chinese and Japanese, and a faster app switcher with clickable icons
 - **v0.18.0** (2026-12-14) — a guided permission setup, a sharp picture on iPhone and other clients without H.264, a session-only microphone option, light and dark icons
