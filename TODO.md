@@ -29,6 +29,10 @@ then delete; promote a parked item to *In flight* when work actually starts.
   unauthenticated peers) and GHSA-j32f-wvfp-g73x (auto-unlock per-key lock check; smart-card reset,
   bridge protocol 3), both found in internal testing on 2026-12-30; plus #459, #460, #461, #462,
   #469, #472. Live-verified on the mini. Not live-tested: the smart-card reset itself (unit tests).
+- [x] **1.0.3 — released (2027-01-01).** A security release: GHSA-fqq4-j52r-g448 (fast user switching:
+  input and auto-unlock reached the account on the screen; reported by jed-smallwood). Plus #409 (antonmos),
+  #479 (#456), #480. Still open: antonmos #473, #474, #476. Follow-up from GHSA-fqq4: a background macrdp's
+  other cross-session effects (cursor warp home, the lock-on-disconnect screensaver, the virtual display).
 - [x] **1.0.2 — released (2026-12-31).** Contributor fixes: #415, #435 (antonmos), #477 (jed-smallwood,
   the first Intel fix accepted), #391, #443 (wakewon). Still open from antonmos: #409 and #473 (waiting on
   rebases), then #474 and #476.

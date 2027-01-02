@@ -635,8 +635,8 @@ pub struct CaptureDisplay {
     /// A headless mode (--detach-primary / --capture-primary /
     /// --shield-primary) is on: the virtual display is the only visible one,
     /// so it is re-anchored as main and windows are gathered after a re-mode.
-    /// Not implied by `session_tracker`, which plain --virtual-display also
-    /// has with --restore-windows-on-disconnect.
+    /// Not implied by `session_tracker`, which every --virtual-display
+    /// session has.
     pub headless: bool,
     /// EGFX/H.264 frame sink (macOS-only, off with `--no-h264`). When
     /// `Some`, every captured SCK frame is submitted to the H.264 encoder; once
@@ -1450,14 +1450,25 @@ impl CaptureDisplay {
     /// was still there (seen live 2026-11-24).
     fn resolve_virtual_display(&mut self, vd: &mut crate::virtual_display::VirtualDisplay) {
         let before = vd.display_id();
-        match vd.ensure_live() {
-            Ok(false) => {}
-            Ok(true) => {
+        let resolved = vd.ensure_live().map(|moved| {
+            if moved {
                 tracing::info!(
                     old = before,
                     new = vd.display_id(),
                     "virtual display id changed; capturing the new one"
                 );
+            }
+            // A mirrored vd is online but invisible to ScreenCaptureKit.
+            if let Err(e) = vd.unmirror() {
+                tracing::warn!(error = ?e, "un-mirroring the virtual display failed");
+            }
+            // Also true when mirror_watch un-mirrored it since the last look.
+            let unmirrored = vd.take_unmirrored();
+            moved || unmirrored
+        });
+        match resolved {
+            Ok(false) => {}
+            Ok(true) => {
                 self.screen_size_pts = vd.size_pts();
                 // A re-registered display lands where WindowServer puts it; keep it main.
                 #[cfg(target_os = "macos")]
@@ -1524,7 +1535,7 @@ impl CaptureDisplay {
         let Some(vd) = self.virtual_display.clone() else {
             return;
         };
-        let mut vd = vd.lock().expect("virtual display mutex poisoned");
+        let mut vd = vd.lock().unwrap_or_else(|e| e.into_inner());
         match crate::main_display::arrange_as_main(&[(vd.display_id(), 0, 0)]) {
             Ok(true) => {
                 vd.refresh_bounds();
@@ -1551,7 +1562,7 @@ impl CaptureDisplay {
             extras.release_all();
             return;
         };
-        let mut vd = vd.lock().expect("virtual display mutex poisoned");
+        let mut vd = vd.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = extras.sync(layout, &mut vd) {
             tracing::warn!(error = ?e, "multi-monitor: setting up the extra displays failed");
         }
@@ -1566,7 +1577,7 @@ impl CaptureDisplay {
         let Some(vd) = self.virtual_display.clone() else {
             return (width, height);
         };
-        let mut vd = vd.lock().expect("virtual display mutex poisoned");
+        let mut vd = vd.lock().unwrap_or_else(|e| e.into_inner());
         self.resolve_virtual_display(&mut vd);
         let ui_scale = session_ui_scale(mode.is_some(), self.vd_hidpi.ui_scale());
         let (mode_w, mode_h) = mode.unwrap_or((width, height));
@@ -1800,10 +1811,7 @@ impl CaptureDisplay {
         ) else {
             return Ok(None);
         };
-        let main = vd
-            .lock()
-            .expect("virtual display mutex poisoned")
-            .display_id();
+        let main = vd.lock().unwrap_or_else(|e| e.into_inner()).display_id();
         let extra_ids = extras.lock().unwrap_or_else(|e| e.into_inner()).ids();
         // Not every monitor got a display (creating one failed; see the
         // warning from sync_extra_displays). Serving the main display alone

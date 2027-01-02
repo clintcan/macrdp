@@ -4,6 +4,23 @@ What each release delivered, newest first. (This is the narrative version —
 see the [GitHub releases](https://github.com/clintcan/macrdp/releases) for
 tags, dates, and downloadable artifacts.)
 
+## v1.0.3 — a security release for fast user switching, plus fixes for opening a MacBook's lid and for macOS 27
+
+A security release: **upgrade if more than one account on your Mac can be logged in at once** (fast user switching).
+
+- **With fast user switching, a client's input no longer reaches the account on the Mac's screen ([GHSA-fqq4-j52r-g448](https://github.com/clintcan/macrdp/security/advisories/GHSA-fqq4-j52r-g448), thanks @jed-smallwood).** If macrdp ran in an account in the background while another account was on the screen, it posted the client's clicks and keys the way a real keyboard's go in, which reaches the account on the screen, and auto-unlock could type the account's password there. Input now goes in that way only while macrdp's own session is the one on the screen, and otherwise only into macrdp's session; auto-unlock types only from the session on the screen.
+- **Opening a MacBook's lid no longer breaks capture or shows the session (#409, thanks @antonmos).** Opening the lid could make the virtual display a mirror of the built-in screen, which ScreenCaptureKit can't capture, so connections failed or went black. macrdp now undoes that mirror before capturing and during a session, and puts it back when the last client leaves. With `--shield-primary`, a screen that appears mid-session as a mirror of the session (a lid opened) is separated and covered, in 1.4 s in the contributor's test.
+- **The microphone and smart cards work on macOS 27 (#479, #456, thanks @eduardocp for the diagnosis).** On macOS 27 `/dev/console` stays owned by root while a user is logged in, so the microphone driver refused every feed (apps recorded silence) and the smart-card driver couldn't find macrdp. Both now ask macOS who is at the screen. On macOS 27, update the microphone driver when the controller offers it (Settings › Media), and click **Install Smart-Card Handler…** once more if you use smart cards.
+- **Keys carry the flags a Mac keyboard gives them (#480).** Arrows arrive marked as numeric-pad and Fn keys, and the F-keys and Home, End, Page Up, Page Down, Help and Forward Delete as Fn keys, as from a real Mac keyboard. An app that didn't recognise macrdp's arrow keys may now (#437).
+
+**Verified before release**
+
+- Live on a Mac mini with the release candidate and Windows 11 mstsc: clicking, typing, dragging and scrolling unchanged, input posted as hardware (its session on the screen), and the keys from #480 (arrows with Shift and Option, Home/End, Page Up/Down, Finder list navigation, an F-key).
+- #409 live by the contributor on a MacBook Air (macOS 27.3): a lid opened mid-session, a `kill -9` while shielded, a reconnect around 5 s after leaving.
+- #479: inside Core Audio's sandbox on macOS 26, a build that skips `/dev/console` played the user's feed and refused another account's. Not yet tested on macOS 27 itself.
+- GHSA-fqq4: unit tests for both rules; fast user switching not tested live here (the reporter's test showed input reaching the served session this way and nothing reaching the screen).
+- fmt, clippy (stable and nightly), all 731 tests, the controller's 44 Swift tests, the translation check and the IronRDP pin check.
+
 ## v1.0.2 — the virtual display back to its size after a phone, blank recovery for Windows App for macOS, and Screen Recording on Intel Macs
 
 - **The virtual display goes back to its configured size when the last client leaves (#415, thanks @antonmos).** A client far from that size, such as a phone, left the display at its own size after disconnecting, until the next connection changed it again. It now returns to the configured size once nobody is connected, if it was under half or over twice the configured area; a client near the configured size keeps its fast reconnect.
